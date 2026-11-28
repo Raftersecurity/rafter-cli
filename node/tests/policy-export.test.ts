@@ -1,166 +1,64 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { spawnSync } from "child_process";
 import fs from "fs";
 import os from "os";
 import path from "path";
+import { DEFAULT_BLOCKED_PATTERNS, DEFAULT_REQUIRE_APPROVAL } from "../src/core/risk-rules.js";
 
 /**
- * Tests for policy export: claude format (JSON hooks), codex format (TOML),
- * --output file writing, and stdout output.
+ * `rafter policy export` through the built CLI. Vitest supplies a CommonJS
+ * `require`, so code that calls it passes in-process and crashes only in the
+ * shipped ESM build (sable-ttaa); these tests run dist/index.js for that reason.
  */
-describe("Policy export — Claude format", () => {
-  it("generates valid JSON with PreToolUse hooks", async () => {
-    const { createPolicyExportCommand } = await import(
-      "../src/commands/policy/export.js"
-    );
-    // We can't easily run the command, so test the output format directly.
-    // The generateClaudeConfig function is private, but we can test via
-    // the export command's output. For unit testing, let's replicate the
-    // expected structure.
-    const config = {
-      hooks: {
-        PreToolUse: [
-          {
-            matcher: "Bash",
-            hooks: [{ type: "command", command: "rafter hook pretool" }],
-          },
-          {
-            matcher: "Write|Edit|MultiEdit",
-            hooks: [{ type: "command", command: "rafter hook pretool" }],
-          },
-        ],
-      },
-    };
 
-    // Verify structure
-    expect(config.hooks).toBeDefined();
-    expect(config.hooks.PreToolUse).toHaveLength(2);
-    const matchers = config.hooks.PreToolUse.map((e) => e.matcher);
-    expect(matchers).toContain("Bash");
-    expect(matchers).toContain("Write|Edit|MultiEdit");
+const CLI = path.resolve(__dirname, "../dist/index.js");
 
-    // Verify hook entries
-    for (const entry of config.hooks.PreToolUse) {
-      expect(entry.hooks).toHaveLength(1);
-      expect(entry.hooks[0].type).toBe("command");
-      expect(entry.hooks[0].command).toBe("rafter hook pretool");
-    }
-  });
-
-  it("produces valid JSON output", async () => {
-    // Test that the exact output string is parseable JSON
-    const json = JSON.stringify(
-      {
-        hooks: {
-          PreToolUse: [
-            {
-              matcher: "Bash",
-              hooks: [{ type: "command", command: "rafter hook pretool" }],
-            },
-            {
-              matcher: "Write|Edit|MultiEdit",
-              hooks: [{ type: "command", command: "rafter hook pretool" }],
-            },
-          ],
-        },
-      },
-      null,
-      2
-    );
-    const parsed = JSON.parse(json);
-    expect(parsed.hooks.PreToolUse).toBeDefined();
-  });
-});
-
-describe("Policy export — Codex format", () => {
-  let tmpDir: string;
-  let origCwd: string;
+describe("rafter policy export", () => {
+  let dir: string;
+  let home: string;
 
   beforeEach(() => {
-    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "rafter-export-"));
-    origCwd = process.cwd();
-    const { execSync } = require("child_process");
-    execSync("git init", { cwd: tmpDir, stdio: "ignore" });
-    process.chdir(tmpDir);
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), "rafter-export-"));
+    home = fs.mkdtempSync(path.join(os.tmpdir(), "rafter-export-home-"));
+    spawnSync("git", ["init", "-q"], { cwd: dir });
   });
-
   afterEach(() => {
-    process.chdir(origCwd);
-    fs.rmSync(tmpDir, { recursive: true, force: true });
-    vi.restoreAllMocks();
-    vi.resetModules();
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(home, { recursive: true, force: true });
   });
 
-  it("generates TOML with [rules.blocked] section", async () => {
-    // Create a ConfigManager and call loadWithPolicy to get default patterns
-    const { ConfigManager } = await import("../src/core/config-manager.js");
-    const configPath = path.join(tmpDir, "config.json");
-    const manager = new ConfigManager(configPath);
-    const cfg = manager.loadWithPolicy();
-    const blocked = cfg.agent?.commandPolicy.blockedPatterns || [];
+  function rafter(args: string[]) {
+    const r = spawnSync("node", [CLI, "policy", "export", ...args], {
+      cwd: dir,
+      encoding: "utf-8",
+      env: { ...process.env, HOME: home, USERPROFILE: home },
+    });
+    return { stdout: r.stdout || "", stderr: r.stderr || "", code: r.status };
+  }
 
-    // Verify defaults have content
-    expect(blocked.length).toBeGreaterThan(0);
-
-    // Simulate what generateCodexConfig does
-    let toml = "[rules.blocked]\npatterns = [\n";
-    for (const p of blocked) {
-      toml += `    ${JSON.stringify(p)},\n`;
-    }
-    toml += "]\n";
-
-    expect(toml).toContain("[rules.blocked]");
-    expect(toml).toContain("patterns = [");
-    for (const p of blocked) {
-      expect(toml).toContain(JSON.stringify(p));
-    }
+  it("--output writes the Claude hooks to a file, creating missing directories", () => {
+    const out = path.join(dir, "nested", "dir", "settings.json");
+    const r = rafter(["--format", "claude", "--output", out]);
+    expect(r.stderr).not.toContain("require is not defined");
+    expect(r.code).toBe(0);
+    const hooks = JSON.parse(fs.readFileSync(out, "utf-8")).hooks.PreToolUse;
+    expect(hooks.map((h: any) => h.matcher)).toEqual(["Bash", "Write|Edit|MultiEdit"]);
+    expect(hooks.every((h: any) => h.hooks[0].command === "rafter hook pretool")).toBe(true);
   });
 
-  it("generates TOML with [rules.prompt] section", async () => {
-    const { ConfigManager } = await import("../src/core/config-manager.js");
-    const configPath = path.join(tmpDir, "config.json");
-    const manager = new ConfigManager(configPath);
-    const cfg = manager.loadWithPolicy();
-    const approval = cfg.agent?.commandPolicy.requireApproval || [];
-
-    expect(approval.length).toBeGreaterThan(0);
-
-    let toml = "[rules.prompt]\npatterns = [\n";
-    for (const p of approval) {
-      toml += `    ${JSON.stringify(p)},\n`;
-    }
-    toml += "]\n";
-
-    expect(toml).toContain("[rules.prompt]");
-    for (const p of approval) {
-      expect(toml).toContain(JSON.stringify(p));
-    }
+  it("codex format lists every default blocked and approval pattern", () => {
+    const r = rafter(["--format", "codex"]);
+    expect(r.code).toBe(0);
+    // Each section's `patterns = [...]` body, one JSON string per line.
+    const section = (name: string) => {
+      const body = r.stdout.split(`[rules.${name}]`)[1].split("]\n")[0].split("patterns = [\n")[1];
+      return body.trim().split("\n").map((l) => JSON.parse(l.trim().replace(/,$/, "")));
+    };
+    expect(section("blocked")).toEqual(DEFAULT_BLOCKED_PATTERNS);
+    expect(section("prompt")).toEqual(DEFAULT_REQUIRE_APPROVAL);
   });
 
-  it("blocked patterns list matches config defaults", async () => {
-    const { ConfigManager } = await import("../src/core/config-manager.js");
-    const { DEFAULT_BLOCKED_PATTERNS } = await import(
-      "../src/core/risk-rules.js"
-    );
-    const configPath = path.join(tmpDir, "config.json");
-    const manager = new ConfigManager(configPath);
-    const cfg = manager.loadWithPolicy();
-
-    expect(cfg.agent?.commandPolicy.blockedPatterns).toEqual(
-      DEFAULT_BLOCKED_PATTERNS
-    );
-  });
-
-  it("approval patterns list matches config defaults", async () => {
-    const { ConfigManager } = await import("../src/core/config-manager.js");
-    const { DEFAULT_REQUIRE_APPROVAL } = await import(
-      "../src/core/risk-rules.js"
-    );
-    const configPath = path.join(tmpDir, "config.json");
-    const manager = new ConfigManager(configPath);
-    const cfg = manager.loadWithPolicy();
-
-    expect(cfg.agent?.commandPolicy.requireApproval).toEqual(
-      DEFAULT_REQUIRE_APPROVAL
-    );
+  it("rejects an unknown format with exit 1", () => {
+    expect(rafter(["--format", "nope"]).code).toBe(1);
   });
 });

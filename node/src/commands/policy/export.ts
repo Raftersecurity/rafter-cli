@@ -1,3 +1,5 @@
+import fs from "fs";
+import path from "path";
 import { Command } from "commander";
 import { ConfigManager } from "../../core/config-manager.js";
 import { fmt } from "../../utils/formatter.js";
@@ -23,8 +25,6 @@ export function createPolicyExportCommand(): Command {
         : generateCodexConfig();
 
       if (opts.output) {
-        const fs = require("fs");
-        const path = require("path");
         const dir = path.dirname(opts.output);
         if (!fs.existsSync(dir)) {
           fs.mkdirSync(dir, { recursive: true });

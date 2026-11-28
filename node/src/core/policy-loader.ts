@@ -1,5 +1,6 @@
 import fs from "fs";
 import path from "path";
+import crypto from "crypto";
 import { execSync } from "child_process";
 import yaml from "js-yaml";
 
@@ -349,7 +350,6 @@ function deriveDocId(source: string, kind: "path" | "url"): string {
     const withoutExt = base.replace(/\.[^./]+$/, "");
     return withoutExt || base;
   }
-  const crypto = require("crypto") as typeof import("crypto");
   return crypto.createHash("sha256").update(source).digest("hex").slice(0, 8);
 }
 
