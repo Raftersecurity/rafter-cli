@@ -12,7 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Node: `rafter policy export --output` writes the file instead of crashing** with `require is not defined`; Python was unaffected. (sable-ttaa)
 - **Node: a `.rafter.yml` `docs` entry with a `url` and no `id` no longer discards the whole policy file.** The same ESM `require` bug made the loader drop risk level, ignore rules and command policy with only a stderr warning; the entry now gets the id `sha256(url)[:8]`, as in Python. (sable-ttaa)
 
-## [0.12.1] - 2026-11-15
+## [0.12.1] - 2026-11-28
 
 ### Added
 
