@@ -100,6 +100,28 @@ def test_every_shipped_file_is_brought_to_the_current_version(home, platform):
     assert artifacts[0].dest.relative_to(home).as_posix() in manifest["files"]
 
 
+def test_windows_crlf_install_is_upgraded_not_read_as_edited(home):
+    # Through 0.11.x this CLI wrote skills in text mode, so on Windows every LF
+    # landed as CRLF; those untouched files must still prove rafter's (sable-atp9).
+    copy_fixture(home)
+    all_ = platforms(home)
+    artifacts = all_["claude-code"] + all_["cursor"]
+    present = [a for a in artifacts if a.dest.exists()]
+    for a in present:
+        a.dest.write_bytes(a.dest.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
+    edited = present[0]  # a real edit under CRLF must still be kept
+    with edited.dest.open("ab") as f:
+        f.write(b"my note\r\n")
+    s, _ = session(home)
+    outcomes = s.apply_all(artifacts)
+    for a, outcome in zip(artifacts, outcomes):
+        if a is edited:
+            assert outcome == "kept", a.dest
+            continue
+        assert outcome != "kept", a.dest
+        assert not Path(f"{a.dest}.rafter-new").exists(), a.dest
+
+
 def test_cursor_subagent_as_python_wrote_it_through_0_11_is_recognized(home):
     copy_fixture(home)
     # The old strip left a blank line where `tools:` was; re-create it from the 0.11.2 source.
