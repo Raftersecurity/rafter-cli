@@ -14,6 +14,9 @@ import re
 
 # Directories where `rm -rf /<dir>` is catastrophic (data loss / unbootable).
 _CRITICAL_DIRS = "home|etc|usr|boot|root|sys|proc|lib|lib64|bin|sbin|opt"
+# Where a path ends in the shell: whitespace, end of input, or a token end
+# (; & | ) < > or a backtick). `rm -rf /;` is still `rm -rf /` (sable-5adm).
+_PATH_END = r"([\s;&|)<>`]|$)"
 
 # Reverse shells -- an interactive shell handed to an attacker over a socket. In
 # an agent-security product these must never rate low/allowed (sable-0ki7:
@@ -72,11 +75,11 @@ _REVERSE_SHELL_PATTERNS: list[str] = [
 CRITICAL_PATTERNS: list[str] = [
     # rm -rf / (root only, any flag order: -rf, -fr, -r -f, -f -r). `/*` is the
     # root's every entry, so it is the same catastrophe as `/` (sable-e7ju).
-    r"rm\s+(-[a-z]*r[a-z]*\s+)*-[a-z]*f[a-z]*\s+/\*?(\s|$)",
-    r"rm\s+(-[a-z]*f[a-z]*\s+)*-[a-z]*r[a-z]*\s+/\*?(\s|$)",
+    rf"rm\s+(-[a-z]*r[a-z]*\s+)*-[a-z]*f[a-z]*\s+/\*?{_PATH_END}",
+    rf"rm\s+(-[a-z]*f[a-z]*\s+)*-[a-z]*r[a-z]*\s+/\*?{_PATH_END}",
     # rm -rf on critical top-level directories
-    rf"rm\s+(-[a-z]*r[a-z]*\s+)*-[a-z]*f[a-z]*\s+/({_CRITICAL_DIRS})(/|\s|$)",
-    rf"rm\s+(-[a-z]*f[a-z]*\s+)*-[a-z]*r[a-z]*\s+/({_CRITICAL_DIRS})(/|\s|$)",
+    rf"rm\s+(-[a-z]*r[a-z]*\s+)*-[a-z]*f[a-z]*\s+/({_CRITICAL_DIRS})(/|{_PATH_END})",
+    rf"rm\s+(-[a-z]*f[a-z]*\s+)*-[a-z]*r[a-z]*\s+/({_CRITICAL_DIRS})(/|{_PATH_END})",
     r":\(\)\{\s*:\|:&\s*\};:",
     r"dd\s+if=.*of=/dev/sd",
     r">\s*/dev/sd",

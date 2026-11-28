@@ -91,14 +91,19 @@ const REVERSE_SHELL_PATTERN_SOURCES: string[] = [
   `system\\.net\\.sockets\\.tcpclient`,
 ];
 
+// Where a path ends in the shell: whitespace, end of input, or a token end
+// (`;` `&` `|` `)` `<` `>` or a backtick). `rm -rf /;` is still `rm -rf /`
+// (sable-5adm). Shared with python/rafter_cli/core/risk_rules.py.
+const PATH_END = "([\\s;&|)<>`]|$)";
+
 const CRITICAL_PATTERN_SOURCES: string[] = [
   // rm -rf / (root only, any flag order). `/*` is the root's every entry, so it
   // is the same catastrophe as `/` (sable-e7ju).
-  `rm\\s+(-[a-z]*r[a-z]*\\s+)*-[a-z]*f[a-z]*\\s+/\\*?(\\s|$)`,
-  `rm\\s+(-[a-z]*f[a-z]*\\s+)*-[a-z]*r[a-z]*\\s+/\\*?(\\s|$)`,
+  `rm\\s+(-[a-z]*r[a-z]*\\s+)*-[a-z]*f[a-z]*\\s+/\\*?${PATH_END}`,
+  `rm\\s+(-[a-z]*f[a-z]*\\s+)*-[a-z]*r[a-z]*\\s+/\\*?${PATH_END}`,
   // rm -rf on critical top-level directories
-  `rm\\s+(-[a-z]*r[a-z]*\\s+)*-[a-z]*f[a-z]*\\s+/(${CRITICAL_DIRS})(/|\\s|$)`,
-  `rm\\s+(-[a-z]*f[a-z]*\\s+)*-[a-z]*r[a-z]*\\s+/(${CRITICAL_DIRS})(/|\\s|$)`,
+  `rm\\s+(-[a-z]*r[a-z]*\\s+)*-[a-z]*f[a-z]*\\s+/(${CRITICAL_DIRS})(/|${PATH_END})`,
+  `rm\\s+(-[a-z]*f[a-z]*\\s+)*-[a-z]*r[a-z]*\\s+/(${CRITICAL_DIRS})(/|${PATH_END})`,
   `:\\(\\)\\{\\s*:\\|:&\\s*\\};:`,   // fork bomb
   `dd\\s+if=.*of=/dev/sd`,
   `>\\s*/dev/sd`,
