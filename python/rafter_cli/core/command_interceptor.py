@@ -1,6 +1,7 @@
 """Command interception and risk assessment."""
 from __future__ import annotations
 
+import functools
 import re
 from dataclasses import dataclass
 
@@ -12,6 +13,13 @@ from .risk_rules import (
     match_critical_pattern,
     sanitize_command_for_matching,
 )
+
+
+
+# evaluate() matches one command against every policy pattern; sanitizing it
+# afresh for each one made a long command cost (patterns x sanitize), seconds
+# on a 400 KB line (sable-9zw1). sanitize_command_for_matching is pure.
+_sanitized = functools.lru_cache(maxsize=4)(sanitize_command_for_matching)
 
 
 @dataclass
@@ -159,7 +167,7 @@ class CommandInterceptor:
         text a shell or eval wrapper executes (`bash -c "…"`) must. See
         `sanitize_command_for_matching`.
         """
-        target = sanitize_command_for_matching(command)
+        target = _sanitized(command)
         try:
             return bool(re.search(pattern, target, re.IGNORECASE))
         except re.error:

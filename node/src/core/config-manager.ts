@@ -453,9 +453,16 @@ export class ConfigManager {
     // Fix overly broad curl/wget pipe-to-shell patterns.
     // Old pattern: "curl.*\|.*sh" — matches any command containing "sh" after a pipe
     // (e.g. `grep "curl\|sh"` or `git push`). Replace with word-bounded shell names.
+    // The word-bounded form that replaced it backtracks once per `curl` in the
+    // line, so a long command took seconds to evaluate (sable-9zw1); both map to
+    // the anchored-lookahead form the defaults now ship.
+    const CURL_SH = "^(?=[\\s\\S]*\\bcurl\\b)(?=[\\s\\S]*\\|\\s*(bash|sh|zsh|dash)\\b)";
+    const WGET_SH = "^(?=[\\s\\S]*\\bwget\\b)(?=[\\s\\S]*\\|\\s*(bash|sh|zsh|dash)\\b)";
     const badToGood: Record<string, string> = {
-      "curl.*\\|.*sh": "curl.*\\|\\s*(bash|sh|zsh|dash)\\b",
-      "wget.*\\|.*sh": "wget.*\\|\\s*(bash|sh|zsh|dash)\\b",
+      "curl.*\\|.*sh": CURL_SH,
+      "wget.*\\|.*sh": WGET_SH,
+      "curl.*\\|\\s*(bash|sh|zsh|dash)\\b": CURL_SH,
+      "wget.*\\|\\s*(bash|sh|zsh|dash)\\b": WGET_SH,
     };
     const approval = config.agent?.commandPolicy?.requireApproval;
     if (Array.isArray(approval)) {
