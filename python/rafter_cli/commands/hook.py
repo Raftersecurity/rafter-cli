@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import math
 import os
 import shlex
@@ -398,6 +399,20 @@ def _scan_staged_files() -> dict:
         return {**empty, "repo_root": repo_root, "scan_error": str(exc)}
 
 
+# True when `command` runs `git commit` or `git push` anywhere, not only at the
+# start: `cd x && git commit`, `git -C . push`, `FOO=1 git push`, `sudo git
+# commit`. A prefix check let all of those skip the staged-secret scan
+# (sable-5nv3). Leaning wide only costs a scan. Twin of invokesGitCommitOrPush
+# in node/src/commands/hook/pretool.ts.
+_GIT_COMMIT_OR_PUSH = re.compile(
+    r"(?:^|[\n;&|(`]\s*|\b(?:sudo|doas|env|command|time|exec|nohup|nice|timeout)\s+(?:-\S+\s+|\d+\s+)*)(?:\w+=\S*\s+)*(?:[\w.-]*/)*git(?:\s+(?:-[Cc]\s+\S+|--(?:git-dir|work-tree|namespace|exec-path|config-env)(?:=\S+|\s+\S+)|--[\w-]+|-[a-zA-Z]))*\s+(?:commit|push)(?![\w-])"
+)
+
+
+def _invokes_git_commit_or_push(command: str) -> bool:
+    return bool(_GIT_COMMIT_OR_PUSH.search(command))
+
+
 def _evaluate_bash(command: str, control=None) -> dict:
     # The production caller (the pretool dispatch) always passes a resolved
     # control. `control=None` defaults to fully-enabled — fail-safe, and keeps
@@ -436,8 +451,7 @@ def _evaluate_bash(command: str, control=None) -> dict:
 
     # Git commit/push — scan staged files. Gated by secret_scan so the git-commit
     # secret check survives command_policy being disabled on its own.
-    trimmed = command.strip()
-    if control.secret_scan_enabled and trimmed.startswith(("git commit", "git push")):
+    if control.secret_scan_enabled and _invokes_git_commit_or_push(command):
         result = _scan_staged_files()
         if result.get("scan_error"):
             audit.log_command_intercepted(
