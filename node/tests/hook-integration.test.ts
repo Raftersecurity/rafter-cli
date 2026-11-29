@@ -535,6 +535,40 @@ describe("Hook Integration — Real Git Repos", () => {
     });
   });
 
+  // sable-qp1g — Claude Code reads hookSpecificOutput.updatedToolOutput, and
+  // ignores a replacement that does not match the tool's output schema. The
+  // hook wrote only modifiedToolResult and scanned only output/content/error,
+  // so a secret in Bash stdout or a Read result reached the model unredacted.
+  describe("posttool — Claude redaction the harness applies (sable-qp1g)", () => {
+    function posttool(payload: object): Record<string, any> {
+      const r = spawnSync("node", [path.resolve(__dirname, "../dist/index.js"), "hook", "posttool"], {
+        input: JSON.stringify(payload), encoding: "utf-8", timeout: 30_000, env: { ...process.env, HOME: repoDir },
+      });
+      return JSON.parse(r.stdout || "{}");
+    }
+
+    it("redacts Bash stdout into updatedToolOutput, keeping the tool's shape", () => {
+      const resp = { stdout: `key=${FAKE_AWS_KEY}\n`, stderr: "", interrupted: false, isImage: false };
+      const updated = posttool({ tool_name: "Bash", tool_response: resp }).hookSpecificOutput?.updatedToolOutput;
+      expect(Object.keys(updated ?? {})).toEqual(Object.keys(resp));
+      expect(updated.stdout).not.toContain(FAKE_AWS_KEY);
+      expect(updated.stdout).toContain("key=");
+      expect(updated.interrupted).toBe(false);
+    });
+
+    it("redacts a secret nested in a Read result", () => {
+      const resp = { type: "text", file: { filePath: "/p/.env", content: `AWS=${FAKE_AWS_KEY}` } };
+      const updated = posttool({ tool_name: "Read", tool_response: resp }).hookSpecificOutput?.updatedToolOutput;
+      expect(updated?.file?.filePath).toBe("/p/.env");
+      expect(updated.file.content).not.toContain(FAKE_AWS_KEY);
+    });
+
+    it("leaves clean output alone", () => {
+      const out = posttool({ tool_name: "Bash", tool_response: { stdout: "ok\n", stderr: "" } });
+      expect(out.hookSpecificOutput?.updatedToolOutput).toBeUndefined();
+    });
+  });
+
   // ── Install-hook: real git repo ───────────────────────────────────────
 
   describe("install-hook — local hook installation in real repo", () => {
