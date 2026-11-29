@@ -333,8 +333,7 @@ function evaluateBash(command: string, control: HookControl): HookDecision {
 
   // Git commit/push — scan staged files for secrets. Gated by secretScan so the
   // git-commit secret check survives `commandPolicy` being disabled on its own.
-  const trimmed = command.trim();
-  if (control.secretScanEnabled && (trimmed.startsWith("git commit") || trimmed.startsWith("git push"))) {
+  if (control.secretScanEnabled && invokesGitCommitOrPush(command)) {
     const scanResult = scanStagedFiles();
     if (scanResult.scanError) {
       audit.logCommandIntercepted(command, false, "blocked", `secret scan could not run: ${scanResult.scanError}`);
@@ -564,6 +563,18 @@ export function formatStagedSecretReason(scan: StagedScanResult): string {
     "Hook scan is pattern-only (betterleaks version is irrelevant). " +
       "Run 'rafter secrets --staged' for full detail, or add an exclude_paths/ignore rule to .rafter.yml if this is a false positive.",
   ].join("\n");
+}
+
+/**
+ * True when `command` runs `git commit` or `git push` anywhere, not only at the
+ * start: `cd x && git commit`, `git -C . push`, `FOO=1 git push`, `sudo git
+ * commit`. A prefix check let all of those skip the staged-secret scan
+ * (sable-5nv3). Leaning wide only costs a scan. Twin of
+ * _invokes_git_commit_or_push in python/rafter_cli/commands/hook.py.
+ */
+const GIT_COMMIT_OR_PUSH = new RegExp(String.raw`(?:^|[\n;&|(\`]\s*|\b(?:sudo|doas|env|command|time|exec|nohup|nice|timeout)\s+(?:-\S+\s+|\d+\s+)*)(?:\w+=\S*\s+)*(?:[\w.-]*/)*git(?:\s+(?:-[Cc]\s+\S+|--(?:git-dir|work-tree|namespace|exec-path|config-env)(?:=\S+|\s+\S+)|--[\w-]+|-[a-zA-Z]))*\s+(?:commit|push)(?![\w-])`);
+export function invokesGitCommitOrPush(command: string): boolean {
+  return GIT_COMMIT_OR_PUSH.test(command);
 }
 
 // Bound the stdin read so a hung/never-closing stdin can't wedge the hook.

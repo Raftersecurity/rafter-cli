@@ -1,0 +1,62 @@
+[
+  {
+    "cmd": "git commit -m x",
+    "scanned": true
+  },
+  {
+    "cmd": "cd . && git commit -m x",
+    "scanned": true
+  },
+  {
+    "cmd": "true; git commit -m x",
+    "scanned": true
+  },
+  {
+    "cmd": "git -C . push",
+    "scanned": true
+  },
+  {
+    "cmd": "git -c user.name=x commit -m y",
+    "scanned": true
+  },
+  {
+    "cmd": "git --no-pager commit -m x",
+    "scanned": true
+  },
+  {
+    "cmd": "FOO=1 git push",
+    "scanned": true
+  },
+  {
+    "cmd": "/usr/bin/git commit -m x",
+    "scanned": true
+  },
+  {
+    "cmd": "(git commit -m x)",
+    "scanned": true
+  },
+  {
+    "cmd": "git status && git push origin main",
+    "scanned": true
+  },
+  {
+    "cmd": "echo \"git commit\"",
+    "scanned": false
+  },
+  {
+    "cmd": "git status",
+    "scanned": false
+  },
+  {
+    "cmd": "git log --grep commit",
+    "scanned": false
+  },
+  {
+    "cmd": "git commit-graph write",
+    "scanned": false
+  },
+  {
+    "cmd": "git diff --cached",
+    "scanned": false
+  }
+]
