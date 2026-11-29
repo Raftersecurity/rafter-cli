@@ -106,9 +106,9 @@ CRITICAL_PATTERNS: list[str] = [
     # rm -rf on critical top-level directories
     rf"rm\s+(-[a-z]*r[a-z]*\s+)*-[a-z]*f[a-z]*\s+/({_CRITICAL_DIRS})(/|{_PATH_END})",
     rf"rm\s+(-[a-z]*f[a-z]*\s+)*-[a-z]*r[a-z]*\s+/({_CRITICAL_DIRS})(/|{_PATH_END})",
-    r":\(\)\{\s*:\|:&\s*\};:",
-    r"dd\s+if=.*of=/dev/sd",
-    r">\s*/dev/sd",
+    r":\s*\(\s*\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;\s*:",
+    r"\bdd\b[^|;&]{0,300}\bof=/dev/(?:sd|nvme|vd|xvd|hd|mmcblk|disk|md\d|dm-|mapper/)",
+    r">\s*/dev/(?:sd|nvme|vd|xvd|hd|mmcblk|disk|md\d|dm-|mapper/)",
     rf"{_COMMAND_POSITION}{_DISK_TOOLS}{_PATH_END}",
     *_REVERSE_SHELL_PATTERNS,
 ]
@@ -149,9 +149,11 @@ HIGH_PATTERNS: list[str] = [
     r"rm\s+(-[a-z]*r[a-z]*\s+)*-[a-z]*f[a-z]*",   # rm -rf, -fr, -r -f, -f -r
     r"rm\s+(-[a-z]*f[a-z]*\s+)*-[a-z]*r[a-z]*",   # reversed order
     r"sudo\s+rm",
-    r"chmod\s+777",
-    r"curl.*\|\s*(bash|sh|zsh|dash)\b",
-    r"wget.*\|\s*(bash|sh|zsh|dash)\b",
+    r"\bchmod\b[^|;&]{0,200}?\s(?:0?777|[ug]*[oa][ugoa]*\+rwx)(?=\s|$)",
+    r"^(?=[\s\S]*\b(?:curl|wget)\b)(?=[\s\S]*\|\s*(?:sudo\s+(?:-\S+\s+)*)?(?:bash|sh|zsh|dash|ksh)\b)",
+    # sable-mktm: an interpreter run on the download, not given it as data.
+    r"^(?=[\s\S]*\b(?:curl|wget)\b)(?=[\s\S]*\|\s*(?:sudo\s+(?:-\S+\s+)*)?(?:python[\d.]*|perl|node|ruby|php)(?:\s+-)?\s*(?:$|[|;&)]))",
+    r"^(?=[\s\S]*\bwget\b)(?=[\s\S]*\|\s*(bash|sh|zsh|dash)\b)",
     r"git\s+push\b.*\s--force\b",                          # --force anywhere after push
     r"git\s+push\b.*\s-[a-zA-Z]*f\b",                     # -f or combined flags like -vf
     r"git\s+push\b.*\s--force-(with-lease|if-includes)\b", # specific force variants
@@ -163,7 +165,7 @@ HIGH_PATTERNS: list[str] = [
 
 MEDIUM_PATTERNS: list[str] = [
     r"sudo", r"chmod", r"chown", r"systemctl",
-    r"service", r"kill\s+-9", r"pkill", r"killall",
+    r"service", r"\bkill\s+(?:-9|-(?:sig)?kill|-s\s+(?:sig)?kill|--signal[=\s]+(?:sig)?kill)\b", r"pkill", r"killall",
 ]
 
 # Default policy deny-list. Identical to the built-in unconditional hard-block
@@ -176,8 +178,8 @@ DEFAULT_BLOCKED_PATTERNS: list[str] = list(CRITICAL_PATTERNS)
 DEFAULT_REQUIRE_APPROVAL: list[str] = [
     "rm -rf",
     "sudo rm",
-    r"curl.*\|\s*(bash|sh|zsh|dash)\b",
-    r"wget.*\|\s*(bash|sh|zsh|dash)\b",
+    r"^(?=[\s\S]*\bcurl\b)(?=[\s\S]*\|\s*(bash|sh|zsh|dash)\b)",
+    r"^(?=[\s\S]*\bwget\b)(?=[\s\S]*\|\s*(bash|sh|zsh|dash)\b)",
     "chmod 777",
     "git push --force",
     "git push -f",
