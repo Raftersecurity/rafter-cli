@@ -96,6 +96,35 @@ const REVERSE_SHELL_PATTERN_SOURCES: string[] = [
 // (sable-5adm). Shared with python/rafter_cli/core/risk_rules.py.
 const PATH_END = "([\\s;&|)<>`]|$)";
 
+/**
+ * Wrappers that run their argument as the command: `sudo -E mkfs …`,
+ * `timeout 5 fdisk …`, `sh -c "mkfs …"`. Trailing flags and a bare numeric
+ * argument (timeout's duration, nice's level) are consumed so the tool name is
+ * still the next token.
+ */
+const COMMAND_WRAPPERS =
+  "sudo|doas|env|command|time|exec|nohup|nice|ionice|timeout|stdbuf|strace|watch|xargs|sh|bash|zsh|dash|ash|ksh";
+
+/**
+ * Start of a command: the beginning of the line, just after a shell operator or
+ * a `then`/`do`/`else` keyword, or just after one of the wrappers above.
+ * Leading VAR=value assignments and an absolute path (`/sbin/mkfs.ext4`) are
+ * allowed between that point and the tool name.
+ *
+ * Disk tools are catastrophic when INVOKED, not when named. Bare `mkfs`,
+ * `fdisk` and `parted` substrings hard-blocked `vim departed.md` (sable-7dfe).
+ * Each alternative is here because a real invocation escaped without it.
+ */
+const COMMAND_POSITION =
+  `(?:^|[\\n;&|(\`]\\s*|\\b(?:${COMMAND_WRAPPERS})\\s+(?:-\\S+\\s+|\\d+\\s+)*|\\b(?:then|do|else)\\s+)` +
+  `(?:\\w+=\\S*\\s+)*(?:[\\w.-]*/)*`;
+
+/**
+ * Partition/filesystem tools that destroy a disk. `mkfs.<fs>` covers the
+ * ext4/xfs/btrfs spellings; `s?fdisk` covers both fdisk and sfdisk.
+ */
+const DISK_TOOLS = `(?:mkfs(?:\\.[a-z0-9]+)?|s?fdisk|parted)`;
+
 const CRITICAL_PATTERN_SOURCES: string[] = [
   // rm -rf / (root only, any flag order). `/*` is the root's every entry, so it
   // is the same catastrophe as `/` (sable-e7ju).
@@ -107,9 +136,7 @@ const CRITICAL_PATTERN_SOURCES: string[] = [
   `:\\(\\)\\{\\s*:\\|:&\\s*\\};:`,   // fork bomb
   `dd\\s+if=.*of=/dev/sd`,
   `>\\s*/dev/sd`,
-  `mkfs`,
-  `fdisk`,
-  `parted`,
+  `${COMMAND_POSITION}${DISK_TOOLS}${PATH_END}`,
   ...REVERSE_SHELL_PATTERN_SOURCES,
 ];
 
