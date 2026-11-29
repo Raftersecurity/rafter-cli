@@ -17,7 +17,7 @@ import { RegexScanner } from "../src/scanners/regex-scanner.js";
 import { AuditLogger } from "../src/core/audit-logger.js";
 // Real hook internals — exercised directly so the config-aware staged scan
 // (sable-55u) is actually covered, not a reproduced copy of it.
-import { scanStagedFiles, formatStagedSecretReason, formatApprovalMessage } from "../src/commands/hook/pretool.js";
+import { scanStagedFiles, formatStagedSecretReason, formatApprovalMessage, invokesGitCommitOrPush } from "../src/commands/hook/pretool.js";
 import type { CommandEvaluation } from "../src/core/command-interceptor.js";
 
 // ── Helpers ─────────────────────────────────────────────────────────────
@@ -78,8 +78,7 @@ function evaluateBashWithGit(
     return { decision: "deny", reason: evaluation.reason };
   }
 
-  const trimmed = command.trim();
-  if (trimmed.startsWith("git commit") || trimmed.startsWith("git push")) {
+  if (invokesGitCommitOrPush(command)) {
     const scanResult = scanStagedFiles(cwd);
     if (scanResult.secretsFound) {
       return { decision: "deny", reason: formatStagedSecretReason(scanResult) };
