@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **In Claude Code, the pretool hook asks before an approval-tier command instead of refusing it.** `rm -rf dist`, a force push or `npm publish` used to be denied outright, so the person could not approve it inline. The hook now answers `"ask"`, which Claude Code shows as its permission prompt and denies in a `-p` run with no one to answer. Hard blocks (critical commands, deny-list matches, staged secrets) are still denied, and other platforms, including Codex and Continue, which share the output format, still get deny. Both Node and Python. (sable-g73z)
+
 ### Fixed
 
 - **Command-gate rules hold for other spellings of the same command.** `dd … of=/dev/nvme0n1` (and `vd*`, `xvd*`, `mmcblk*`, `disk*`, either operand order), `> /dev/nvme0n1` and a fork bomb with spaces are critical, not low. `chmod -R 777`, `chmod --recursive 777`, `chmod 0777` and `chmod a+rwx`/`o+rwx` are high, like `chmod 777`. `curl`/`wget` piped into `python3`, `perl`, `node`, `ruby` or `php` is high, like a pipe into a shell; `| python3 -m json.tool` stays low. `kill -KILL`, `-s KILL`, `--signal=KILL` and `-SIGKILL` are medium, like `kill -9`. The `curl`/`wget`-into-shell rules no longer scale quadratically: a 400 KB command classified in 18 s and now in under 0.5 s. Both Node and Python. (sable-mktm)
