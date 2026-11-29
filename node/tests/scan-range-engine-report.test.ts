@@ -3,6 +3,7 @@ import { execFileSync, execSync } from "child_process";
 import fs from "fs";
 import os from "os";
 import path from "path";
+import { execTmpDir } from "./exec-tmp.js";
 
 /**
  * sable-jiqb — two surfaces:
@@ -85,6 +86,8 @@ describe("secrets --range (sable-jiqb)", () => {
   });
 });
 
+const STUB_SH = "#!/bin/sh\n# Fake betterleaks for sable-pg5b: reports a version, then writes whatever\n# report $FAKE_BL_REPORT names (or none) and exits 0.\ncase \"$1\" in version|--version) echo \"v1.1.2\"; exit 0;; esac\nrp=\"\"\nwhile [ $# -gt 0 ]; do [ \"$1\" = \"--report-path\" ] && rp=\"$2\"; shift; done\ncase \"$FAKE_BL_REPORT\" in\n  empty) : > \"$rp\" ;;\n  garbage) printf 'not json' > \"$rp\" ;;\n  object) printf '{\"findings\": []}' > \"$rp\" ;;\n  missing) ;;\nesac\nexit 0\n";
+
 describe("secrets engine reporting in JSON (sable-jiqb)", () => {
   let dir: string;
   let cleanHome: string;
@@ -109,6 +112,30 @@ describe("secrets engine reporting in JSON (sable-jiqb)", () => {
     expect(parsed.engine_used).toBe("patterns");
     expect(parsed.degraded).toBe(false);
   });
+
+  // sable-pg5b — a betterleaks that runs but leaves no usable report used to
+  // read as a clean scan: exit 0, degraded=false, zero results. It is now a
+  // fall-back to patterns that the JSON carries.
+  it.each(["empty", "garbage", "object", "missing"])(
+    "falls back to patterns and flags degraded when betterleaks leaves a %s report",
+    (mode) => {
+      const bin = execTmpDir("fake-bl-");
+      try {
+        fs.writeFileSync(path.join(bin, "betterleaks"), STUB_SH, { mode: 0o755 });
+        const r = rafter(["secrets", path.join(dir, "cfg.ts"), "--engine", "betterleaks", "--json"], {
+          env: { HOME: cleanHome, PATH: `${bin}:/usr/bin:/bin`, FAKE_BL_REPORT: mode },
+        });
+        const parsed = JSON.parse(r.stdout);
+        expect(parsed.degraded).toBe(true);
+        expect(parsed.engine_used).toBe("patterns");
+        expect(parsed.degraded_reason).toMatch(/Betterleaks scan failed/);
+        expect(r.exitCode).toBe(1);
+        expect(parsed.results[0].matches[0].pattern.name).toBe("AWS Access Key ID");
+      } finally {
+        fs.rmSync(bin, { recursive: true, force: true });
+      }
+    },
+  );
 
   it("flags degraded=true in JSON when betterleaks is requested but unavailable", () => {
     // PATH holds no betterleaks and HOME holds no managed binary, so the

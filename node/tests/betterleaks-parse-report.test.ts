@@ -55,11 +55,6 @@ describe("BetterleaksScanner.parseResults", () => {
     expect(stderrSpy).not.toHaveBeenCalled();
   });
 
-  it("returns an empty result set for an empty report", () => {
-    expect(parseResults(writeReport(""))).toEqual([]);
-    expect(stderrSpy).not.toHaveBeenCalled();
-  });
-
   it("returns findings from a normal array report", () => {
     const findings = [{ RuleID: "aws-secret-key", Description: "AWS key", StartLine: 3 }];
     expect(parseResults(writeReport(JSON.stringify(findings)))).toEqual(findings);
@@ -71,17 +66,14 @@ describe("BetterleaksScanner.parseResults", () => {
     expect(stderrSpy).not.toHaveBeenCalled();
   });
 
-  // sable-o4k — the stale-binary guard must survive the #217 fix.
-  it("still warns about a non-array object report", () => {
-    expect(parseResults(writeReport('{"findings": []}'))).toEqual([]);
-    expect(stderrSpy).toHaveBeenCalledOnce();
-    expect(String(stderrSpy.mock.calls[0][0])).toContain("possible version mismatch");
-  });
-
-  it("still warns about malformed JSON", () => {
-    expect(parseResults(writeReport("{not json"))).toEqual([]);
-    expect(stderrSpy).toHaveBeenCalledOnce();
-    expect(String(stderrSpy.mock.calls[0][0])).toContain("Failed to parse");
+  // sable-pg5b — a report betterleaks should never write is a failed scan,
+  // not zero findings: callers fall back to patterns and mark it degraded.
+  it.each([
+    ["", "empty report"],
+    ["{not json", "unparseable report"],
+    ['{"findings": []}', "possible version mismatch"], // sable-o4k
+  ])("throws on an unusable report %j", (content, reason) => {
+    expect(() => parseResults(writeReport(content))).toThrow(reason);
   });
 });
 
