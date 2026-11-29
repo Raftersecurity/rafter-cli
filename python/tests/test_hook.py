@@ -242,6 +242,28 @@ class TestPosttool:
                 continue
         return {}
 
+    def test_claude_redaction_uses_updated_tool_output_and_keeps_shape(self):
+        # sable-qp1g: Claude Code reads updatedToolOutput and ignores a value that
+        # does not match the tool's output schema; secrets in Bash stdout or a
+        # nested Read result were never scanned.
+        import json
+        from rafter_cli.commands.hook import hook_app
+        from typer.testing import CliRunner
+
+        key = "AKIA" + "Q3EGRTBXJ7NM4KPA"
+        bash = {"stdout": f"key={key}\n", "stderr": "", "interrupted": False, "isImage": False}
+        read = {"type": "text", "file": {"filePath": "/p/.env", "content": f"AWS={key}"}}
+        runner = CliRunner()
+        for tool, resp in (("Bash", bash), ("Read", read)):
+            out = runner.invoke(hook_app, ["posttool"], input=json.dumps({"tool_name": tool, "tool_response": resp}))
+            updated = json.loads(out.output.strip())["hookSpecificOutput"].get("updatedToolOutput")
+            assert updated is not None, tool
+            assert list(updated) == list(resp), tool
+            assert key not in json.dumps(updated), tool
+        assert updated["file"]["filePath"] == "/p/.env"
+        clean = runner.invoke(hook_app, ["posttool"], input=json.dumps({"tool_name": "Bash", "tool_response": {"stdout": "ok\n"}}))
+        assert "updatedToolOutput" not in json.loads(clean.output.strip())["hookSpecificOutput"]
+
     def test_no_tool_response_passes_through(self):
         import json
         from rafter_cli.commands.hook import hook_app

@@ -18,6 +18,32 @@ _CRITICAL_DIRS = "home|etc|usr|boot|root|sys|proc|lib|lib64|bin|sbin|opt"
 # (; & | ) < > or a backtick). `rm -rf /;` is still `rm -rf /` (sable-5adm).
 _PATH_END = r"([\s;&|)<>`]|$)"
 
+# Wrappers that run their argument as the command: `sudo -E mkfs …`,
+# `timeout 5 fdisk …`, `sh -c "mkfs …"`. Trailing flags and a bare numeric
+# argument (timeout's duration, nice's level) are consumed so the tool name is
+# still the next token.
+_COMMAND_WRAPPERS = (
+    "sudo|doas|env|command|time|exec|nohup|nice|ionice|timeout|stdbuf"
+    "|strace|watch|xargs|sh|bash|zsh|dash|ash|ksh"
+)
+
+# Start of a command: the beginning of the line, just after a shell operator or
+# a `then`/`do`/`else` keyword, or just after one of the wrappers above. Leading
+# VAR=value assignments and an absolute path (`/sbin/mkfs.ext4`) are allowed
+# between that point and the tool name.
+#
+# Disk tools are catastrophic when INVOKED, not when named. Bare `mkfs`,
+# `fdisk` and `parted` substrings hard-blocked `vim departed.md` (sable-7dfe).
+# Each alternative is here because a real invocation escaped without it.
+_COMMAND_POSITION = (
+    rf"(?:^|[\n;&|(`]\s*|\b(?:{_COMMAND_WRAPPERS})\s+(?:-\S+\s+|\d+\s+)*"
+    r"|\b(?:then|do|else)\s+)(?:\w+=\S*\s+)*(?:[\w.-]*/)*"
+)
+
+# Partition/filesystem tools that destroy a disk. `mkfs.<fs>` covers the
+# ext4/xfs/btrfs spellings; `s?fdisk` covers both fdisk and sfdisk.
+_DISK_TOOLS = r"(?:mkfs(?:\.[a-z0-9]+)?|s?fdisk|parted)"
+
 # Reverse shells -- an interactive shell handed to an attacker over a socket. In
 # an agent-security product these must never rate low/allowed (sable-0ki7:
 # evaluate_command rated them low). Folded into CRITICAL so they are hard-blocked
@@ -83,9 +109,7 @@ CRITICAL_PATTERNS: list[str] = [
     r":\(\)\{\s*:\|:&\s*\};:",
     r"dd\s+if=.*of=/dev/sd",
     r">\s*/dev/sd",
-    r"mkfs",
-    r"fdisk",
-    r"parted",
+    rf"{_COMMAND_POSITION}{_DISK_TOOLS}{_PATH_END}",
     *_REVERSE_SHELL_PATTERNS,
 ]
 
