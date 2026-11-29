@@ -7,29 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-11-28
+
+### Added
+
+- **Datadog API and application keys are detected** (#23, #358). The pattern is anchored on Datadog context (`DD_API_KEY`, `DD_APP_KEY`, `DATADOG_API_KEY`, the `DD-API-KEY` header and similar), so a bare 32-character hex string such as an MD5 hash does not match. Both Node and Python. Thanks to @daocuong11 for the contribution.
+
 ### Changed
 
 - **In Claude Code, the pretool hook asks before an approval-tier command instead of refusing it.** `rm -rf dist`, a force push or `npm publish` used to be denied outright, so the person could not approve it inline. The hook now answers `"ask"`, which Claude Code shows as its permission prompt and denies in a `-p` run with no one to answer. Hard blocks (critical commands, deny-list matches, staged secrets) are still denied, and other platforms, including Codex and Continue, which share the output format, still get deny. Both Node and Python. (sable-g73z)
 
-### Fixed
+### Security
 
-- **A very long command no longer stalls the pretool hook.** The interceptor sanitized the command once per policy pattern, and configs saved by older releases kept the slow `curl`/`wget`-into-shell patterns; both are fixed, and saved configs are migrated on load. A 400 KB command took over 40 s in the hook; it now takes about 2 s in Node and 5 s in Python. (sable-9zw1)
 - **Command-gate rules hold for other spellings of the same command.** `dd … of=/dev/nvme0n1` (and `vd*`, `xvd*`, `mmcblk*`, `disk*`, either operand order), `> /dev/nvme0n1` and a fork bomb with spaces are critical, not low. `chmod -R 777`, `chmod --recursive 777`, `chmod 0777` and `chmod a+rwx`/`o+rwx` are high, like `chmod 777`. `curl`/`wget` piped into `python3`, `perl`, `node`, `ruby` or `php` is high, like a pipe into a shell; `| python3 -m json.tool` stays low. `kill -KILL`, `-s KILL`, `--signal=KILL` and `-SIGKILL` are medium, like `kill -9`. The `curl`/`wget`-into-shell rules no longer scale quadratically: a 400 KB command classified in 18 s and now in under 0.5 s. Both Node and Python. (sable-mktm)
 - **The pretool hook scans staged files for any command that runs `git commit` or `git push`, not only one that starts with it.** `cd repo && git commit`, `git -C . push`, `FOO=1 git push`, `true; git commit` and `/usr/bin/git commit` used to commit a staged secret unscanned. `git commit-graph` is no longer mistaken for a commit. Both Node and Python. (sable-5nv3)
 - **A betterleaks run that leaves no usable report is a failed scan, not a clean one.** An empty, unparseable, non-array or missing report used to count as zero findings, so `--engine betterleaks` exited 0 with `degraded: false`. The scan now falls back to the patterns engine and the JSON carries `degraded: true` with the reason, as it already did for a crash or timeout. A clean betterleaks report (`null` or `[]`) is unchanged. Both Node and Python. (sable-pg5b)
 - **Sending a secret off the machine, and catastrophic infrastructure deletes, now need approval.** `cat ~/.ssh/id_rsa | nc …`, `env | curl -d @- …`, `curl -F f=@~/.aws/credentials …`, `scp ~/.aws/credentials host:`, `wget --post-file=.env …` and similar rated low and ran unprompted; so did `terraform destroy`, `kubectl delete namespace`, `kubectl delete … --all`, `aws s3 rb`, `aws s3 rm --recursive`, `gcloud projects delete` and `az group delete`. They are now `high`. A secret source alone, a network command alone, public keys, `.env.example` and single-resource deletes such as `kubectl delete pod` stay low. Both Node and Python. (sable-07ld)
 - **The PostToolUse hook's secret redaction now reaches the model in Claude Code.** It wrote the redacted output to `modifiedToolResult`, a field Claude Code does not read, and scanned only `output`, `content` and `error`, so a secret printed to Bash stdout or returned by Read was shown unredacted. The hook now writes `updatedToolOutput`, redacts every string in the response while keeping its shape (Claude Code ignores a replacement that does not match the tool's schema), and adds a note to the model. Both Node and Python. Checked against the published hooks reference and the hook's own output; not yet confirmed in a live Claude Code session. (sable-qp1g)
-- **`mkfs`, `fdisk` and `parted` are hard-blocked only when run, not when named.** As bare substrings they made `vim departed.md`, `man parted`, `pytest tests/test_fdisk.py` and `npm i parted-utils` unconditional blocks no policy could lift. Real invocations stay critical, including through `sudo`, `sh -c`, `timeout`, `xargs`, a subshell, an absolute path or a `VAR=value` prefix. Both Node and Python. (sable-7dfe)
 - **The command gate hard-blocks `rm -rf /` however the path ends.** `rm -rf /;`, `rm -rf /&&…`, `rm -rf /|…`, `rm -rf /&`, `(rm -rf /)` and the same on `/etc`, `/home` and the other critical directories rated `high`, a tier policy can opt out of, instead of `critical`. Both Node and Python. (sable-5adm)
+
+### Fixed
+
+- **A very long command no longer stalls the pretool hook.** The interceptor sanitized the command once per policy pattern, and configs saved by older releases kept the slow `curl`/`wget`-into-shell patterns; both are fixed, and saved configs are migrated on load. A 400 KB command took over 40 s in the hook; it now takes about 2 s in Node and 5 s in Python. (sable-9zw1)
+- **`mkfs`, `fdisk` and `parted` are hard-blocked only when run, not when named.** As bare substrings they made `vim departed.md`, `man parted`, `pytest tests/test_fdisk.py` and `npm i parted-utils` unconditional blocks no policy could lift. Real invocations stay critical, including through `sudo`, `sh -c`, `timeout`, `xargs`, a subshell, an absolute path or a `VAR=value` prefix. Both Node and Python. (sable-7dfe)
 - **Node: `rafter policy export --output` writes the file instead of crashing** with `require is not defined`; Python was unaffected. (sable-ttaa)
 - **Node: a `.rafter.yml` `docs` entry with a `url` and no `id` no longer discards the whole policy file.** The same ESM `require` bug made the loader drop risk level, ignore rules and command policy with only a stderr warning; the entry now gets the id `sha256(url)[:8]`, as in Python. (sable-ttaa)
 - **Windows installs made by the Python CLI through 0.11.x upgrade cleanly.** Those files were written with CRLF line endings, so `agent update` and the pretool auto-update read every untouched skill and rule as edited, kept it and left a `.rafter-new` beside it. A file that differs from a shipped version only by CRLF line endings now counts as rafter's own. Both Node and Python. (sable-atp9)
-
-## [0.12.1] - 2026-11-15
-
-### Added
-
-- **Datadog API and application keys are detected** (#23, #358). The pattern is anchored on Datadog context (`DD_API_KEY`, `DD_APP_KEY`, `DATADOG_API_KEY`, the `DD-API-KEY` header and similar), so a bare 32-character hex string such as an MD5 hash does not match. Both Node and Python. Thanks to @daocuong11 for the contribution.
 
 ## [0.12.0] - 2026-11-15
 
