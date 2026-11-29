@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import math
 import os
 import shlex
@@ -160,12 +161,37 @@ def _write_pretool_decision(decision: dict, fmt: str = "claude") -> None:
         output = {
             "hookSpecificOutput": {
                 "hookEventName": "PreToolUse",
-                "permissionDecision": "deny",
+                "permissionDecision": "ask" if decision.get("ask") else "deny",
                 "permissionDecisionReason": reason,
             },
         }
         sys.stdout.write(json.dumps(output) + "\n")
         sys.stdout.flush()
+
+
+# Deeper than any real tool response; bounds work on a hostile payload.
+_MAX_REDACT_DEPTH = 32
+
+
+def _redact_deep(value, scanner, counter: list, depth: int):
+    """Copy of `value` with every secret in every string redacted, keys and shape
+    unchanged. Claude Code ignores an updatedToolOutput that does not match the
+    tool's own output schema and shows the original instead, so the redacted
+    response keeps the structure it came in with: Bash returns {stdout, stderr,
+    ...}, Read nests the text under file.content, MCP tools return content
+    arrays (sable-qp1g)."""
+    if isinstance(value, str):
+        if not value or not scanner.has_secrets(value):
+            return value
+        counter[0] += len(scanner.scan_text(value))
+        return scanner.redact(value)
+    if depth >= _MAX_REDACT_DEPTH:
+        return value
+    if isinstance(value, list):
+        return [_redact_deep(v, scanner, counter, depth + 1) for v in value]
+    if isinstance(value, dict):
+        return {k: _redact_deep(v, scanner, counter, depth + 1) for k, v in value.items()}
+    return value
 
 
 def _write_posttool_output(output: dict, fmt: str = "claude") -> None:
@@ -194,7 +220,15 @@ def _write_posttool_output(output: dict, fmt: str = "claude") -> None:
             },
         }
         if is_modify:
-            hook_output["hookSpecificOutput"]["modifiedToolResult"] = output["tool_response"]
+            # Claude Code reads updatedToolOutput, for built-in and MCP tools
+            # alike; modifiedToolResult was never a field it read (sable-qp1g).
+            # Kept for the other platforms that share this envelope.
+            hso = hook_output["hookSpecificOutput"]
+            hso["updatedToolOutput"] = output["tool_response"]
+            hso["modifiedToolResult"] = output["tool_response"]
+            hso["additionalContext"] = (
+                "Rafter redacted secrets from this tool output before you saw it. Do not try to recover them."
+            )
         sys.stdout.write(json.dumps(hook_output) + "\n")
         sys.stdout.flush()
 
@@ -365,6 +399,20 @@ def _scan_staged_files() -> dict:
         return {**empty, "repo_root": repo_root, "scan_error": str(exc)}
 
 
+# True when `command` runs `git commit` or `git push` anywhere, not only at the
+# start: `cd x && git commit`, `git -C . push`, `FOO=1 git push`, `sudo git
+# commit`. A prefix check let all of those skip the staged-secret scan
+# (sable-5nv3). Leaning wide only costs a scan. Twin of invokesGitCommitOrPush
+# in node/src/commands/hook/pretool.ts.
+_GIT_COMMIT_OR_PUSH = re.compile(
+    r"(?:^|[\n;&|(`]\s*|\b(?:sudo|doas|env|command|time|exec|nohup|nice|timeout)\s+(?:-\S+\s+|\d+\s+)*)(?:\w+=\S*\s+)*(?:[\w.-]*/)*git(?:\s+(?:-[Cc]\s+\S+|--(?:git-dir|work-tree|namespace|exec-path|config-env)(?:=\S+|\s+\S+)|--[\w-]+|-[a-zA-Z]))*\s+(?:commit|push)(?![\w-])"
+)
+
+
+def _invokes_git_commit_or_push(command: str) -> bool:
+    return bool(_GIT_COMMIT_OR_PUSH.search(command))
+
+
 def _evaluate_bash(command: str, control=None) -> dict:
     # The production caller (the pretool dispatch) always passes a resolved
     # control. `control=None` defaults to fully-enabled — fail-safe, and keeps
@@ -399,12 +447,13 @@ def _evaluate_bash(command: str, control=None) -> dict:
         # Requires approval — deny (hook can't prompt interactively)
         if evaluation.requires_approval:
             audit.log_command_intercepted(command, False, "blocked", evaluation.reason)
-            return {"decision": "deny", "reason": _format_approval_message(command, evaluation), "risk": risk}
+            # Denied, except that Claude Code can put it to the person instead
+            # (sable-g73z; see _claude_can_ask).
+            return {"decision": "deny", "approval": True, "reason": _format_approval_message(command, evaluation), "risk": risk}
 
     # Git commit/push — scan staged files. Gated by secret_scan so the git-commit
     # secret check survives command_policy being disabled on its own.
-    trimmed = command.strip()
-    if control.secret_scan_enabled and trimmed.startswith(("git commit", "git push")):
+    if control.secret_scan_enabled and _invokes_git_commit_or_push(command):
         result = _scan_staged_files()
         if result.get("scan_error"):
             audit.log_command_intercepted(
@@ -547,9 +596,27 @@ def decide_pretool(raw: str, fmt: str) -> dict:
     if not isinstance(payload, dict):
         return {"decision": "allow"}
     try:
-        return _evaluate_tool_call(payload, fmt)
+        decision = _evaluate_tool_call(payload, fmt)
+        if decision.get("approval") and _claude_can_ask(payload, fmt):
+            decision["ask"] = True
+        return decision
     except Exception as exc:
         return _deny_on_error(exc)
+
+
+def _claude_can_ask(payload: dict, fmt: str) -> bool:
+    """Whether an approval-tier command can be put to the person as Claude Code's
+    ``permissionDecision: "ask"`` rather than denied (sable-g73z). Claude Code
+    shows "ask" as its own permission prompt, and in a ``-p`` run with no one to
+    answer it denies the call and hands Claude the reason, so headless runs stay
+    denied. Codex and Continue share this output format and may not know "ask",
+    so it needs both signals Claude Code documents for hooks: the
+    CLAUDE_PROJECT_DIR it exports and the ``permission_mode`` input field."""
+    return (
+        fmt == "claude"
+        and isinstance(payload.get("permission_mode"), str)
+        and bool(os.environ.get("CLAUDE_PROJECT_DIR"))
+    )
 
 
 def _evaluate_tool_call(payload: dict, fmt: str) -> dict:
@@ -662,38 +729,12 @@ def posttool(
             return
 
         scanner = RegexScanner()
-        modified = False
-        redacted = dict(tool_response)
+        counter = [0]
+        redacted = _redact_deep(tool_response, scanner, counter, 0)
 
-        # Scan and redact output field
-        output_text = tool_response.get("output", "")
-        if output_text and isinstance(output_text, str) and scanner.has_secrets(output_text):
-            redacted["output"] = scanner.redact(output_text)
-            modified = True
-
-        # Scan and redact content field (used by some tools)
-        content_text = tool_response.get("content", "")
-        if content_text and isinstance(content_text, str) and scanner.has_secrets(content_text):
-            redacted["content"] = scanner.redact(content_text)
-            modified = True
-
-        # Scan and redact the error field (sable-t578). A tool that fails and
-        # echoes a credential in its error text surfaces it like output.
-        error_text = tool_response.get("error", "")
-        if error_text and isinstance(error_text, str) and scanner.has_secrets(error_text):
-            redacted["error"] = scanner.redact(error_text)
-            modified = True
-
-        if modified:
+        if counter[0]:
             audit = AuditLogger()
-            match_count = 0
-            if output_text and isinstance(output_text, str):
-                match_count += len(scanner.scan_text(output_text))
-            if content_text and isinstance(content_text, str):
-                match_count += len(scanner.scan_text(content_text))
-            if error_text and isinstance(error_text, str):
-                match_count += len(scanner.scan_text(error_text))
-            audit.log_content_sanitized(f"{tool_name} tool response", match_count)
+            audit.log_content_sanitized(f"{tool_name} tool response", counter[0])
             _write_posttool_output({"action": "modify", "tool_response": redacted}, format)
             return
 

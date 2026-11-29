@@ -70,6 +70,10 @@ interface HookDecision {
   // "allow" = rafter has no objection; written as a no-decision (see writeDecision).
   decision: "allow" | "deny";
   reason?: string;
+  /** A deny for an approval-tier command, which a person may still approve. */
+  approval?: boolean;
+  /** Write an approval deny as Claude Code's "ask" (see claudeCanAsk). */
+  ask?: boolean;
   /** For the local usage counters only; never written to the platform. */
   tool?: "shell" | "write" | "other";
   risk?: string;
@@ -161,10 +165,25 @@ export function decidePretool(input: string, format: HookFormat): HookDecision {
     return { decision: "allow" };
   }
   try {
-    return evaluateToolCall(normalizeInput(raw, format));
+    const decision = evaluateToolCall(normalizeInput(raw, format));
+    if (decision.approval && claudeCanAsk(raw, format)) decision.ask = true;
+    return decision;
   } catch (e) {
     return denyOnError(e);
   }
+}
+
+/**
+ * Whether an approval-tier command can be put to the person as Claude Code's
+ * `permissionDecision: "ask"` rather than denied (sable-g73z). Claude Code
+ * shows "ask" as its own permission prompt, and in a `-p` run with no one to
+ * answer it denies the call and hands Claude the reason, so headless runs stay
+ * denied. Codex and Continue share this output format and may not know "ask",
+ * so it needs both signals Claude Code documents for hooks: the
+ * CLAUDE_PROJECT_DIR it exports and the `permission_mode` field in the input.
+ */
+function claudeCanAsk(raw: Record<string, any>, format: HookFormat): boolean {
+  return format === "claude" && typeof raw.permission_mode === "string" && !!process.env.CLAUDE_PROJECT_DIR;
 }
 
 function denyOnError(e: unknown): HookDecision {
@@ -320,11 +339,13 @@ function evaluateBash(command: string, control: HookControl): HookDecision {
       };
     }
 
-    // Requires approval — deny (agent can't provide interactive approval)
+    // Requires approval. Denied, except that Claude Code can put it to the
+    // person instead (sable-g73z; see claudeCanAsk).
     if (evaluation.requiresApproval) {
       audit.logCommandIntercepted(command, false, "blocked", evaluation.reason);
       return {
         decision: "deny",
+        approval: true,
         reason: formatApprovalMessage(command, evaluation),
         risk,
       };
@@ -333,8 +354,7 @@ function evaluateBash(command: string, control: HookControl): HookDecision {
 
   // Git commit/push — scan staged files for secrets. Gated by secretScan so the
   // git-commit secret check survives `commandPolicy` being disabled on its own.
-  const trimmed = command.trim();
-  if (control.secretScanEnabled && (trimmed.startsWith("git commit") || trimmed.startsWith("git push"))) {
+  if (control.secretScanEnabled && invokesGitCommitOrPush(command)) {
     const scanResult = scanStagedFiles();
     if (scanResult.scanError) {
       audit.logCommandIntercepted(command, false, "blocked", `secret scan could not run: ${scanResult.scanError}`);
@@ -566,6 +586,18 @@ export function formatStagedSecretReason(scan: StagedScanResult): string {
   ].join("\n");
 }
 
+/**
+ * True when `command` runs `git commit` or `git push` anywhere, not only at the
+ * start: `cd x && git commit`, `git -C . push`, `FOO=1 git push`, `sudo git
+ * commit`. A prefix check let all of those skip the staged-secret scan
+ * (sable-5nv3). Leaning wide only costs a scan. Twin of
+ * _invokes_git_commit_or_push in python/rafter_cli/commands/hook.py.
+ */
+const GIT_COMMIT_OR_PUSH = new RegExp(String.raw`(?:^|[\n;&|(\`]\s*|\b(?:sudo|doas|env|command|time|exec|nohup|nice|timeout)\s+(?:-\S+\s+|\d+\s+)*)(?:\w+=\S*\s+)*(?:[\w.-]*/)*git(?:\s+(?:-[Cc]\s+\S+|--(?:git-dir|work-tree|namespace|exec-path|config-env)(?:=\S+|\s+\S+)|--[\w-]+|-[a-zA-Z]))*\s+(?:commit|push)(?![\w-])`);
+export function invokesGitCommitOrPush(command: string): boolean {
+  return GIT_COMMIT_OR_PUSH.test(command);
+}
+
 // Bound the stdin read so a hung/never-closing stdin can't wedge the hook.
 // Overridable via env (milliseconds) as an operator safety valve / for tests.
 function stdinTimeoutMs(): number {
@@ -658,7 +690,7 @@ function writeDecision(decision: HookDecision, format: HookFormat): void {
       const output = {
         hookSpecificOutput: {
           hookEventName: "PreToolUse",
-          permissionDecision: "deny",
+          permissionDecision: decision.ask ? "ask" : "deny",
           permissionDecisionReason: reason,
         },
       };

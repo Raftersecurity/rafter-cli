@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import fs from "fs";
 import os from "os";
 import path from "path";
-import { execSync } from "child_process";
+import { execSync, spawnSync } from "child_process";
 
 /**
  * Tests for policy `docs:` parsing plus docs-loader resolution, listing, and
@@ -259,6 +259,26 @@ docs:
       expect(res.content).toBe("stale body");
     } finally {
       globalThis.fetch = originalFetch;
+    }
+  });
+});
+
+describe("rafter docs list (built CLI)", () => {
+  // In-process tests cannot see this: vitest supplies `require`, the ESM build
+  // does not, and a `require` in the id derivation dropped the whole
+  // .rafter.yml — risk level, ignore rules and all (sable-ttaa).
+  it("derives a URL entry's id as sha256(url)[:8], as Python does, and keeps the policy", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rafter-docs-cli-"));
+    try {
+      execSync("git init -q", { cwd: dir });
+      fs.writeFileSync(path.join(dir, ".rafter.yml"), 'version: "1"\ndocs:\n  - url: https://example.com/threat-model.md\n');
+      const r = spawnSync("node", [path.resolve(__dirname, "../dist/index.js"), "docs", "list", "--json"], {
+        cwd: dir, encoding: "utf-8", env: { ...process.env, HOME: dir, USERPROFILE: dir },
+      });
+      expect(r.stderr).not.toContain("Failed to parse policy file");
+      expect(JSON.parse(r.stdout).map((d: any) => d.id)).toEqual(["864f6fcd"]);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
     }
   });
 });

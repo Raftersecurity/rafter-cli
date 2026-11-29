@@ -91,26 +91,77 @@ const REVERSE_SHELL_PATTERN_SOURCES: string[] = [
   `system\\.net\\.sockets\\.tcpclient`,
 ];
 
+// Where a path ends in the shell: whitespace, end of input, or a token end
+// (`;` `&` `|` `)` `<` `>` or a backtick). `rm -rf /;` is still `rm -rf /`
+// (sable-5adm). Shared with python/rafter_cli/core/risk_rules.py.
+const PATH_END = "([\\s;&|)<>`]|$)";
+
+/**
+ * Wrappers that run their argument as the command: `sudo -E mkfs …`,
+ * `timeout 5 fdisk …`, `sh -c "mkfs …"`. Trailing flags and a bare numeric
+ * argument (timeout's duration, nice's level) are consumed so the tool name is
+ * still the next token.
+ */
+const COMMAND_WRAPPERS =
+  "sudo|doas|env|command|time|exec|nohup|nice|ionice|timeout|stdbuf|strace|watch|xargs|sh|bash|zsh|dash|ash|ksh";
+
+/**
+ * Start of a command: the beginning of the line, just after a shell operator or
+ * a `then`/`do`/`else` keyword, or just after one of the wrappers above.
+ * Leading VAR=value assignments and an absolute path (`/sbin/mkfs.ext4`) are
+ * allowed between that point and the tool name.
+ *
+ * Disk tools are catastrophic when INVOKED, not when named. Bare `mkfs`,
+ * `fdisk` and `parted` substrings hard-blocked `vim departed.md` (sable-7dfe).
+ * Each alternative is here because a real invocation escaped without it.
+ */
+const COMMAND_POSITION =
+  `(?:^|[\\n;&|(\`]\\s*|\\b(?:${COMMAND_WRAPPERS})\\s+(?:-\\S+\\s+|\\d+\\s+)*|\\b(?:then|do|else)\\s+)` +
+  `(?:\\w+=\\S*\\s+)*(?:[\\w.-]*/)*`;
+
+/**
+ * Partition/filesystem tools that destroy a disk. `mkfs.<fs>` covers the
+ * ext4/xfs/btrfs spellings; `s?fdisk` covers both fdisk and sfdisk.
+ */
+const DISK_TOOLS = `(?:mkfs(?:\\.[a-z0-9]+)?|s?fdisk|parted)`;
+
 const CRITICAL_PATTERN_SOURCES: string[] = [
   // rm -rf / (root only, any flag order). `/*` is the root's every entry, so it
   // is the same catastrophe as `/` (sable-e7ju).
-  `rm\\s+(-[a-z]*r[a-z]*\\s+)*-[a-z]*f[a-z]*\\s+/\\*?(\\s|$)`,
-  `rm\\s+(-[a-z]*f[a-z]*\\s+)*-[a-z]*r[a-z]*\\s+/\\*?(\\s|$)`,
+  `rm\\s+(-[a-z]*r[a-z]*\\s+)*-[a-z]*f[a-z]*\\s+/\\*?${PATH_END}`,
+  `rm\\s+(-[a-z]*f[a-z]*\\s+)*-[a-z]*r[a-z]*\\s+/\\*?${PATH_END}`,
   // rm -rf on critical top-level directories
-  `rm\\s+(-[a-z]*r[a-z]*\\s+)*-[a-z]*f[a-z]*\\s+/(${CRITICAL_DIRS})(/|\\s|$)`,
-  `rm\\s+(-[a-z]*f[a-z]*\\s+)*-[a-z]*r[a-z]*\\s+/(${CRITICAL_DIRS})(/|\\s|$)`,
-  `:\\(\\)\\{\\s*:\\|:&\\s*\\};:`,   // fork bomb
-  `dd\\s+if=.*of=/dev/sd`,
-  `>\\s*/dev/sd`,
-  `mkfs`,
-  `fdisk`,
-  `parted`,
+  `rm\\s+(-[a-z]*r[a-z]*\\s+)*-[a-z]*f[a-z]*\\s+/(${CRITICAL_DIRS})(/|${PATH_END})`,
+  `rm\\s+(-[a-z]*f[a-z]*\\s+)*-[a-z]*r[a-z]*\\s+/(${CRITICAL_DIRS})(/|${PATH_END})`,
+  `:\\s*\\(\\s*\\)\\s*\\{\\s*:\\s*\\|\\s*:\\s*&\\s*\\}\\s*;\\s*:`,   // fork bomb
+  `\\bdd\\b[^|;&]{0,300}\\bof=/dev/(?:sd|nvme|vd|xvd|hd|mmcblk|disk|md\\d|dm-|mapper/)`,
+  `>\\s*/dev/(?:sd|nvme|vd|xvd|hd|mmcblk|disk|md\\d|dm-|mapper/)`,
+  `${COMMAND_POSITION}${DISK_TOOLS}${PATH_END}`,
   ...REVERSE_SHELL_PATTERN_SOURCES,
 ];
 
 export const CRITICAL_PATTERNS: RegExp[] = CRITICAL_PATTERN_SOURCES.map((s) => new RegExp(s));
 
+// sable-07ld: a secret read and sent off the machine in one command (the payload
+// of a prompt injection), and the catastrophic infrastructure deletes. Approval,
+// not a hard block: a source alone (cat ~/.ssh/id_rsa) or a sink alone (curl -d
+// with literal data) stays low. Kept byte-identical with risk_rules.py.
+const EXFIL_SOURCE = String.raw`(?:(?:~|\$home|\$\{home\}|/home/[^/\s]+|/root|/users/[^/\s]+)/\.(?:ssh(?:/(?![\w.-]*\.pub\b)|(?=[\s'\"|;&)]|$))|aws/|gnupg|config/gh/|config/gcloud/|kube/config|docker/config\.json|netrc|npmrc|pypirc|git-credentials)|(?:^|[\s/=@'\"])\.env(?!\.(?:example|sample|template|dist)\b)(?:\.[\w-]+)?(?=$|[\s'\"|;&)])|\bprintenv\b|(?:^|[|;&(]\s*)env\s*\||\bgh\s+auth\s+token\b|\baws\s+configure\s+export-credentials\b|\bgcloud\s+auth\s+print-access-token\b)`;
+const EXFIL_SINK = String.raw`(?:\b(?:nc|ncat|netcat|socat|telnet)\b|\bcurl\b[^|;&]{0,300}\s(?:-d|--data(?:-binary|-raw|-urlencode)?|--form|-t|--upload-file)(?:[\s=]|$)|\bcurl\b[^|;&]{0,300}\s-f\s*['\"]?[\w.-]*=@|\bwget\b[^|;&]{0,300}--post-(?:data|file)|\b(?:scp|rsync)\b[^|;&]{0,300}\s[\w.-]*@?[\w.-]+:|\|\s*ssh\b)`;
+
+/** A secret source and a network sink in one command (sable-07ld). */
+export const EXFIL_PATTERN = new RegExp(`^(?=[\\s\\S]*${EXFIL_SOURCE})(?=[\\s\\S]*${EXFIL_SINK})`);
+
 export const HIGH_PATTERNS: RegExp[] = [
+  EXFIL_PATTERN,
+  /\b(?:terraform|tofu)\s+(?:-\S+\s+)*destroy\b/,
+  /\b(?:terraform|tofu)\s+apply\b[^|;&]{0,300}\s-destroy\b/,
+  /\bkubectl\s+delete\s+(?:-\S+\s+)*(?:ns|namespaces?)(?:[\s/]|$)/,
+  /\bkubectl\s+delete\b[^|;&]{0,300}\s--all\b/,
+  /\baws\s+s3\s+rb\b/,
+  /\baws\s+s3\s+rm\b[^|;&]{0,300}--recursive\b/,
+  /\bgcloud\s+projects\s+delete\b/,
+  /\baz\s+group\s+delete\b/,
   // sable-lbyp: a pseudo-terminal wrapper around rafter's own approval prompt.
   // `rafter agent exec` grants approval only to a person at a TTY; `script`,
   // `expect`, `unbuffer`, `socat` and Python's pty module manufacture one and
@@ -127,8 +178,10 @@ export const HIGH_PATTERNS: RegExp[] = [
   /rm\s+(-[a-z]*r[a-z]*\s+)*-[a-z]*f[a-z]*/,  // rm -rf, -fr, -r -f, -f -r (any path)
   /rm\s+(-[a-z]*f[a-z]*\s+)*-[a-z]*r[a-z]*/,  // rm -fr, reversed
   /sudo\s+rm/,
-  /chmod\s+777/,
-  /curl.*\|\s*(bash|sh|zsh|dash)\b/,
+  /\bchmod\b[^|;&]{0,200}?\s(?:0?777|[ug]*[oa][ugoa]*\+rwx)(?=\s|$)/,
+  /^(?=[\s\S]*\b(?:curl|wget)\b)(?=[\s\S]*\|\s*(?:sudo\s+(?:-\S+\s+)*)?(?:bash|sh|zsh|dash|ksh)\b)/,
+  // sable-mktm: an interpreter run on the download, not given it as data.
+  /^(?=[\s\S]*\b(?:curl|wget)\b)(?=[\s\S]*\|\s*(?:sudo\s+(?:-\S+\s+)*)?(?:python[\d.]*|perl|node|ruby|php)(?:\s+-)?\s*(?:$|[|;&)]))/,
   /wget.*\|\s*(bash|sh|zsh|dash)\b/,
   /git\s+push\b.*\s--force\b/,                           // --force anywhere after push
   /git\s+push\b.*\s-[a-zA-Z]*f\b/,                      // -f or combined flags like -vf
@@ -145,7 +198,7 @@ export const MEDIUM_PATTERNS: RegExp[] = [
   /chown/,
   /systemctl/,
   /service/,
-  /kill\s+-9/,
+  /\bkill\s+(?:-9|-(?:sig)?kill|-s\s+(?:sig)?kill|--signal[=\s]+(?:sig)?kill)\b/,
   /pkill/,
   /killall/,
 ];
@@ -162,8 +215,8 @@ export const DEFAULT_BLOCKED_PATTERNS: string[] = [...CRITICAL_PATTERN_SOURCES];
 export const DEFAULT_REQUIRE_APPROVAL: string[] = [
   "rm -rf",
   "sudo rm",
-  "curl.*\\|\\s*(bash|sh|zsh|dash)\\b",
-  "wget.*\\|\\s*(bash|sh|zsh|dash)\\b",
+  "^(?=[\\s\\S]*\\bcurl\\b)(?=[\\s\\S]*\\|\\s*(bash|sh|zsh|dash)\\b)",
+  "^(?=[\\s\\S]*\\bwget\\b)(?=[\\s\\S]*\\|\\s*(bash|sh|zsh|dash)\\b)",
   "chmod 777",
   "git push --force",
   "git push -f",

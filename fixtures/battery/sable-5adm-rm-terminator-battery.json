@@ -1,0 +1,19 @@
+[
+  {"label": "root, bare", "cmd": "rm -rf /", "critical": true},
+  {"label": "root, semicolon", "cmd": "rm -rf /;", "critical": true},
+  {"label": "root, semicolon then more", "cmd": "rm -rf /; echo done", "critical": true},
+  {"label": "root, and-chain", "cmd": "rm -rf /&&ls", "critical": true},
+  {"label": "root, pipe", "cmd": "rm -rf /|cat", "critical": true},
+  {"label": "root, background", "cmd": "rm -rf /&", "critical": true},
+  {"label": "root, closing subshell", "cmd": "(rm -rf /)", "critical": true},
+  {"label": "root, redirect", "cmd": "rm -rf />/dev/null", "critical": true},
+  {"label": "root, inside backticks", "cmd": "echo `rm -rf /`", "critical": true},
+  {"label": "root glob, semicolon", "cmd": "rm -fr /*;", "critical": true},
+  {"label": "critical dir, semicolon", "cmd": "rm -rf /etc;", "critical": true},
+  {"label": "critical dir, pipe", "cmd": "rm -fr /home|cat", "critical": true},
+  {"label": "critical dir, redirect", "cmd": "rm -rf /usr 2>/dev/null", "critical": true},
+  {"label": "twin: non-critical dir, semicolon", "cmd": "rm -rf /tmp/build;", "critical": false},
+  {"label": "twin: name that starts with a critical dir", "cmd": "rm -rf /homework;", "critical": false},
+  {"label": "twin: relative path, semicolon", "cmd": "rm -rf ./;", "critical": false},
+  {"label": "twin: root-looking text in an echo", "cmd": "echo rm -rf /tmp;", "critical": false}
+]

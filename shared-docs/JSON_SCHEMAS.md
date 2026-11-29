@@ -1872,7 +1872,7 @@ Gemini uses `{}` for no objection and this denial object:
 |---|---|---|---|---|
 | `hookSpecificOutput` | object | Conditional Claude/Codex/Continue deny | Platform-specific denial envelope; absent for neutral response. | U |
 | `hookSpecificOutput.hookEventName` | string | Conditional envelope | PreToolUse. | U |
-| `hookSpecificOutput.permissionDecision` | string | Conditional envelope | deny; a neutral response does not contain allow. | U |
+| `hookSpecificOutput.permissionDecision` | string | Conditional envelope | `deny`, or `ask` for an approval-tier command in Claude Code (see CLI_SPEC `hook pretool`); a neutral response does not contain allow. | U |
 | `hookSpecificOutput.permissionDecisionReason` | string | Conditional envelope | Human-readable denial reason, including fail-closed runtime errors. | U |
 | `permission` | string | Cursor responses | allow for no objection, deny for a block. | U |
 | `agentMessage` | string | Conditional Cursor denial | Explanation for the agent. | U |
@@ -1890,18 +1890,23 @@ no `permissionDecision: allow` field; the host's normal permissions still apply.
 ### Posttool redaction
 
 For Claude/Codex/Continue, the neutral result contains only the event envelope.
-The real redaction example below supplied a deliberately fake key in output,
-content and error fields, and all three returned redacted:
+On modification, every string anywhere in `tool_response` is scanned and
+redacted, and the response is returned with its keys and nesting unchanged,
+because Claude Code ignores a replacement that does not match the tool's own
+output schema. A Bash response redacts as:
 
 ```json
 {
   "hookSpecificOutput": {
     "hookEventName": "PostToolUse",
-    "modifiedToolResult": {
-      "output": "aws_access_key_id = AKIA************DEFG",
-      "content": "aws_access_key_id = AKIA************DEFG",
-      "error": "aws_access_key_id = AKIA************DEFG"
-    }
+    "updatedToolOutput": {
+      "stdout": "aws_access_key_id = AKIA************DEFG\n",
+      "stderr": "",
+      "interrupted": false,
+      "isImage": false
+    },
+    "modifiedToolResult": { "...": "same object as updatedToolOutput" },
+    "additionalContext": "Rafter redacted secrets from this tool output before you saw it. Do not try to recover them."
   }
 }
 ```
@@ -1924,10 +1929,9 @@ Cursor and Gemini emit notifications on modification:
 |---|---|---|---|---|
 | `hookSpecificOutput` | object | Claude/Codex/Continue response | Post-tool envelope, including neutral responses. | U |
 | `hookSpecificOutput.hookEventName` | string | Each envelope | PostToolUse. | U |
-| `hookSpecificOutput.modifiedToolResult` | object | Conditional modification | Copied response fields with detected secrets redacted; other input keys can be preserved. | U |
-| `hookSpecificOutput.modifiedToolResult.output` | string | Conditional input field | Redacted tool stdout/output text. | U |
-| `hookSpecificOutput.modifiedToolResult.content` | string | Conditional input field | Redacted content text. | U |
-| `hookSpecificOutput.modifiedToolResult.error` | string | Conditional input field | Redacted error text. | U |
+| `hookSpecificOutput.updatedToolOutput` | object | Conditional modification | The input `tool_response` with every secret in every string redacted, keys and nesting unchanged. Claude Code shows this to the model in place of the original. | U |
+| `hookSpecificOutput.modifiedToolResult` | object | Conditional modification | Same object as `updatedToolOutput`. Kept for the other platforms that share this envelope; Claude Code does not read it. | U |
+| `hookSpecificOutput.additionalContext` | string | Conditional modification | Note to the model that output was redacted. | U |
 | `agentMessage` | string | Conditional Cursor modification | Notification; this envelope does not contain replacement tool text. | U |
 | `systemMessage` | string | Conditional Gemini modification | Notification; this envelope does not contain replacement tool text. | U |
 

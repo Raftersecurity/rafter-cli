@@ -116,6 +116,19 @@ export function shippedHashes(): Map<string, Set<string>> {
   return table;
 }
 
+/**
+ * True when `data` is a shipped version of `resourceKey`, allowing CRLF line
+ * endings: Python through 0.11.x wrote skills in text mode, so a Windows
+ * install holds the shipped bytes with every LF as CRLF (sable-atp9).
+ */
+export function isShipped(resourceKey: string, data: Buffer): boolean {
+  const shas = shippedHashes().get(resourceKey);
+  if (!shas) return false;
+  if (shas.has(sha256(data))) return true;
+  const lf = Buffer.from(data.toString("latin1").replace(/\r\n/g, "\n"), "latin1");
+  return lf.length !== data.length && shas.has(sha256(lf));
+}
+
 /** True when `p` itself is a symbolic link, dangling or not. */
 export function isSymlink(p: string): boolean {
   try {
@@ -228,7 +241,7 @@ export class InstallSession {
     const sha = sha256(data);
     const entry = this.manifest.files[manifestKey(this.root, dest)];
     if (entry && entry.sha256 === sha) return true;
-    return shippedHashes().get(resourceKey)?.has(sha) ?? false;
+    return isShipped(resourceKey, data);
   }
 
   private read(dest: string): Buffer | null {
@@ -306,7 +319,7 @@ export class InstallSession {
     const sha = sha256(existing);
     return existing.equals(a.content) ||
       this.manifest.files[manifestKey(this.root, a.dest)]?.pendingSha === sha ||
-      (shippedHashes().get(a.resourceKey)?.has(sha) ?? false);
+      isShipped(a.resourceKey, existing);
   }
 
   /** Drop a leftover <dest>.rafter-new that holds exactly what is now installed. */
