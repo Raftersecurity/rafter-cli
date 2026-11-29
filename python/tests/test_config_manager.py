@@ -93,9 +93,15 @@ def test_load_with_policy_merges(manager, tmp_path, monkeypatch):
     assert "vendor" in cfg.agent.scan.exclude_paths
 
 
-def test_migrate_old_curl_sh_pattern(manager, cfg_path):
-    """Old broad curl.*|.*sh pattern must be upgraded on load."""
-    # Write a config with the old, overly broad patterns (as an older rafter would have)
+@pytest.mark.parametrize("old_curl,old_wget", [
+    (r"curl.*\|.*sh", r"wget.*\|.*sh"),
+    # backtracked per `curl`, seconds on a long line (sable-9zw1)
+    (r"curl.*\|\s*(bash|sh|zsh|dash)\b", r"wget.*\|\s*(bash|sh|zsh|dash)\b"),
+])
+def test_migrate_old_curl_sh_pattern(manager, cfg_path, old_curl, old_wget):
+    """Both older saved forms of the curl/wget-into-shell rule map to the shipped ones."""
+    from rafter_cli.core.risk_rules import DEFAULT_REQUIRE_APPROVAL
+
     cfg_path.parent.mkdir(parents=True, exist_ok=True)
     old_data = {
         "version": "1.0.0",
@@ -106,13 +112,7 @@ def test_migrate_old_curl_sh_pattern(manager, cfg_path):
             "commandPolicy": {
                 "mode": "approve-dangerous",
                 "blockedPatterns": [],
-                "requireApproval": [
-                    "rm -rf",
-                    "sudo rm",
-                    r"curl.*\|.*sh",
-                    r"wget.*\|.*sh",
-                    "chmod 777",
-                ],
+                "requireApproval": ["rm -rf", old_curl, old_wget, "chmod 777"],
             },
             "outputFiltering": {"redactSecrets": True, "blockPatterns": True},
             "audit": {"logAllActions": True, "retentionDays": 30, "logLevel": "info"},
@@ -121,16 +121,9 @@ def test_migrate_old_curl_sh_pattern(manager, cfg_path):
     }
     cfg_path.write_text(json.dumps(old_data))
 
-    loaded = manager.load()
-    patterns = loaded.agent.command_policy.require_approval
-
-    assert r"curl.*\|\s*(bash|sh|zsh|dash)\b" in patterns
-    assert r"wget.*\|\s*(bash|sh|zsh|dash)\b" in patterns
-    assert r"curl.*\|.*sh" not in patterns
-    assert r"wget.*\|.*sh" not in patterns
-    # Unrelated patterns preserved
-    assert "rm -rf" in patterns
-    assert "chmod 777" in patterns
+    patterns = manager.load().agent.command_policy.require_approval
+    assert patterns == ["rm -rf", DEFAULT_REQUIRE_APPROVAL[2], DEFAULT_REQUIRE_APPROVAL[3], "chmod 777"]
+    assert "bcurl" in DEFAULT_REQUIRE_APPROVAL[2] and "bwget" in DEFAULT_REQUIRE_APPROVAL[3]
 
 
 def test_migrate_does_not_change_precise_patterns(manager):
