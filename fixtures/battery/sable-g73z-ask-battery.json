@@ -1,0 +1,9 @@
+[
+  {"label": "approval-tier, Claude Code interactive", "cmd": "rm -rf dist", "format": "claude", "permission_mode": "default", "project_dir": true, "want": "ask"},
+  {"label": "approval-tier, force push", "cmd": "git push --force-with-lease origin main", "format": "claude", "permission_mode": "acceptEdits", "project_dir": true, "want": "ask"},
+  {"label": "approval-tier, no CLAUDE_PROJECT_DIR (not Claude Code)", "cmd": "rm -rf dist", "format": "claude", "permission_mode": "default", "project_dir": false, "want": "deny"},
+  {"label": "approval-tier, no permission_mode (Codex shape)", "cmd": "rm -rf dist", "format": "claude", "permission_mode": null, "project_dir": true, "want": "deny"},
+  {"label": "critical stays a hard deny", "cmd": "rm -rf /", "format": "claude", "permission_mode": "default", "project_dir": true, "want": "deny"},
+  {"label": "cursor keeps deny", "cmd": "rm -rf dist", "format": "cursor", "permission_mode": "default", "project_dir": true, "want": "deny"},
+  {"label": "benign command, no decision", "cmd": "ls -la", "format": "claude", "permission_mode": "default", "project_dir": true, "want": "none"}
+]

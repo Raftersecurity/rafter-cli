@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **In Claude Code, the pretool hook asks before an approval-tier command instead of refusing it.** `rm -rf dist`, a force push or `npm publish` used to be denied outright, so the person could not approve it inline. The hook now answers `"ask"`, which Claude Code shows as its permission prompt and denies in a `-p` run with no one to answer. Hard blocks (critical commands, deny-list matches, staged secrets) are still denied, and other platforms, including Codex and Continue, which share the output format, still get deny. Both Node and Python. (sable-g73z)
+
 ### Fixed
 
 - **A betterleaks run that leaves no usable report is a failed scan, not a clean one.** An empty, unparseable, non-array or missing report used to count as zero findings, so `--engine betterleaks` exited 0 with `degraded: false`. The scan now falls back to the patterns engine and the JSON carries `degraded: true` with the reason, as it already did for a crash or timeout. A clean betterleaks report (`null` or `[]`) is unchanged. Both Node and Python. (sable-pg5b)

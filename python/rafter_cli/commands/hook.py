@@ -160,7 +160,7 @@ def _write_pretool_decision(decision: dict, fmt: str = "claude") -> None:
         output = {
             "hookSpecificOutput": {
                 "hookEventName": "PreToolUse",
-                "permissionDecision": "deny",
+                "permissionDecision": "ask" if decision.get("ask") else "deny",
                 "permissionDecisionReason": reason,
             },
         }
@@ -432,7 +432,9 @@ def _evaluate_bash(command: str, control=None) -> dict:
         # Requires approval — deny (hook can't prompt interactively)
         if evaluation.requires_approval:
             audit.log_command_intercepted(command, False, "blocked", evaluation.reason)
-            return {"decision": "deny", "reason": _format_approval_message(command, evaluation), "risk": risk}
+            # Denied, except that Claude Code can put it to the person instead
+            # (sable-g73z; see _claude_can_ask).
+            return {"decision": "deny", "approval": True, "reason": _format_approval_message(command, evaluation), "risk": risk}
 
     # Git commit/push — scan staged files. Gated by secret_scan so the git-commit
     # secret check survives command_policy being disabled on its own.
@@ -580,9 +582,27 @@ def decide_pretool(raw: str, fmt: str) -> dict:
     if not isinstance(payload, dict):
         return {"decision": "allow"}
     try:
-        return _evaluate_tool_call(payload, fmt)
+        decision = _evaluate_tool_call(payload, fmt)
+        if decision.get("approval") and _claude_can_ask(payload, fmt):
+            decision["ask"] = True
+        return decision
     except Exception as exc:
         return _deny_on_error(exc)
+
+
+def _claude_can_ask(payload: dict, fmt: str) -> bool:
+    """Whether an approval-tier command can be put to the person as Claude Code's
+    ``permissionDecision: "ask"`` rather than denied (sable-g73z). Claude Code
+    shows "ask" as its own permission prompt, and in a ``-p`` run with no one to
+    answer it denies the call and hands Claude the reason, so headless runs stay
+    denied. Codex and Continue share this output format and may not know "ask",
+    so it needs both signals Claude Code documents for hooks: the
+    CLAUDE_PROJECT_DIR it exports and the ``permission_mode`` input field."""
+    return (
+        fmt == "claude"
+        and isinstance(payload.get("permission_mode"), str)
+        and bool(os.environ.get("CLAUDE_PROJECT_DIR"))
+    )
 
 
 def _evaluate_tool_call(payload: dict, fmt: str) -> dict:
