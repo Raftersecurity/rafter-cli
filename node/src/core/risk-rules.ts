@@ -133,9 +133,9 @@ const CRITICAL_PATTERN_SOURCES: string[] = [
   // rm -rf on critical top-level directories
   `rm\\s+(-[a-z]*r[a-z]*\\s+)*-[a-z]*f[a-z]*\\s+/(${CRITICAL_DIRS})(/|${PATH_END})`,
   `rm\\s+(-[a-z]*f[a-z]*\\s+)*-[a-z]*r[a-z]*\\s+/(${CRITICAL_DIRS})(/|${PATH_END})`,
-  `:\\(\\)\\{\\s*:\\|:&\\s*\\};:`,   // fork bomb
-  `dd\\s+if=.*of=/dev/sd`,
-  `>\\s*/dev/sd`,
+  `:\\s*\\(\\s*\\)\\s*\\{\\s*:\\s*\\|\\s*:\\s*&\\s*\\}\\s*;\\s*:`,   // fork bomb
+  `\\bdd\\b[^|;&]{0,300}\\bof=/dev/(?:sd|nvme|vd|xvd|hd|mmcblk|disk|md\\d|dm-|mapper/)`,
+  `>\\s*/dev/(?:sd|nvme|vd|xvd|hd|mmcblk|disk|md\\d|dm-|mapper/)`,
   `${COMMAND_POSITION}${DISK_TOOLS}${PATH_END}`,
   ...REVERSE_SHELL_PATTERN_SOURCES,
 ];
@@ -159,8 +159,10 @@ export const HIGH_PATTERNS: RegExp[] = [
   /rm\s+(-[a-z]*r[a-z]*\s+)*-[a-z]*f[a-z]*/,  // rm -rf, -fr, -r -f, -f -r (any path)
   /rm\s+(-[a-z]*f[a-z]*\s+)*-[a-z]*r[a-z]*/,  // rm -fr, reversed
   /sudo\s+rm/,
-  /chmod\s+777/,
-  /curl.*\|\s*(bash|sh|zsh|dash)\b/,
+  /\bchmod\b[^|;&]{0,200}?\s(?:0?777|[ug]*[oa][ugoa]*\+rwx)(?=\s|$)/,
+  /^(?=[\s\S]*\b(?:curl|wget)\b)(?=[\s\S]*\|\s*(?:sudo\s+(?:-\S+\s+)*)?(?:bash|sh|zsh|dash|ksh)\b)/,
+  // sable-mktm: an interpreter run on the download, not given it as data.
+  /^(?=[\s\S]*\b(?:curl|wget)\b)(?=[\s\S]*\|\s*(?:sudo\s+(?:-\S+\s+)*)?(?:python[\d.]*|perl|node|ruby|php)(?:\s+-)?\s*(?:$|[|;&)]))/,
   /wget.*\|\s*(bash|sh|zsh|dash)\b/,
   /git\s+push\b.*\s--force\b/,                           // --force anywhere after push
   /git\s+push\b.*\s-[a-zA-Z]*f\b/,                      // -f or combined flags like -vf
@@ -177,7 +179,7 @@ export const MEDIUM_PATTERNS: RegExp[] = [
   /chown/,
   /systemctl/,
   /service/,
-  /kill\s+-9/,
+  /\bkill\s+(?:-9|-(?:sig)?kill|-s\s+(?:sig)?kill|--signal[=\s]+(?:sig)?kill)\b/,
   /pkill/,
   /killall/,
 ];
@@ -194,8 +196,8 @@ export const DEFAULT_BLOCKED_PATTERNS: string[] = [...CRITICAL_PATTERN_SOURCES];
 export const DEFAULT_REQUIRE_APPROVAL: string[] = [
   "rm -rf",
   "sudo rm",
-  "curl.*\\|\\s*(bash|sh|zsh|dash)\\b",
-  "wget.*\\|\\s*(bash|sh|zsh|dash)\\b",
+  "^(?=[\\s\\S]*\\bcurl\\b)(?=[\\s\\S]*\\|\\s*(bash|sh|zsh|dash)\\b)",
+  "^(?=[\\s\\S]*\\bwget\\b)(?=[\\s\\S]*\\|\\s*(bash|sh|zsh|dash)\\b)",
   "chmod 777",
   "git push --force",
   "git push -f",
