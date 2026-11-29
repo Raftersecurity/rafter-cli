@@ -89,7 +89,26 @@ CRITICAL_PATTERNS: list[str] = [
     *_REVERSE_SHELL_PATTERNS,
 ]
 
+# sable-07ld: a secret read and sent off the machine in one command (the payload
+# of a prompt injection), and the catastrophic infrastructure deletes. Approval,
+# not a hard block: a source alone (cat ~/.ssh/id_rsa) or a sink alone (curl -d
+# with literal data) stays low. Kept byte-identical with risk-rules.ts.
+_EXFIL_SOURCE = r"(?:(?:~|\$home|\$\{home\}|/home/[^/\s]+|/root|/users/[^/\s]+)/\.(?:ssh(?:/(?![\w.-]*\.pub\b)|(?=[\s'\"|;&)]|$))|aws/|gnupg|config/gh/|config/gcloud/|kube/config|docker/config\.json|netrc|npmrc|pypirc|git-credentials)|(?:^|[\s/=@'\"])\.env(?!\.(?:example|sample|template|dist)\b)(?:\.[\w-]+)?(?=$|[\s'\"|;&)])|\bprintenv\b|(?:^|[|;&(]\s*)env\s*\||\bgh\s+auth\s+token\b|\baws\s+configure\s+export-credentials\b|\bgcloud\s+auth\s+print-access-token\b)"
+_EXFIL_SINK = r"(?:\b(?:nc|ncat|netcat|socat|telnet)\b|\bcurl\b[^|;&]{0,300}\s(?:-d|--data(?:-binary|-raw|-urlencode)?|--form|-t|--upload-file)(?:[\s=]|$)|\bcurl\b[^|;&]{0,300}\s-f\s*['\"]?[\w.-]*=@|\bwget\b[^|;&]{0,300}--post-(?:data|file)|\b(?:scp|rsync)\b[^|;&]{0,300}\s[\w.-]*@?[\w.-]+:|\|\s*ssh\b)"
+
+# A secret source and a network sink in one command (sable-07ld).
+EXFIL_PATTERN = rf"^(?=[\s\S]*{_EXFIL_SOURCE})(?=[\s\S]*{_EXFIL_SINK})"
+
 HIGH_PATTERNS: list[str] = [
+    EXFIL_PATTERN,
+    r"\b(?:terraform|tofu)\s+(?:-\S+\s+)*destroy\b",
+    r"\b(?:terraform|tofu)\s+apply\b[^|;&]{0,300}\s-destroy\b",
+    r"\bkubectl\s+delete\s+(?:-\S+\s+)*(?:ns|namespaces?)(?:[\s/]|$)",
+    r"\bkubectl\s+delete\b[^|;&]{0,300}\s--all\b",
+    r"\baws\s+s3\s+rb\b",
+    r"\baws\s+s3\s+rm\b[^|;&]{0,300}--recursive\b",
+    r"\bgcloud\s+projects\s+delete\b",
+    r"\baz\s+group\s+delete\b",
     # sable-lbyp: a pseudo-terminal wrapper around rafter's own approval prompt.
     # `rafter agent exec` grants approval only to a person at a TTY; `script`,
     # `expect`, `unbuffer`, `socat` and Python's pty module manufacture one and
