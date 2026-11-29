@@ -70,6 +70,10 @@ interface HookDecision {
   // "allow" = rafter has no objection; written as a no-decision (see writeDecision).
   decision: "allow" | "deny";
   reason?: string;
+  /** A deny for an approval-tier command, which a person may still approve. */
+  approval?: boolean;
+  /** Write an approval deny as Claude Code's "ask" (see claudeCanAsk). */
+  ask?: boolean;
   /** For the local usage counters only; never written to the platform. */
   tool?: "shell" | "write" | "other";
   risk?: string;
@@ -161,10 +165,25 @@ export function decidePretool(input: string, format: HookFormat): HookDecision {
     return { decision: "allow" };
   }
   try {
-    return evaluateToolCall(normalizeInput(raw, format));
+    const decision = evaluateToolCall(normalizeInput(raw, format));
+    if (decision.approval && claudeCanAsk(raw, format)) decision.ask = true;
+    return decision;
   } catch (e) {
     return denyOnError(e);
   }
+}
+
+/**
+ * Whether an approval-tier command can be put to the person as Claude Code's
+ * `permissionDecision: "ask"` rather than denied (sable-g73z). Claude Code
+ * shows "ask" as its own permission prompt, and in a `-p` run with no one to
+ * answer it denies the call and hands Claude the reason, so headless runs stay
+ * denied. Codex and Continue share this output format and may not know "ask",
+ * so it needs both signals Claude Code documents for hooks: the
+ * CLAUDE_PROJECT_DIR it exports and the `permission_mode` field in the input.
+ */
+function claudeCanAsk(raw: Record<string, any>, format: HookFormat): boolean {
+  return format === "claude" && typeof raw.permission_mode === "string" && !!process.env.CLAUDE_PROJECT_DIR;
 }
 
 function denyOnError(e: unknown): HookDecision {
@@ -320,11 +339,13 @@ function evaluateBash(command: string, control: HookControl): HookDecision {
       };
     }
 
-    // Requires approval — deny (agent can't provide interactive approval)
+    // Requires approval. Denied, except that Claude Code can put it to the
+    // person instead (sable-g73z; see claudeCanAsk).
     if (evaluation.requiresApproval) {
       audit.logCommandIntercepted(command, false, "blocked", evaluation.reason);
       return {
         decision: "deny",
+        approval: true,
         reason: formatApprovalMessage(command, evaluation),
         risk,
       };
@@ -669,7 +690,7 @@ function writeDecision(decision: HookDecision, format: HookFormat): void {
       const output = {
         hookSpecificOutput: {
           hookEventName: "PreToolUse",
-          permissionDecision: "deny",
+          permissionDecision: decision.ask ? "ask" : "deny",
           permissionDecisionReason: reason,
         },
       };

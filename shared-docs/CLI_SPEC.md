@@ -1224,6 +1224,8 @@ PreToolUse hook handler. Reads tool call JSON from stdin, evaluates risk, and wr
 
 Cursor is the one exception: its permission hooks block the action on an empty or schema-invalid response, so `permission` is required and there is no neutral value. `"ask"` would force a prompt on every call, so the hook sends `"allow"` there.
 
+**Approval-tier commands in Claude Code ask instead of deny.** A command that needs approval (not a hard block) is answered `"permissionDecision":"ask"` with the same reason, so Claude Code puts it to the person as its own permission prompt; in a `-p` run with no one to answer, Claude Code denies it and gives Claude the reason. This needs both signals Claude Code documents for hooks: the `CLAUDE_PROJECT_DIR` environment variable and a `permission_mode` field in the input. Codex and Continue share the `claude` format and may not know `"ask"`, so without both signals, and on every other format, the answer stays deny. Critical commands, deny-list matches and staged secrets are always deny.
+
 **Tools evaluated.** Each platform names its shell and file-write tools differently; the hook applies the same command policy and the same write checks (rafter-config guard, secret scan) whatever the tool is called. Every format recognizes every name below; any other tool gets the no-objection answer.
 
 | Platform (format) | Shell tool → command policy | File-write tools → write checks |

@@ -1872,7 +1872,7 @@ Gemini uses `{}` for no objection and this denial object:
 |---|---|---|---|---|
 | `hookSpecificOutput` | object | Conditional Claude/Codex/Continue deny | Platform-specific denial envelope; absent for neutral response. | U |
 | `hookSpecificOutput.hookEventName` | string | Conditional envelope | PreToolUse. | U |
-| `hookSpecificOutput.permissionDecision` | string | Conditional envelope | deny; a neutral response does not contain allow. | U |
+| `hookSpecificOutput.permissionDecision` | string | Conditional envelope | `deny`, or `ask` for an approval-tier command in Claude Code (see CLI_SPEC `hook pretool`); a neutral response does not contain allow. | U |
 | `hookSpecificOutput.permissionDecisionReason` | string | Conditional envelope | Human-readable denial reason, including fail-closed runtime errors. | U |
 | `permission` | string | Cursor responses | allow for no objection, deny for a block. | U |
 | `agentMessage` | string | Conditional Cursor denial | Explanation for the agent. | U |
