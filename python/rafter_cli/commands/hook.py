@@ -168,6 +168,31 @@ def _write_pretool_decision(decision: dict, fmt: str = "claude") -> None:
         sys.stdout.flush()
 
 
+# Deeper than any real tool response; bounds work on a hostile payload.
+_MAX_REDACT_DEPTH = 32
+
+
+def _redact_deep(value, scanner, counter: list, depth: int):
+    """Copy of `value` with every secret in every string redacted, keys and shape
+    unchanged. Claude Code ignores an updatedToolOutput that does not match the
+    tool's own output schema and shows the original instead, so the redacted
+    response keeps the structure it came in with: Bash returns {stdout, stderr,
+    ...}, Read nests the text under file.content, MCP tools return content
+    arrays (sable-qp1g)."""
+    if isinstance(value, str):
+        if not value or not scanner.has_secrets(value):
+            return value
+        counter[0] += len(scanner.scan_text(value))
+        return scanner.redact(value)
+    if depth >= _MAX_REDACT_DEPTH:
+        return value
+    if isinstance(value, list):
+        return [_redact_deep(v, scanner, counter, depth + 1) for v in value]
+    if isinstance(value, dict):
+        return {k: _redact_deep(v, scanner, counter, depth + 1) for k, v in value.items()}
+    return value
+
+
 def _write_posttool_output(output: dict, fmt: str = "claude") -> None:
     """Write a PostToolUse hook output in the platform's expected format."""
     is_modify = output.get("action") == "modify" and "tool_response" in output
@@ -194,7 +219,15 @@ def _write_posttool_output(output: dict, fmt: str = "claude") -> None:
             },
         }
         if is_modify:
-            hook_output["hookSpecificOutput"]["modifiedToolResult"] = output["tool_response"]
+            # Claude Code reads updatedToolOutput, for built-in and MCP tools
+            # alike; modifiedToolResult was never a field it read (sable-qp1g).
+            # Kept for the other platforms that share this envelope.
+            hso = hook_output["hookSpecificOutput"]
+            hso["updatedToolOutput"] = output["tool_response"]
+            hso["modifiedToolResult"] = output["tool_response"]
+            hso["additionalContext"] = (
+                "Rafter redacted secrets from this tool output before you saw it. Do not try to recover them."
+            )
         sys.stdout.write(json.dumps(hook_output) + "\n")
         sys.stdout.flush()
 
@@ -662,38 +695,12 @@ def posttool(
             return
 
         scanner = RegexScanner()
-        modified = False
-        redacted = dict(tool_response)
+        counter = [0]
+        redacted = _redact_deep(tool_response, scanner, counter, 0)
 
-        # Scan and redact output field
-        output_text = tool_response.get("output", "")
-        if output_text and isinstance(output_text, str) and scanner.has_secrets(output_text):
-            redacted["output"] = scanner.redact(output_text)
-            modified = True
-
-        # Scan and redact content field (used by some tools)
-        content_text = tool_response.get("content", "")
-        if content_text and isinstance(content_text, str) and scanner.has_secrets(content_text):
-            redacted["content"] = scanner.redact(content_text)
-            modified = True
-
-        # Scan and redact the error field (sable-t578). A tool that fails and
-        # echoes a credential in its error text surfaces it like output.
-        error_text = tool_response.get("error", "")
-        if error_text and isinstance(error_text, str) and scanner.has_secrets(error_text):
-            redacted["error"] = scanner.redact(error_text)
-            modified = True
-
-        if modified:
+        if counter[0]:
             audit = AuditLogger()
-            match_count = 0
-            if output_text and isinstance(output_text, str):
-                match_count += len(scanner.scan_text(output_text))
-            if content_text and isinstance(content_text, str):
-                match_count += len(scanner.scan_text(content_text))
-            if error_text and isinstance(error_text, str):
-                match_count += len(scanner.scan_text(error_text))
-            audit.log_content_sanitized(f"{tool_name} tool response", match_count)
+            audit.log_content_sanitized(f"{tool_name} tool response", counter[0])
             _write_posttool_output({"action": "modify", "tool_response": redacted}, format)
             return
 
