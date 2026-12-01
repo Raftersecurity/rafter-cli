@@ -262,6 +262,11 @@ function evaluateToolCall(payload: HookInput): HookDecision {
     return { ...evaluateWrite(normalizeWriteInput(tool_name, tool_input || {})), tool };
   }
 
+  if (tool_name.startsWith(MCP_TOOL_PREFIX)) {
+    if (!control.secretScanEnabled) return { decision: "allow", tool };
+    return { ...evaluateMcp(tool_name, tool_input || {}), tool };
+  }
+
   return { decision: "allow", tool };
 }
 
@@ -274,11 +279,21 @@ function evaluateToolCall(payload: HookInput): HookDecision {
  *          Continue), write_file/replace (Gemini CLI), apply_patch (Codex).
  */
 const SHELL_TOOLS = new Set(["Bash", "Shell", "run_shell_command"]);
-const WRITE_TOOLS = new Set(["Write", "Edit", "MultiEdit", "write_file", "replace", "apply_patch"]);
+const WRITE_TOOLS = new Set(["Write", "Edit", "MultiEdit", "NotebookEdit", "write_file", "replace", "apply_patch"]);
+
+/**
+ * Claude Code names MCP tools `mcp__<server>__<tool>` in hook input. Their
+ * inputs have no common shape, and many of them carry text off the machine
+ * (a file pushed to GitHub, a Slack message), so every string in the input is
+ * scanned.
+ */
+const MCP_TOOL_PREFIX = "mcp__";
+const MCP_MAX_DEPTH = 32;
 
 /**
  * Map each write tool's input onto the { file_path, content } shape that
- * evaluateWrite reads: Continue's Write names its path `filepath`; MultiEdit
+ * evaluateWrite reads: Continue's Write names its path `filepath`; Claude
+ * Code's NotebookEdit carries `notebook_path` and `new_source`; MultiEdit
  * and Windsurf's pre_write_code carry `edits[].new_string`; Codex's
  * apply_patch carries the whole patch in `command`, with its target paths
  * in the patch headers (`patch_paths`).
@@ -286,6 +301,8 @@ const WRITE_TOOLS = new Set(["Write", "Edit", "MultiEdit", "write_file", "replac
 function normalizeWriteInput(toolName: string, input: Record<string, any>): Record<string, any> {
   const out = { ...input };
   if (out.file_path === undefined && typeof input.filepath === "string") out.file_path = input.filepath;
+  if (out.file_path === undefined && typeof input.notebook_path === "string") out.file_path = input.notebook_path;
+  if (!out.content && typeof input.new_source === "string") out.content = input.new_source;
   if (!out.content && !out.new_string) {
     if (Array.isArray(input.edits)) {
       out.content = input.edits.map((e: any) => (typeof e?.new_string === "string" ? e.new_string : "")).join("\n");
@@ -441,7 +458,28 @@ function evaluateWrite(toolInput: Record<string, any>): HookDecision {
   }
 
   // Write uses "content", Edit uses "new_string"
-  const content = toolInput.content || toolInput.new_string || "";
+  return scanContent(toolInput.content || toolInput.new_string || "", toolInput.file_path || "file content");
+}
+
+/**
+ * An MCP call's target is not known to be a file, so rafter's own-config
+ * guard does not apply; its strings are scanned as one text. A path-like
+ * field still keys exclude_paths and suppressions.
+ */
+function evaluateMcp(toolName: string, toolInput: Record<string, any>): HookDecision {
+  const strings: string[] = [];
+  collectStrings(toolInput, 0, strings);
+  const target = [toolInput.file_path, toolInput.path, toolInput.filepath].find((p) => typeof p === "string");
+  return scanContent(strings.join("\n"), target ?? toolName);
+}
+
+function collectStrings(value: unknown, depth: number, out: string[]): void {
+  if (typeof value === "string") out.push(value);
+  else if (depth >= MCP_MAX_DEPTH || value === null || typeof value !== "object") return;
+  else for (const v of Object.values(value)) collectStrings(v, depth + 1, out);
+}
+
+function scanContent(content: string, filePath: string): HookDecision {
   if (!content) {
     return { decision: "allow" };
   }
@@ -455,7 +493,6 @@ function evaluateWrite(toolInput: Record<string, any>): HookDecision {
     return { decision: "allow" };
   }
 
-  const filePath = toolInput.file_path || "file content";
   // Apply exclude_paths + suppressions keyed on the target file path, so a
   // write to a policy-excluded path is allowed (matching `rafter secrets`).
   const afterExclude = applyExcludePaths(
@@ -631,7 +668,7 @@ function readStdin(): Promise<string> {
 }
 
 /**
- * Write the decision in the platform's format. The hook only ever DENIES: an
+ * Write the decision in the platform's format. The hook never approves: an
  * internal "allow" means "rafter has no objection", and is written as the
  * platform's no-decision form so the platform's own permission settings still
  * apply. Approving would skip those settings (a Claude Code PreToolUse "allow"

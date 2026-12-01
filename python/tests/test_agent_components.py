@@ -190,8 +190,8 @@ class TestAgentEnableDisable:
         ]
         assert "other hook" in pre_commands
         rafter_pre_count = sum(1 for c in pre_commands if c == "rafter hook pretool")
-        # Installer adds 2 PreToolUse entries; idempotent install stays at 2 (not 4).
-        assert rafter_pre_count == 2
+        # Installer adds 3 PreToolUse entries; idempotent install stays at 3 (not 6).
+        assert rafter_pre_count == 3
 
     def test_aider_read_writes_rafter_md_and_strips_legacy_mcp(self, home: Path):
         """rf-du2o — `aider.read` writes RAFTER.md + read: entry; idempotent;

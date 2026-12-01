@@ -312,11 +312,8 @@ class TestInstallClaudeCodeHooks:
         settings = json.loads(settings_path.read_text())
         assert "hooks" in settings
         assert "PreToolUse" in settings["hooks"]
-        assert len(settings["hooks"]["PreToolUse"]) == 2
-
         matchers = [e["matcher"] for e in settings["hooks"]["PreToolUse"]]
-        assert "Bash" in matchers
-        assert "Write|Edit|MultiEdit" in matchers
+        assert matchers == ["Bash", "Write|Edit|MultiEdit|NotebookEdit", "mcp__.*"]
 
         # PostToolUse is scoped to tools that produce scannable output (shell
         # output + file writes), not every tool call — avoids firing posttool
@@ -341,8 +338,8 @@ class TestInstallClaudeCodeHooks:
         _install_claude_code_hooks(tmp_path)
 
         settings = json.loads((claude_dir / "settings.json").read_text())
-        # Should have 3 entries: existing other-tool + 2 Rafter hooks
-        assert len(settings["hooks"]["PreToolUse"]) == 3
+        # existing other-tool + 3 Rafter hooks
+        assert len(settings["hooks"]["PreToolUse"]) == 4
 
     def test_deduplicates_rafter_hooks(self, tmp_path, monkeypatch):
         monkeypatch.setattr(Path, "home", lambda: tmp_path)
@@ -363,8 +360,8 @@ class TestInstallClaudeCodeHooks:
         _install_claude_code_hooks(tmp_path)
 
         settings = json.loads((claude_dir / "settings.json").read_text())
-        # Old ones removed, 2 new ones added = exactly 2
-        assert len(settings["hooks"]["PreToolUse"]) == 2
+        # Old ones removed, 3 new ones added
+        assert len(settings["hooks"]["PreToolUse"]) == 3
 
     def test_preserves_non_hook_settings(self, tmp_path, monkeypatch):
         monkeypatch.setattr(Path, "home", lambda: tmp_path)
@@ -378,7 +375,7 @@ class TestInstallClaudeCodeHooks:
 
         settings = json.loads((claude_dir / "settings.json").read_text())
         assert settings["theme"] == "dark"
-        assert len(settings["hooks"]["PreToolUse"]) == 2
+        assert len(settings["hooks"]["PreToolUse"]) == 3
 
 
 class TestInstallGeminiMcp:

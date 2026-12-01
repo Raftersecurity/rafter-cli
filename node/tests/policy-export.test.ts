@@ -42,7 +42,7 @@ describe("rafter policy export", () => {
     expect(r.stderr).not.toContain("require is not defined");
     expect(r.code).toBe(0);
     const hooks = JSON.parse(fs.readFileSync(out, "utf-8")).hooks.PreToolUse;
-    expect(hooks.map((h: any) => h.matcher)).toEqual(["Bash", "Write|Edit|MultiEdit"]);
+    expect(hooks.map((h: any) => h.matcher)).toEqual(["Bash", "Write|Edit|MultiEdit|NotebookEdit", "mcp__.*"]);
     expect(hooks.every((h: any) => h.hooks[0].command === "rafter hook pretool")).toBe(true);
   });
 
