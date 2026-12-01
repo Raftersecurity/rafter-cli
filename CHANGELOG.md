@@ -14,6 +14,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The PreToolUse hook's commit and push scans now run in the repo the command runs git in: after `cd dir &&`, under `git -C dir`, with `--git-dir`/`--work-tree`, and in the agent's working directory when the platform sends one. `git -C ../other push` scanned the hook's own directory and let a secret in `../other` go out. A `cd` the hook cannot resolve, such as `cd "$DIR"`, leaves the scan where it was.
 - The hook's staged-diff scan and `rafter secrets --staged`, `--diff` and `--range` no longer run a repo's `diff.external` or textconv drivers. Either could replace the diff the scan reads, so `git config diff.external true` hid a staged secret, and `diff.external` ran a command.
 
+### Fixed
+
+- **The hook command `agent init` and `agent update` write runs when a path has a space.** On Windows, Node's default `C:\Program Files\nodejs\node.exe` was written unquoted, so `sh -c` split it, exited 127 and left the gate inert. Paths are now quoted for `sh` where needed, with forward slashes on Windows, in Claude Code, Codex, Gemini and Cursor hooks. In Node, if the new command still cannot be found by `sh` (exit 127), the existing rafter hook entry is kept and the install warns, and an install run where `sh` is not on PATH reports the hook as untested instead of inert. Python's `agent verify` and `agent status` now recognize the absolute hook command, and re-running init replaces an old Windows-form entry instead of adding a second one. Both Node and Python. Thanks to @acknex2 for the report and the repro. (#389)
+
 ## [0.13.0] - 2026-11-28
 
 ### Added
