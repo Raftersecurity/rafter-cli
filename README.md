@@ -281,7 +281,7 @@ rafter agent exec "rm -rf /"                       # critical → blocked
 Approval needs a person at an interactive terminal.
 The agent hook (PreToolUse) cannot prompt, so it denies an approval-required command such as `curl … | sh` outright, and its reason tells a person to run `rafter agent exec '<command>'` to approve it.
 
-For git commands (`git commit`, `git push`), Rafter scans staged files for secrets before execution and blocks if any are found.
+For git commands (`git commit`, `git push`), Rafter scans staged files for secrets before execution and blocks if any are found. On `git push` it also scans the commits that are not yet on a remote.
 
 ### Skills — Install, Audit, Manage
 

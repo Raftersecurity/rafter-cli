@@ -1,0 +1,13 @@
+[
+  {"name": "secret committed, not pushed", "setup": "echo \"t = '{SECRET}'\" > cfg.py && git add cfg.py && git commit -qm s", "cmd": "git push", "denied": true},
+  {"name": "commit is not a push", "setup": "echo \"t = '{SECRET}'\" > cfg.py && git add cfg.py && git commit -qm s", "cmd": "git commit -m x", "denied": false},
+  {"name": "push after cd", "setup": "echo \"t = '{SECRET}'\" > cfg.py && git add cfg.py && git commit -qm s", "cmd": "cd . && git push origin main", "denied": true},
+  {"name": "secret on the branch the push names", "setup": "git checkout -qb feat && echo \"t = '{SECRET}'\" > cfg.py && git add cfg.py && git commit -qm s && git checkout -q main", "cmd": "git push origin feat", "denied": true},
+  {"name": "secret on an unrelated local branch", "setup": "git checkout -qb feat && echo \"t = '{SECRET}'\" > cfg.py && git add cfg.py && git commit -qm s && git checkout -q main", "cmd": "git push origin main", "denied": false},
+  {"name": "push --all sends every branch", "setup": "git checkout -qb feat && echo \"t = '{SECRET}'\" > cfg.py && git add cfg.py && git commit -qm s && git checkout -q main", "cmd": "git push --all origin", "denied": true},
+  {"name": "forced refspec source", "setup": "git checkout -qb feat && echo \"t = '{SECRET}'\" > cfg.py && git add cfg.py && git commit -qm s && git checkout -q main", "cmd": "git push origin +feat:main", "denied": true},
+  {"name": "secret added then removed, both unpushed", "setup": "echo \"t = '{SECRET}'\" > cfg.py && git add cfg.py && git commit -qm s && git rm -q cfg.py && git commit -qm rm", "cmd": "git push", "denied": true},
+  {"name": "secret already on the remote", "setup": "echo \"t = '{SECRET}'\" > cfg.py && git add cfg.py && git commit -qm s && git push -q origin main", "cmd": "git push", "denied": false},
+  {"name": "clean unpushed commit", "setup": "echo 'x = 1' > ok.py && git add ok.py && git commit -qm ok", "cmd": "git push", "denied": false},
+  {"name": "no remote, secret committed", "setup": "git remote remove origin && echo \"t = '{SECRET}'\" > cfg.py && git add cfg.py && git commit -qm s", "cmd": "git push", "denied": true}
+]

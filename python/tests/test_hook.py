@@ -92,12 +92,14 @@ class TestEvaluateBash:
             assert "secrets.env" in result["reason"]
             assert "AWS Access Key ID" in result["reason"]
 
-    def test_git_push_scans_staged(self):
-        with patch("rafter_cli.commands.hook._scan_staged_files") as mock_scan:
-            mock_scan.return_value = {"secrets_found": False, "count": 0, "files": 0}
+    def test_git_push_scans_staged_and_unpushed(self):
+        clean = {"secrets_found": False, "count": 0, "files": 0}
+        with patch("rafter_cli.commands.hook._scan_staged_files", return_value=clean) as staged, \
+                patch("rafter_cli.commands.hook._scan_unpushed_commits", return_value=clean) as unpushed:
             result = _evaluate_bash("git push origin main")
             assert result["decision"] == "allow"
-            mock_scan.assert_called_once()
+            staged.assert_called_once()
+            unpushed.assert_called_once_with(["HEAD", "origin", "main"])
 
 
 class TestEvaluateWrite:
