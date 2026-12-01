@@ -118,7 +118,7 @@ def _read_stdin() -> str:
 def _write_pretool_decision(decision: dict, fmt: str = "claude") -> None:
     """Write a PreToolUse hook decision in the platform's expected format.
 
-    The hook only ever DENIES: an internal "allow" means "rafter has no
+    The hook never approves: an internal "allow" means "rafter has no
     objection", and is written as the platform's no-decision form so the
     platform's own permission settings still apply. Approving would skip those
     settings (a Claude Code PreToolUse "allow" skips the permission prompt),
@@ -525,6 +525,30 @@ def _evaluate_write(tool_input: dict) -> dict:
         }
 
     content = tool_input.get("content", "") or tool_input.get("new_string", "")
+    return _scan_content(content, tool_input.get("file_path") or "file content")
+
+
+def _evaluate_mcp(tool_name: str, tool_input: dict) -> dict:
+    """Scan every string in an MCP call's input as one text.
+
+    Its target is not known to be a file, so rafter's own-config guard does
+    not apply. A path-like field still keys exclude_paths and suppressions.
+    """
+    strings: list[str] = []
+    _collect_strings(tool_input, 0, strings)
+    target = next((tool_input[k] for k in ("file_path", "path", "filepath") if isinstance(tool_input.get(k), str)), None)
+    return _scan_content("\n".join(strings), target if target is not None else tool_name)
+
+
+def _collect_strings(value, depth: int, out: list[str]) -> None:
+    if isinstance(value, str):
+        out.append(value)
+    elif depth < _MCP_MAX_DEPTH and isinstance(value, (dict, list)):
+        for v in value.values() if isinstance(value, dict) else value:
+            _collect_strings(v, depth + 1, out)
+
+
+def _scan_content(content: str, file_path: str) -> dict:
     if not content:
         return {"decision": "allow"}
 
@@ -540,7 +564,6 @@ def _evaluate_write(tool_input: dict) -> dict:
     if not matches:
         return {"decision": "allow"}
 
-    file_path = tool_input.get("file_path", "file content")
     # Apply exclude_paths + suppressions keyed on the target file path, so a
     # write to a policy-excluded path is allowed (matching `rafter secrets`).
     exclude = scan_cfg.exclude_paths if scan_cfg else None
@@ -639,6 +662,10 @@ def _evaluate_tool_call(payload: dict, fmt: str) -> dict:
         if not control.secret_scan_enabled:
             return {"decision": "allow", "tool": tool}
         return {**_evaluate_write(_normalize_write_input(tool_name, tool_input)), "tool": tool}
+    if tool_name.startswith(_MCP_TOOL_PREFIX):
+        if not control.secret_scan_enabled:
+            return {"decision": "allow", "tool": tool}
+        return {**_evaluate_mcp(tool_name, tool_input), "tool": tool}
     return {"decision": "allow", "tool": tool}
 
 
@@ -649,13 +676,20 @@ def _evaluate_tool_call(payload: dict, fmt: str) -> dict:
 #   Write: Write/Edit (Claude Code, Continue, Cursor), MultiEdit (Claude Code,
 #          Continue), write_file/replace (Gemini CLI), apply_patch (Codex).
 _SHELL_TOOLS = frozenset({"Bash", "Shell", "run_shell_command"})
-_WRITE_TOOLS = frozenset({"Write", "Edit", "MultiEdit", "write_file", "replace", "apply_patch"})
+_WRITE_TOOLS = frozenset({"Write", "Edit", "MultiEdit", "NotebookEdit", "write_file", "replace", "apply_patch"})
+
+# Claude Code names MCP tools ``mcp__<server>__<tool>`` in hook input. Their
+# inputs have no common shape, and many of them carry text off the machine (a
+# file pushed to GitHub, a Slack message), so every string in the input is scanned.
+_MCP_TOOL_PREFIX = "mcp__"
+_MCP_MAX_DEPTH = 32
 
 
 def _normalize_write_input(tool_name: str, tool_input: dict) -> dict:
     """Map each write tool's input onto the {file_path, content} shape _evaluate_write reads.
 
-    Continue's Write names its path ``filepath``; MultiEdit and Windsurf's
+    Continue's Write names its path ``filepath``; Claude Code's NotebookEdit
+    carries ``notebook_path`` and ``new_source``; MultiEdit and Windsurf's
     pre_write_code carry ``edits[].new_string``; Codex's apply_patch carries
     the whole patch in ``command``, with its target paths in the patch
     headers (``patch_paths``).
@@ -663,6 +697,10 @@ def _normalize_write_input(tool_name: str, tool_input: dict) -> dict:
     out = dict(tool_input)
     if "file_path" not in out and isinstance(tool_input.get("filepath"), str):
         out["file_path"] = tool_input["filepath"]
+    if "file_path" not in out and isinstance(tool_input.get("notebook_path"), str):
+        out["file_path"] = tool_input["notebook_path"]
+    if not out.get("content") and isinstance(tool_input.get("new_source"), str):
+        out["content"] = tool_input["new_source"]
     if not out.get("content") and not out.get("new_string"):
         edits = tool_input.get("edits")
         if isinstance(edits, list):
