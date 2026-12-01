@@ -14,7 +14,7 @@ import { runHookAutoUpdate } from "../agent/auto-update.js";
 import { scanAddedDiffLines } from "../../scanners/git-diff-scan.js";
 import { parseUnifiedDiffAddedLines, gitDiffMaxBuffer } from "../../utils/git-diff.js";
 import type { ScanIgnoreRule } from "../../core/config-schema.js";
-import { execSync, ExecSyncOptionsWithStringEncoding } from "child_process";
+import { execFileSync, execSync, ExecSyncOptionsWithStringEncoding } from "child_process";
 import fs from "fs";
 import path from "path";
 import { countHook } from "../../core/usage-counters.js";
@@ -369,16 +369,25 @@ function evaluateBash(command: string, control: HookControl): HookDecision {
     }
   }
 
-  // Git commit/push — scan staged files for secrets. Gated by secretScan so the
-  // git-commit secret check survives `commandPolicy` being disabled on its own.
+  // Git commit/push — scan staged files for secrets, and on push also the
+  // commits it sends. Gated by secretScan so the git-commit secret check
+  // survives `commandPolicy` being disabled on its own.
+  const scans: Array<[StagedScanResult["kind"], () => StagedScanResult]> = [];
   if (control.secretScanEnabled && invokesGitCommitOrPush(command)) {
-    const scanResult = scanStagedFiles();
+    scans.push(["staged", () => scanStagedFiles()]);
+  }
+  if (control.secretScanEnabled && invokesGitPush(command)) {
+    scans.push(["unpushed", () => scanUnpushedCommits(process.cwd(), pushedRevisions(command))]);
+  }
+  for (const [kind, scan] of scans) {
+    const scanResult = scan();
+    const what = GIT_SCAN_KINDS[kind];
     if (scanResult.scanError) {
       audit.logCommandIntercepted(command, false, "blocked", `secret scan could not run: ${scanResult.scanError}`);
       return {
         decision: "deny",
-        reason: `Rafter: secret scan of the staged diff could not run (${scanResult.scanError}); ` +
-          "commit blocked rather than allowed unscanned. Run 'rafter secrets --staged' to investigate.",
+        reason: `Rafter: secret scan of the ${what.subject} could not run (${scanResult.scanError}); ` +
+          `${what.verb} blocked rather than allowed unscanned. Run '${what.cli}' to investigate.`,
         risk,
       };
     }
@@ -515,7 +524,14 @@ function scanContent(content: string, filePath: string): HookDecision {
   };
 }
 
+/** What each git scan reads, for its deny reasons. */
+const GIT_SCAN_KINDS = {
+  staged: { subject: "staged diff", files: "staged file(s)", verb: "commit", cli: "rafter secrets --staged" },
+  unpushed: { subject: "unpushed commits", files: "file(s) of commits not yet pushed", verb: "push", cli: "rafter secrets --history" },
+} as const;
+
 interface StagedScanResult {
+  kind: keyof typeof GIT_SCAN_KINDS;
   secretsFound: boolean;
   count: number;
   files: number;
@@ -541,11 +557,63 @@ interface StagedScanResult {
  * `cwd` exists for tests; production callers use the inherited process cwd.
  */
 export function scanStagedFiles(cwd: string = process.cwd()): StagedScanResult {
+  return scanGitPatch(cwd, "staged", ["diff", "-U0", "--no-color", "--cached", "--diff-filter=ACM"]);
+}
+
+/**
+ * Scan every line added by a commit no remote has yet among `revisions`: what
+ * `git push` sends. Staged files are not pushed, so the staged scan alone let
+ * a secret committed earlier go out (sable-5nv3). Candidates that do not name
+ * a commit (a remote name, an option's value) are dropped.
+ */
+export function scanUnpushedCommits(cwd: string, revisions: string[]): StagedScanResult {
+  const revs = revisions.filter((r) => r.startsWith("--") || resolvesToCommit(cwd, r));
+  if (revs.length === 0) {
+    return { kind: "unpushed", secretsFound: false, count: 0, files: 0, findings: [], repoRoot: cwd };
+  }
+  return scanGitPatch(cwd, "unpushed", [
+    "-c", "core.quotePath=false", "log", "-p", "-U0", "--no-color", "--no-ext-diff", "--no-textconv",
+    "--format=", ...revs, "--not", "--remotes",
+  ]);
+}
+
+function resolvesToCommit(cwd: string, rev: string): boolean {
+  try {
+    execFileSync("git", ["rev-parse", "--verify", "-q", "--end-of-options", `${rev}^{commit}`], { cwd, stdio: "ignore" });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * What each `git push` in `command` could send: HEAD, every source a refspec
+ * names (`feat`, `+feat`, `feat:main`), all branches for `--all`/`--mirror`
+ * and all tags for `--tags`. Leaning wide only costs a scan of commits that
+ * are not on a remote.
+ */
+export function pushedRevisions(command: string): string[] {
+  const revs = new Set<string>(["HEAD"]);
+  for (const m of command.matchAll(new RegExp(GIT_PUSH.source, "g"))) {
+    const args = command.slice(m.index! + m[0].length).split(/[\n;&|)`]/, 1)[0];
+    for (const tok of args.trim().split(/\s+/)) {
+      if (tok === "--all" || tok === "--mirror") revs.add("--branches");
+      else if (tok === "--tags") revs.add("--tags");
+      else if (tok && !tok.startsWith("-")) {
+        const src = tok.replace(/^\+/, "").split(":")[0];
+        if (src) revs.add(src);
+      }
+    }
+  }
+  return [...revs];
+}
+
+function scanGitPatch(cwd: string, kind: StagedScanResult["kind"], gitArgs: string[]): StagedScanResult {
   const gitOpts: ExecSyncOptionsWithStringEncoding = {
     cwd, encoding: "utf-8", stdio: ["pipe", "pipe", "ignore"],
   };
   const empty: StagedScanResult = {
-    secretsFound: false, count: 0, files: 0, findings: [], repoRoot: cwd,
+    kind, secretsFound: false, count: 0, files: 0, findings: [], repoRoot: cwd,
   };
   let repoRoot: string;
   try {
@@ -556,10 +624,7 @@ export function scanStagedFiles(cwd: string = process.cwd()): StagedScanResult {
   try {
     // At the default 1 MiB buffer a larger staged diff threw ENOBUFS, the catch
     // below returned "no secrets", and the commit skipped the scan (#274).
-    const patch = execSync(
-      "git diff -U0 --no-color --cached --diff-filter=ACM",
-      { ...gitOpts, maxBuffer: gitDiffMaxBuffer() },
-    ).trim();
+    const patch = execFileSync("git", gitArgs, { ...gitOpts, maxBuffer: gitDiffMaxBuffer() }).trim();
     if (!patch) {
       return { ...empty, repoRoot };
     }
@@ -577,6 +642,7 @@ export function scanStagedFiles(cwd: string = process.cwd()): StagedScanResult {
     const count = kept.reduce((sum, r) => sum + r.matches.length, 0);
 
     return {
+      kind,
       secretsFound: kept.length > 0,
       count,
       files: kept.length,
@@ -586,7 +652,7 @@ export function scanStagedFiles(cwd: string = process.cwd()): StagedScanResult {
   } catch (error: any) {
     // Inside a repo, a scan that could not run must not read as "no secrets".
     const scanError = error?.code === "ENOBUFS"
-      ? "staged diff too large for the scanner to read"
+      ? `${GIT_SCAN_KINDS[kind].subject} too large for the scanner to read`
       : (error?.message ?? String(error));
     return { ...empty, repoRoot, scanError };
   }
@@ -616,10 +682,10 @@ export function formatStagedSecretReason(scan: StagedScanResult): string {
     }
   }
   return [
-    `${scan.count} secret(s) detected in ${scan.files} staged file(s):`,
+    `${scan.count} secret(s) detected in ${scan.files} ${GIT_SCAN_KINDS[scan.kind].files}:`,
     ...lines,
     "Hook scan is pattern-only (betterleaks version is irrelevant). " +
-      "Run 'rafter secrets --staged' for full detail, or add an exclude_paths/ignore rule to .rafter.yml if this is a false positive.",
+      `Run '${GIT_SCAN_KINDS[scan.kind].cli}' for full detail, or add an exclude_paths/ignore rule to .rafter.yml if this is a false positive.`,
   ].join("\n");
 }
 
@@ -633,6 +699,11 @@ export function formatStagedSecretReason(scan: StagedScanResult): string {
 const GIT_COMMIT_OR_PUSH = new RegExp(String.raw`(?:^|[\n;&|(\`]\s*|\b(?:sudo|doas|env|command|time|exec|nohup|nice|timeout)\s+(?:-\S+\s+|\d+\s+)*)(?:\w+=\S*\s+)*(?:[\w.-]*/)*git(?:\s+(?:-[Cc]\s+\S+|--(?:git-dir|work-tree|namespace|exec-path|config-env)(?:=\S+|\s+\S+)|--[\w-]+|-[a-zA-Z]))*\s+(?:commit|push)(?![\w-])`);
 export function invokesGitCommitOrPush(command: string): boolean {
   return GIT_COMMIT_OR_PUSH.test(command);
+}
+
+const GIT_PUSH = new RegExp(GIT_COMMIT_OR_PUSH.source.replace("(?:commit|push)", "push"));
+export function invokesGitPush(command: string): boolean {
+  return GIT_PUSH.test(command);
 }
 
 // Bound the stdin read so a hung/never-closing stdin can't wedge the hook.
