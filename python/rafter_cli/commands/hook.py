@@ -118,7 +118,7 @@ def _read_stdin() -> str:
 def _write_pretool_decision(decision: dict, fmt: str = "claude") -> None:
     """Write a PreToolUse hook decision in the platform's expected format.
 
-    The hook only ever DENIES: an internal "allow" means "rafter has no
+    The hook never approves: an internal "allow" means "rafter has no
     objection", and is written as the platform's no-decision form so the
     platform's own permission settings still apply. Approving would skip those
     settings (a Claude Code PreToolUse "allow" skips the permission prompt),
@@ -308,6 +308,12 @@ def _load_scan_config():
 # Cap on individual findings listed in a deny reason before truncating.
 _MAX_REASON_FINDINGS = 10
 
+# What each git scan reads, for its deny reasons.
+_GIT_SCAN_KINDS = {
+    "staged": {"subject": "staged diff", "files": "staged file(s)", "verb": "commit", "cli": "rafter secrets --staged"},
+    "unpushed": {"subject": "unpushed commits", "files": "file(s) of commits not yet pushed", "verb": "push", "cli": "rafter secrets --history"},
+}
+
 
 def _format_staged_secret_reason(result: dict) -> str:
     """Render a deny reason that names each offending file + pattern (+ line
@@ -332,11 +338,12 @@ def _format_staged_secret_reason(result: dict) -> str:
         else:
             continue
         break
+    what = _GIT_SCAN_KINDS[result.get("kind", "staged")]
     return "\n".join([
-        f"{result['count']} secret(s) detected in {result['files']} staged file(s):",
+        f"{result['count']} secret(s) detected in {result['files']} {what['files']}:",
         *lines,
         "Hook scan is pattern-only (betterleaks version is irrelevant). "
-        "Run 'rafter secrets --staged' for full detail, or add an exclude_paths/ignore "
+        f"Run '{what['cli']}' for full detail, or add an exclude_paths/ignore "
         "rule to .rafter.yml if this is a false positive.",
     ])
 
@@ -347,7 +354,57 @@ def _scan_staged_files() -> dict:
     RegexScanner directly on the raw staged list with no config, so it
     phantom-blocked commits on findings the CLI would suppress.
     """
-    empty = {"secrets_found": False, "count": 0, "files": 0, "findings": [], "repo_root": os.getcwd()}
+    return _scan_git_patch("staged", ["git", "diff", "-U0", "--no-color", "--cached", "--diff-filter=ACM"])
+
+
+def _scan_unpushed_commits(revisions: list[str]) -> dict:
+    """Scan every line added by a commit no remote has yet among ``revisions``:
+    what ``git push`` sends. Staged files are not pushed, so the staged scan
+    alone let a secret committed earlier go out (sable-5nv3). Candidates that
+    do not name a commit (a remote name, an option's value) are dropped.
+    """
+    revs = [r for r in revisions if r.startswith("--") or _resolves_to_commit(r)]
+    if not revs:
+        return {"kind": "unpushed", "secrets_found": False, "count": 0, "files": 0, "findings": [], "repo_root": os.getcwd()}
+    return _scan_git_patch("unpushed", [
+        "git", "-c", "core.quotePath=false", "log", "-p", "-U0", "--no-color", "--no-ext-diff",
+        "--no-textconv", "--format=", *revs, "--not", "--remotes",
+    ])
+
+
+def _resolves_to_commit(rev: str) -> bool:
+    try:
+        r = subprocess.run(
+            ["git", "rev-parse", "--verify", "-q", "--end-of-options", f"{rev}^{{commit}}"], capture_output=True,
+        )
+    except OSError:
+        return False
+    return r.returncode == 0
+
+
+def _pushed_revisions(command: str) -> list[str]:
+    """What each ``git push`` in ``command`` could send: HEAD, every source a
+    refspec names (``feat``, ``+feat``, ``feat:main``), all branches for
+    ``--all``/``--mirror`` and all tags for ``--tags``. Leaning wide only costs
+    a scan of commits that are not on a remote.
+    """
+    revs = {"HEAD": None}
+    for m in _GIT_PUSH.finditer(command):
+        args = re.split(r"[\n;&|)`]", command[m.end():], maxsplit=1)[0]
+        for tok in args.split():
+            if tok in ("--all", "--mirror"):
+                revs["--branches"] = None
+            elif tok == "--tags":
+                revs["--tags"] = None
+            elif not tok.startswith("-"):
+                src = tok.lstrip("+").split(":")[0]
+                if src:
+                    revs[src] = None
+    return list(revs)
+
+
+def _scan_git_patch(kind: str, git_args: list[str]) -> dict:
+    empty = {"kind": kind, "secrets_found": False, "count": 0, "files": 0, "findings": [], "repo_root": os.getcwd()}
     try:
         rev = subprocess.run(
             ["git", "rev-parse", "--show-toplevel"],
@@ -362,11 +419,11 @@ def _scan_staged_files() -> dict:
         # surrogateescape: a non-UTF-8 diff is still scanned instead of raising
         # into the pretool's outer error-handling catch.
         diff = subprocess.run(
-            ["git", "diff", "-U0", "--no-color", "--cached", "--diff-filter=ACM"],
+            git_args,
             capture_output=True, text=True, encoding="utf-8", errors="surrogateescape",
         )
         if diff.returncode != 0:
-            raise RuntimeError(diff.stderr.strip() or f"git diff exited {diff.returncode}")
+            raise RuntimeError(diff.stderr.strip() or f"git exited {diff.returncode}")
         output = diff.stdout
         if not output.strip():
             return {**empty, "repo_root": repo_root}
@@ -388,6 +445,7 @@ def _scan_staged_files() -> dict:
         kept, _suppressed = apply_suppressions(after_exclude, suppressions)
         total = sum(len(r.matches) for r in kept)
         return {
+            "kind": kind,
             "secrets_found": len(kept) > 0,
             "count": total,
             "files": len(kept),
@@ -411,6 +469,13 @@ _GIT_COMMIT_OR_PUSH = re.compile(
 
 def _invokes_git_commit_or_push(command: str) -> bool:
     return bool(_GIT_COMMIT_OR_PUSH.search(command))
+
+
+_GIT_PUSH = re.compile(_GIT_COMMIT_OR_PUSH.pattern.replace("(?:commit|push)", "push"))
+
+
+def _invokes_git_push(command: str) -> bool:
+    return bool(_GIT_PUSH.search(command))
 
 
 def _evaluate_bash(command: str, control=None) -> dict:
@@ -451,18 +516,25 @@ def _evaluate_bash(command: str, control=None) -> dict:
             # (sable-g73z; see _claude_can_ask).
             return {"decision": "deny", "approval": True, "reason": _format_approval_message(command, evaluation), "risk": risk}
 
-    # Git commit/push — scan staged files. Gated by secret_scan so the git-commit
-    # secret check survives command_policy being disabled on its own.
+    # Git commit/push — scan staged files, and on push also the commits it
+    # sends. Gated by secret_scan so the git-commit secret check survives
+    # command_policy being disabled on its own.
+    scans = []
     if control.secret_scan_enabled and _invokes_git_commit_or_push(command):
-        result = _scan_staged_files()
+        scans.append(("staged", _scan_staged_files))
+    if control.secret_scan_enabled and _invokes_git_push(command):
+        scans.append(("unpushed", lambda: _scan_unpushed_commits(_pushed_revisions(command))))
+    for kind, scan in scans:
+        result = {**scan(), "kind": kind}
+        what = _GIT_SCAN_KINDS[kind]
         if result.get("scan_error"):
             audit.log_command_intercepted(
                 command, False, "blocked", f"secret scan could not run: {result['scan_error']}"
             )
             return {
                 "decision": "deny",
-                "reason": f"Rafter: secret scan of the staged diff could not run ({result['scan_error']}); "
-                "commit blocked rather than allowed unscanned. Run 'rafter secrets --staged' to investigate.",
+                "reason": f"Rafter: secret scan of the {what['subject']} could not run ({result['scan_error']}); "
+                f"{what['verb']} blocked rather than allowed unscanned. Run '{what['cli']}' to investigate.",
                 "risk": risk,
             }
         if result["secrets_found"]:
@@ -525,6 +597,30 @@ def _evaluate_write(tool_input: dict) -> dict:
         }
 
     content = tool_input.get("content", "") or tool_input.get("new_string", "")
+    return _scan_content(content, tool_input.get("file_path") or "file content")
+
+
+def _evaluate_mcp(tool_name: str, tool_input: dict) -> dict:
+    """Scan every string in an MCP call's input as one text.
+
+    Its target is not known to be a file, so rafter's own-config guard does
+    not apply. A path-like field still keys exclude_paths and suppressions.
+    """
+    strings: list[str] = []
+    _collect_strings(tool_input, 0, strings)
+    target = next((tool_input[k] for k in ("file_path", "path", "filepath") if isinstance(tool_input.get(k), str)), None)
+    return _scan_content("\n".join(strings), target if target is not None else tool_name)
+
+
+def _collect_strings(value, depth: int, out: list[str]) -> None:
+    if isinstance(value, str):
+        out.append(value)
+    elif depth < _MCP_MAX_DEPTH and isinstance(value, (dict, list)):
+        for v in value.values() if isinstance(value, dict) else value:
+            _collect_strings(v, depth + 1, out)
+
+
+def _scan_content(content: str, file_path: str) -> dict:
     if not content:
         return {"decision": "allow"}
 
@@ -540,7 +636,6 @@ def _evaluate_write(tool_input: dict) -> dict:
     if not matches:
         return {"decision": "allow"}
 
-    file_path = tool_input.get("file_path", "file content")
     # Apply exclude_paths + suppressions keyed on the target file path, so a
     # write to a policy-excluded path is allowed (matching `rafter secrets`).
     exclude = scan_cfg.exclude_paths if scan_cfg else None
@@ -639,6 +734,10 @@ def _evaluate_tool_call(payload: dict, fmt: str) -> dict:
         if not control.secret_scan_enabled:
             return {"decision": "allow", "tool": tool}
         return {**_evaluate_write(_normalize_write_input(tool_name, tool_input)), "tool": tool}
+    if tool_name.startswith(_MCP_TOOL_PREFIX):
+        if not control.secret_scan_enabled:
+            return {"decision": "allow", "tool": tool}
+        return {**_evaluate_mcp(tool_name, tool_input), "tool": tool}
     return {"decision": "allow", "tool": tool}
 
 
@@ -649,13 +748,20 @@ def _evaluate_tool_call(payload: dict, fmt: str) -> dict:
 #   Write: Write/Edit (Claude Code, Continue, Cursor), MultiEdit (Claude Code,
 #          Continue), write_file/replace (Gemini CLI), apply_patch (Codex).
 _SHELL_TOOLS = frozenset({"Bash", "Shell", "run_shell_command"})
-_WRITE_TOOLS = frozenset({"Write", "Edit", "MultiEdit", "write_file", "replace", "apply_patch"})
+_WRITE_TOOLS = frozenset({"Write", "Edit", "MultiEdit", "NotebookEdit", "write_file", "replace", "apply_patch"})
+
+# Claude Code names MCP tools ``mcp__<server>__<tool>`` in hook input. Their
+# inputs have no common shape, and many of them carry text off the machine (a
+# file pushed to GitHub, a Slack message), so every string in the input is scanned.
+_MCP_TOOL_PREFIX = "mcp__"
+_MCP_MAX_DEPTH = 32
 
 
 def _normalize_write_input(tool_name: str, tool_input: dict) -> dict:
     """Map each write tool's input onto the {file_path, content} shape _evaluate_write reads.
 
-    Continue's Write names its path ``filepath``; MultiEdit and Windsurf's
+    Continue's Write names its path ``filepath``; Claude Code's NotebookEdit
+    carries ``notebook_path`` and ``new_source``; MultiEdit and Windsurf's
     pre_write_code carry ``edits[].new_string``; Codex's apply_patch carries
     the whole patch in ``command``, with its target paths in the patch
     headers (``patch_paths``).
@@ -663,6 +769,10 @@ def _normalize_write_input(tool_name: str, tool_input: dict) -> dict:
     out = dict(tool_input)
     if "file_path" not in out and isinstance(tool_input.get("filepath"), str):
         out["file_path"] = tool_input["filepath"]
+    if "file_path" not in out and isinstance(tool_input.get("notebook_path"), str):
+        out["file_path"] = tool_input["notebook_path"]
+    if not out.get("content") and isinstance(tool_input.get("new_source"), str):
+        out["content"] = tool_input["new_source"]
     if not out.get("content") and not out.get("new_string"):
         edits = tool_input.get("edits")
         if isinstance(edits, list):
