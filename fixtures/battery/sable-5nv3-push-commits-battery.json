@@ -9,5 +9,16 @@
   {"name": "secret added then removed, both unpushed", "setup": "echo \"t = '{SECRET}'\" > cfg.py && git add cfg.py && git commit -qm s && git rm -q cfg.py && git commit -qm rm", "cmd": "git push", "denied": true},
   {"name": "secret already on the remote", "setup": "echo \"t = '{SECRET}'\" > cfg.py && git add cfg.py && git commit -qm s && git push -q origin main", "cmd": "git push", "denied": false},
   {"name": "clean unpushed commit", "setup": "echo 'x = 1' > ok.py && git add ok.py && git commit -qm ok", "cmd": "git push", "denied": false},
-  {"name": "no remote, secret committed", "setup": "git remote remove origin && echo \"t = '{SECRET}'\" > cfg.py && git add cfg.py && git commit -qm s", "cmd": "git push", "denied": true}
+  {"name": "no remote, secret committed", "setup": "git remote remove origin && echo \"t = '{SECRET}'\" > cfg.py && git add cfg.py && git commit -qm s", "cmd": "git push", "denied": true},
+  {"name": "-C into a repo with a secret committed", "setup": "git clone -q ../remote.git ../other && cd ../other && echo \"t = '{SECRET}'\" > cfg.py && git add cfg.py && git commit -qm s", "cmd": "git -C ../other push", "denied": true},
+  {"name": "cd into a repo with a secret committed", "setup": "git clone -q ../remote.git ../other && cd ../other && echo \"t = '{SECRET}'\" > cfg.py && git add cfg.py && git commit -qm s", "cmd": "cd ../other && git push", "denied": true},
+  {"name": "quoted cd target", "setup": "git clone -q ../remote.git ../other && cd ../other && echo \"t = '{SECRET}'\" > cfg.py && git add cfg.py && git commit -qm s", "cmd": "cd \"../other\" && git push", "denied": true},
+  {"name": "-C chains like git's", "setup": "git clone -q ../remote.git ../other && cd ../other && echo \"t = '{SECRET}'\" > cfg.py && git add cfg.py && git commit -qm s", "cmd": "git -C .. -C other push", "denied": true},
+  {"name": "-C commit with a secret staged there", "setup": "git clone -q ../remote.git ../other && cd ../other && echo \"t = '{SECRET}'\" > cfg.py && git add cfg.py", "cmd": "git -C ../other commit -m x", "denied": true},
+  {"name": "-C into a clean repo, secret in the cwd", "setup": "echo \"t = '{SECRET}'\" > cfg.py && git add cfg.py && git commit -qm s && git clone -q ../remote.git ../other", "cmd": "git -C ../other push", "denied": false},
+  {"name": "a subshell's cd does not carry", "setup": "git clone -q ../remote.git ../other && cd ../other && echo \"t = '{SECRET}'\" > cfg.py && git add cfg.py && git commit -qm s", "cmd": "(cd ../other && git status); git push", "denied": false},
+  {"name": "each repo of two pushes", "setup": "git clone -q ../remote.git ../other && cd ../other && echo \"t = '{SECRET}'\" > cfg.py && git add cfg.py && git commit -qm s", "cmd": "git push && git -C ../other push", "denied": true},
+  {"name": "unresolvable cd scans the cwd", "setup": "echo \"t = '{SECRET}'\" > cfg.py && git add cfg.py && git commit -qm s", "cmd": "cd \"$NOWHERE\" && git push", "denied": true},
+  {"name": "payload cwd is where the agent runs", "setup": "git clone -q ../remote.git ../other && cd ../other && echo \"t = '{SECRET}'\" > cfg.py && git add cfg.py && git commit -qm s", "cmd": "git push", "payload_cwd": "../other", "denied": true},
+  {"name": "a repo's diff.external does not hide the staged diff", "setup": "git config diff.external true && echo \"t = '{SECRET}'\" > cfg.py && git add cfg.py", "cmd": "git commit -m x", "denied": true}
 ]

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 from unittest.mock import patch
 
 import pytest
@@ -99,7 +100,7 @@ class TestEvaluateBash:
             result = _evaluate_bash("git push origin main")
             assert result["decision"] == "allow"
             staged.assert_called_once()
-            unpushed.assert_called_once_with(["HEAD", "origin", "main"])
+            unpushed.assert_called_once_with(["HEAD", "origin", "main"], os.getcwd(), [])
 
 
 class TestEvaluateWrite:

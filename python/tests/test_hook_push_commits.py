@@ -3,6 +3,8 @@
 The hook scanned the staged diff on ``git push``, which is not what a push
 sends, so a secret committed earlier went out unscanned. Each case builds a
 repo with a pushed base commit on ``origin``, runs its setup, then the hook.
+Cases that clone ``../other`` check the scan follows the command into that
+repo (sable-7xal).
 Shared with node/tests/hook-push-commits.test.ts.
 """
 import json
@@ -28,9 +30,11 @@ def test_push_scans_unpushed_commits(tmp_path, case):
     sh(f"git init -q --bare -b main {remote} && git init -q -b main {repo}", tmp_path)
     sh(f"git remote add origin {remote} && echo base > README && git add README && git commit -qm base && git push -q origin main", repo)
     sh(case["setup"].replace("{SECRET}", _SECRET), repo)
-    payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": case["cmd"]}})
+    payload = {"tool_name": "Bash", "tool_input": {"command": case["cmd"]}}
+    if case.get("payload_cwd"):
+        payload["cwd"] = str((repo / case["payload_cwd"]).resolve())
     r = subprocess.run(
-        [sys.executable, "-m", "rafter_cli", "hook", "pretool"], input=payload, capture_output=True,
+        [sys.executable, "-m", "rafter_cli", "hook", "pretool"], input=json.dumps(payload), capture_output=True,
         text=True, cwd=repo, env=env, timeout=60,
     )
     out = json.loads(r.stdout or "{}")
