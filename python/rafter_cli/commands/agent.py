@@ -1945,7 +1945,7 @@ def _reject_option_like_ref(ref: str) -> None:
 
 
 def _run_git_added_line_scan(
-    git_args: list[str],
+    diff_args: list[str],
     git_cwd: str | None,
     custom_patterns,
     scan_cfg,
@@ -1961,7 +1961,11 @@ def _run_git_added_line_scan(
     engine_pref: str = "auto",
     out: str | None = None,
 ) -> None:
-    """Parse a unified diff for + lines and scan with the patterns engine."""
+    """Parse a unified diff for + lines and scan with the patterns engine.
+    ``diff_args`` follow ``git diff``. A repo's diff.external or textconv
+    driver would replace the patch the scan reads (and run a command), so
+    neither runs.
+    """
     from ..utils.git_diff import parse_unified_diff_added_lines
     from ..scanners.git_diff_scan import scan_added_diff_lines
 
@@ -1969,7 +1973,8 @@ def _run_git_added_line_scan(
 
     try:
         patch = subprocess.run(
-            ["git", *git_args],
+            ["git", "-c", "core.fsmonitor=false", "diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv",
+             *diff_args],
             capture_output=True,
             text=True,
             check=True,
@@ -2542,7 +2547,7 @@ def scan(
     if diff:
         _reject_option_like_ref(diff)
         _run_git_added_line_scan(
-            ["diff", "-U0", "--no-color", "--diff-filter=ACM", diff],
+            ["--diff-filter=ACM", diff],
             git_cwd,
             custom_patterns,
             scan_cfg,
@@ -2562,7 +2567,7 @@ def scan(
     if range_:
         _reject_option_like_ref(range_)
         _run_git_added_line_scan(
-            ["diff", "-U0", "--no-color", "--diff-filter=ACM", range_],
+            ["--diff-filter=ACM", range_],
             git_cwd,
             custom_patterns,
             scan_cfg,
@@ -2580,7 +2585,7 @@ def scan(
     # --staged
     if staged:
         _run_git_added_line_scan(
-            ["diff", "-U0", "--no-color", "--cached", "--diff-filter=ACM"],
+            ["--cached", "--diff-filter=ACM"],
             git_cwd,
             custom_patterns,
             scan_cfg,

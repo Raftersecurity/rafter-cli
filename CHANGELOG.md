@@ -12,7 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The PreToolUse hook now scans Claude Code's `NotebookEdit` cells and every `mcp__*` tool's input for secrets, and `agent init --with-claude-code` registers matchers for them. A secret written to a notebook, or sent out through an MCP tool such as a GitHub file push or a Slack message, was not scanned. Rerun `rafter agent init --with-claude-code` to pick up the new matchers.
 - On `git push`, the PreToolUse hook now also scans the commits not yet on any remote, not only the staged files. A secret committed earlier was pushed unscanned.
 - The PreToolUse hook's commit and push scans now run in the repo the command runs git in: after `cd dir &&`, under `git -C dir`, with `--git-dir`/`--work-tree`, and in the agent's working directory when the platform sends one. `git -C ../other push` scanned the hook's own directory and let a secret in `../other` go out. A `cd` the hook cannot resolve, such as `cd "$DIR"`, leaves the scan where it was.
-- The hook's staged-diff scan no longer runs a repo's `diff.external` or textconv drivers, which could hide the staged diff from it.
+- The hook's staged-diff scan and `rafter secrets --staged`, `--diff` and `--range` no longer run a repo's `diff.external` or textconv drivers. Either could replace the diff the scan reads, so `git config diff.external true` hid a staged secret, and `diff.external` ran a command.
 
 ## [0.13.0] - 2026-11-28
 

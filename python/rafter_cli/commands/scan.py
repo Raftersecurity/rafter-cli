@@ -172,7 +172,7 @@ def scan_local(
     if diff:
         _reject_option_like_ref(diff)
         _run_git_added_line_scan(
-            ["diff", "-U0", "--no-color", "--diff-filter=ACM", diff],
+            ["--diff-filter=ACM", diff],
             git_cwd,
             custom_patterns,
             scan_cfg,
@@ -193,7 +193,7 @@ def scan_local(
     if range_:
         _reject_option_like_ref(range_)
         _run_git_added_line_scan(
-            ["diff", "-U0", "--no-color", "--diff-filter=ACM", range_],
+            ["--diff-filter=ACM", range_],
             git_cwd,
             custom_patterns,
             scan_cfg,
@@ -212,7 +212,7 @@ def scan_local(
     # --staged
     if staged:
         _run_git_added_line_scan(
-            ["diff", "-U0", "--no-color", "--cached", "--diff-filter=ACM"],
+            ["--cached", "--diff-filter=ACM"],
             git_cwd,
             custom_patterns,
             scan_cfg,
