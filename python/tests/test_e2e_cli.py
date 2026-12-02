@@ -436,6 +436,21 @@ class TestMalformedPolicyScansWithDefaults:
         assert re.search(r"Warning: .*\.rafter\.yml", err)
 
 
+class TestDiffDriversIgnored:
+    """A repo's diff.external replaces the patch `git diff` prints. Set to
+    `true` it prints nothing, which hid a staged secret from the scan."""
+
+    def test_staged_secret_found_despite_diff_external(self, tmp_path):
+        subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+        subprocess.run(["git", "config", "diff.external", "true"], cwd=tmp_path, check=True)
+        (tmp_path / "a.js").write_text('const k = "' + FAKE_AWS_KEY_ID + '";\n')
+        subprocess.run(["git", "add", "a.js"], cwd=tmp_path, check=True)
+        env = {**os.environ, "PYTHONUSERBASE": _USER_BASE, "HOME": str(tmp_path)}
+        r = subprocess.run([sys.executable, "-m", "rafter_cli", "secrets", "--staged", "--engine", "patterns"],
+                           capture_output=True, text=True, cwd=tmp_path, env=env, timeout=30)
+        assert r.returncode == 1, r.stdout + r.stderr
+
+
 class TestAgentExecApproval:
     """Every test proves the command did NOT run: the file mode is the witness."""
 

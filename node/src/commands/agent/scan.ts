@@ -603,7 +603,7 @@ async function scanDiffFiles(
     process.exit(2);
   }
   await runGitAddedLineScan(
-    ["diff", "-U0", "--no-color", "--diff-filter=ACM", ref],
+    ["--diff-filter=ACM", ref],
     opts,
     scanCfg,
     baselineEntries,
@@ -637,7 +637,7 @@ async function scanRangeFiles(
     process.exit(2);
   }
   await runGitAddedLineScan(
-    ["diff", "-U0", "--no-color", "--diff-filter=ACM", range],
+    ["--diff-filter=ACM", range],
     opts,
     scanCfg,
     baselineEntries,
@@ -659,7 +659,7 @@ async function scanStagedFiles(
   suppressions: Suppression[] = [],
 ): Promise<void> {
   await runGitAddedLineScan(
-    ["diff", "-U0", "--no-color", "--cached", "--diff-filter=ACM"],
+    ["--cached", "--diff-filter=ACM"],
     opts,
     scanCfg,
     baselineEntries,
@@ -674,9 +674,11 @@ async function scanStagedFiles(
 /**
  * Shared handler for --diff / --staged: parse unified diff for + lines, scan
  * with the patterns engine, then apply exclude_paths / baseline / suppressions.
+ * `diffArgs` follow `git diff`. A repo's diff.external or textconv driver
+ * would replace the patch the scan reads (and run a command), so neither runs.
  */
 async function runGitAddedLineScan(
-  gitArgs: string[],
+  diffArgs: string[],
   opts: ScanOpts,
   scanCfg: { excludePaths?: string[]; customPatterns?: Array<{ name: string; regex: string; severity: string }>; ignore?: ScanIgnoreRule[]; autoUpdateBetterleaks?: boolean } | undefined,
   baselineEntries: BaselineEntry[],
@@ -689,6 +691,7 @@ async function runGitAddedLineScan(
   const cwd = scanPath && fs.existsSync(scanPath) && fs.statSync(scanPath).isDirectory() ? scanPath : undefined;
   const diffReport = diffModeReport(opts);
   try {
+    const gitArgs = ["-c", "core.fsmonitor=false", "diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", ...diffArgs];
     const patch = execFileSync("git", gitArgs, {
       encoding: "utf-8",
       cwd,

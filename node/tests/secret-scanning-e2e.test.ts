@@ -397,6 +397,20 @@ describe("E2E: git --staged scanning", () => {
     expect(parsed.results[0].matches[0].pattern.name).toBe("AWS Access Key ID");
   });
 
+  // A repo's diff.external replaces the patch `git diff` prints. Set to
+  // `true` it prints nothing, which hid a staged secret from the scan.
+  it("finds a staged secret despite a repo diff.external", () => {
+    git("config diff.external true");
+    fs.writeFileSync(path.join(tmpDir, "config.ts"), "const key = 'AKIAIOSFODNN7ABCDEFG';\n");
+    git("add config.ts");
+
+    const r = rafter(
+      ["scan", "local", tmpDir, "--staged", "--engine", "patterns", "--quiet"],
+      { cwd: tmpDir },
+    );
+    expect(r.exitCode).toBe(1);
+  });
+
   it("exits 0 when staged files are clean", () => {
     fs.writeFileSync(path.join(tmpDir, "clean.ts"), "const x = 42;\n");
     git("add clean.ts");
