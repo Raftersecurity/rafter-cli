@@ -1,0 +1,9 @@
+[
+  {"tool_name": "NotebookEdit", "tool_input": {"notebook_path": "nb.ipynb", "new_source": "token = \"{SECRET}\""}, "denied": true},
+  {"tool_name": "NotebookEdit", "tool_input": {"notebook_path": "nb.ipynb", "cell_id": "c1", "edit_mode": "insert", "cell_type": "code", "new_source": "print(1)"}, "denied": false},
+  {"tool_name": "mcp__github__create_or_update_file", "tool_input": {"owner": "o", "repo": "r", "path": "cfg.py", "content": "t = \"{SECRET}\"", "message": "add"}, "denied": true},
+  {"tool_name": "mcp__slack__post_message", "tool_input": {"channel": "C1", "blocks": [{"type": "section", "text": {"type": "mrkdwn", "text": "here: {SECRET}"}}]}, "denied": true},
+  {"tool_name": "mcp__github__search_code", "tool_input": {"q": "def main"}, "denied": false},
+  {"tool_name": "mcp__filesystem__write_file", "tool_input": {"path": ".rafter.yml", "content": "hello"}, "denied": false},
+  {"tool_name": "Read", "tool_input": {"file_path": "x", "note": "{SECRET}"}, "denied": false}
+]
