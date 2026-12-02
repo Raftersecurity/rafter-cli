@@ -7,11 +7,13 @@ import path from "path";
 // sable-5nv3: git push scans the commits it sends, not only staged files. The
 // hook scanned the staged diff on `git push`, which is not what a push sends,
 // so a secret committed earlier went out unscanned. Each case builds a repo
-// with a pushed base commit on `origin`, runs its setup, then the hook.
+// with a pushed base commit on `origin`, runs its setup, then the hook. Cases
+// that clone `../other` check the scan follows the command into that repo
+// (sable-7xal).
 // Shared with python/tests/test_hook_push_commits.py.
 
 const CLI_ENTRY = path.join(path.resolve(__dirname, ".."), "dist", "index.js");
-const BATTERY: { name: string; setup: string; cmd: string; denied: boolean }[] = JSON.parse(
+const BATTERY: { name: string; setup: string; cmd: string; payload_cwd?: string; denied: boolean }[] = JSON.parse(
   fs.readFileSync(path.resolve(__dirname, "..", "..", "fixtures", "battery", "sable-5nv3-push-commits-battery.json"), "utf-8"),
 );
 const SECRET = "ghp_" + "a1B2c3D4e5".repeat(3) + "abcdef";
@@ -30,7 +32,10 @@ describe("hook pretool: git push scans unpushed commits", () => {
         execSync(c.setup.replaceAll("{SECRET}", SECRET), { cwd: repo, env });
         const r = spawnSync("node", [CLI_ENTRY, "hook", "pretool"], {
           cwd: repo, env, encoding: "utf-8", timeout: 30_000,
-          input: JSON.stringify({ tool_name: "Bash", tool_input: { command: c.cmd } }),
+          input: JSON.stringify({
+            tool_name: "Bash", tool_input: { command: c.cmd },
+            ...(c.payload_cwd ? { cwd: path.resolve(repo, c.payload_cwd) } : {}),
+          }),
         });
         const out = JSON.parse(r.stdout.trim() || "{}");
         expect(out.hookSpecificOutput?.permissionDecision ?? "allow", r.stdout + r.stderr).toBe(c.denied ? "deny" : "allow");

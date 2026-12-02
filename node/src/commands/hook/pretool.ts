@@ -14,7 +14,7 @@ import { runHookAutoUpdate } from "../agent/auto-update.js";
 import { scanAddedDiffLines } from "../../scanners/git-diff-scan.js";
 import { parseUnifiedDiffAddedLines, gitDiffMaxBuffer } from "../../utils/git-diff.js";
 import type { ScanIgnoreRule } from "../../core/config-schema.js";
-import { execFileSync, execSync, ExecSyncOptionsWithStringEncoding } from "child_process";
+import { execFileSync, ExecSyncOptionsWithStringEncoding } from "child_process";
 import fs from "fs";
 import path from "path";
 import { countHook } from "../../core/usage-counters.js";
@@ -64,6 +64,8 @@ interface HookInput {
   session_id?: string;
   tool_name: string;
   tool_input: Record<string, any>;
+  /** The agent's working directory, when the platform sends one. */
+  cwd?: unknown;
 }
 
 interface HookDecision {
@@ -216,6 +218,7 @@ function normalizeInput(raw: Record<string, any>, format: HookFormat): HookInput
       session_id: raw.conversation_id,
       tool_name: toolName,
       tool_input: eventName === "beforeShellExecution" ? { command } : (raw.tool_input || {}),
+      cwd: raw.cwd,
     };
   }
 
@@ -232,6 +235,7 @@ function normalizeInput(raw: Record<string, any>, format: HookFormat): HookInput
       session_id: raw.trajectory_id,
       tool_name: toolName,
       tool_input: toolName === "Bash" ? { command: toolInfo.command_line || "" } : toolInfo,
+      cwd: toolInfo.cwd,
     };
   }
 
@@ -240,11 +244,12 @@ function normalizeInput(raw: Record<string, any>, format: HookFormat): HookInput
     session_id: raw.session_id,
     tool_name: raw.tool_name || "",
     tool_input: raw.tool_input || {},
+    cwd: raw.cwd,
   };
 }
 
 function evaluateToolCall(payload: HookInput): HookDecision {
-  const { tool_name, tool_input } = payload;
+  const { tool_name, tool_input, cwd } = payload;
 
   // Honor the (trusted-source-only) hook off-switch before doing any work.
   // Master switch off → allow everything; otherwise the two concerns are gated
@@ -254,7 +259,7 @@ function evaluateToolCall(payload: HookInput): HookDecision {
   if (!control.hookEnabled) return { decision: "allow", tool };
 
   if (tool === "shell") {
-    return { ...evaluateBash(tool_input?.command || "", control), tool };
+    return { ...evaluateBash(tool_input?.command || "", control, agentCwd(cwd)), tool };
   }
 
   if (tool === "write") {
@@ -334,7 +339,15 @@ function applyPatchPaths(patch: string): string[] {
   return paths;
 }
 
-function evaluateBash(command: string, control: HookControl): HookDecision {
+/** The payload's cwd when it names a directory, else the hook's own. */
+function agentCwd(cwd: unknown): string {
+  try {
+    if (typeof cwd === "string" && path.isAbsolute(cwd) && fs.statSync(cwd).isDirectory()) return cwd;
+  } catch { /* fall through */ }
+  return process.cwd();
+}
+
+function evaluateBash(command: string, control: HookControl, cwd: string = process.cwd()): HookDecision {
   const audit = new AuditLogger();
   let risk = "none";
 
@@ -370,14 +383,15 @@ function evaluateBash(command: string, control: HookControl): HookDecision {
   }
 
   // Git commit/push — scan staged files for secrets, and on push also the
-  // commits it sends. Gated by secretScan so the git-commit secret check
-  // survives `commandPolicy` being disabled on its own.
+  // commits it sends, in each repo the command runs git in. Gated by
+  // secretScan so the git-commit secret check survives `commandPolicy` being
+  // disabled on its own.
   const scans: Array<[StagedScanResult["kind"], () => StagedScanResult]> = [];
-  if (control.secretScanEnabled && invokesGitCommitOrPush(command)) {
-    scans.push(["staged", () => scanStagedFiles()]);
-  }
-  if (control.secretScanEnabled && invokesGitPush(command)) {
-    scans.push(["unpushed", () => scanUnpushedCommits(process.cwd(), pushedRevisions(command))]);
+  if (control.secretScanEnabled) {
+    for (const t of gitTargets(command, cwd)) {
+      scans.push(["staged", () => scanStagedFiles(t.dir, t.gitOpts)]);
+      if (t.pushed.length) scans.push(["unpushed", () => scanUnpushedCommits(t.dir, t.pushed, t.gitOpts)]);
+    }
   }
   for (const [kind, scan] of scans) {
     const scanResult = scan();
@@ -554,10 +568,10 @@ interface StagedScanResult {
  * Still patterns-only (no betterleaks): the hook is on the hot path and must
  * stay fast, and betterleaks version skew therefore cannot affect it.
  *
- * `cwd` exists for tests; production callers use the inherited process cwd.
+ * `gitOpts` are the `--git-dir`/`--work-tree` options the command gave git.
  */
-export function scanStagedFiles(cwd: string = process.cwd()): StagedScanResult {
-  return scanGitPatch(cwd, "staged", ["diff", "-U0", "--no-color", "--cached", "--diff-filter=ACM"]);
+export function scanStagedFiles(cwd: string = process.cwd(), gitOpts: string[] = []): StagedScanResult {
+  return scanGitPatch(cwd, "staged", [...gitOpts, "-c", "core.fsmonitor=false", "diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--cached", "--diff-filter=ACM"], gitOpts);
 }
 
 /**
@@ -566,50 +580,125 @@ export function scanStagedFiles(cwd: string = process.cwd()): StagedScanResult {
  * a secret committed earlier go out (sable-5nv3). Candidates that do not name
  * a commit (a remote name, an option's value) are dropped.
  */
-export function scanUnpushedCommits(cwd: string, revisions: string[]): StagedScanResult {
-  const revs = revisions.filter((r) => r.startsWith("--") || resolvesToCommit(cwd, r));
+export function scanUnpushedCommits(cwd: string, revisions: string[], gitOpts: string[] = []): StagedScanResult {
+  const revs = revisions.filter((r) => r.startsWith("--") || resolvesToCommit(cwd, r, gitOpts));
   if (revs.length === 0) {
     return { kind: "unpushed", secretsFound: false, count: 0, files: 0, findings: [], repoRoot: cwd };
   }
   return scanGitPatch(cwd, "unpushed", [
-    "-c", "core.quotePath=false", "log", "-p", "-U0", "--no-color", "--no-ext-diff", "--no-textconv",
+    ...gitOpts, "-c", "core.quotePath=false", "-c", "core.fsmonitor=false", "log", "-p", "-U0", "--no-color", "--no-ext-diff", "--no-textconv",
     "--format=", ...revs, "--not", "--remotes",
-  ]);
+  ], gitOpts);
 }
 
-function resolvesToCommit(cwd: string, rev: string): boolean {
+function resolvesToCommit(cwd: string, rev: string, gitOpts: string[]): boolean {
   try {
-    execFileSync("git", ["rev-parse", "--verify", "-q", "--end-of-options", `${rev}^{commit}`], { cwd, stdio: "ignore" });
+    execFileSync("git", [...gitOpts, "rev-parse", "--verify", "-q", "--end-of-options", `${rev}^{commit}`], { cwd, stdio: "ignore" });
     return true;
   } catch {
     return false;
   }
 }
 
+/** One repo a command runs `git commit` or `git push` in. */
+export interface GitTarget {
+  /** Where git starts: the shell's directory at that point, then each `-C`. */
+  dir: string;
+  /** The `--git-dir`/`--work-tree` options given, for the scan's own git calls. */
+  gitOpts: string[];
+  /**
+   * What a push there could send: HEAD, every source a refspec names (`feat`,
+   * `+feat`, `feat:main`), all branches for `--all`/`--mirror` and all tags
+   * for `--tags`. Empty when the command only commits there. Leaning wide
+   * only costs a scan of commits that are not on a remote.
+   */
+  pushed: string[];
+}
+
 /**
- * What each `git push` in `command` could send: HEAD, every source a refspec
- * names (`feat`, `+feat`, `feat:main`), all branches for `--all`/`--mirror`
- * and all tags for `--tags`. Leaning wide only costs a scan of commits that
- * are not on a remote.
+ * Each repo `command` commits or pushes in, starting from `cwd`. A scan of the
+ * hook's own directory missed `git -C ../other push` and `cd ../other && git
+ * push` (sable-7xal). A directory the hook cannot work out (`cd "$DIR"`)
+ * leaves the scan in `cwd`. Twin of _git_targets in
+ * python/rafter_cli/commands/hook.py.
  */
-export function pushedRevisions(command: string): string[] {
-  const revs = new Set<string>(["HEAD"]);
-  for (const m of command.matchAll(new RegExp(GIT_PUSH.source, "g"))) {
+export function gitTargets(command: string, cwd: string): GitTarget[] {
+  const targets = new Map<string, { dir: string; gitOpts: string[]; pushed: Set<string> }>();
+  for (const m of command.matchAll(new RegExp(GIT_COMMIT_OR_PUSH.source, "g"))) {
+    const where = gitOptionDir(m[1], shellDirAt(command.slice(0, m.index), cwd) ?? cwd)
+      ?? { dir: cwd, gitOpts: [] };
+    const key = JSON.stringify([where.dir, where.gitOpts]);
+    const t = targets.get(key) ?? { ...where, pushed: new Set<string>() };
+    targets.set(key, t);
+    if (!m[0].endsWith("push")) continue;
+    t.pushed.add("HEAD");
     const args = command.slice(m.index! + m[0].length).split(/[\n;&|)`]/, 1)[0];
     for (const tok of args.trim().split(/\s+/)) {
-      if (tok === "--all" || tok === "--mirror") revs.add("--branches");
-      else if (tok === "--tags") revs.add("--tags");
+      if (tok === "--all" || tok === "--mirror") t.pushed.add("--branches");
+      else if (tok === "--tags") t.pushed.add("--tags");
       else if (tok && !tok.startsWith("-")) {
         const src = tok.replace(/^\+/, "").split(":")[0];
-        if (src) revs.add(src);
+        if (src) t.pushed.add(src);
       }
     }
   }
-  return [...revs];
+  return [...targets.values()].map((t) => ({ ...t, pushed: [...t.pushed] }));
 }
 
-function scanGitPatch(cwd: string, kind: StagedScanResult["kind"], gitArgs: string[]): StagedScanResult {
-  const gitOpts: ExecSyncOptionsWithStringEncoding = {
+/**
+ * The shell's directory at the end of `prefix`, following `cd` and `pushd`
+ * and dropping a subshell's when it closes. Null when a step cannot be
+ * resolved statically.
+ */
+function shellDirAt(prefix: string, cwd: string): string | null {
+  const dirs: (string | null)[] = [cwd];
+  for (const part of prefix.split(/([;&|\n()])/)) {
+    if (part === "(") dirs.push(dirs[dirs.length - 1]);
+    else if (part === ")") { if (dirs.length > 1) dirs.pop(); }
+    else {
+      const m = /^\s*(cd|pushd|popd)(?:\s+(?:-[LPe@]+\s+)*([^\s<>]+))?/.exec(part);
+      if (!m) continue;
+      const arg = m[1] === "popd" || m[2] === "-" ? null : shellWord(m[2] ?? "~");
+      const cur = dirs[dirs.length - 1];
+      dirs[dirs.length - 1] = arg === null ? null
+        : path.isAbsolute(arg) ? arg
+        : cur === null ? null
+        : path.resolve(cur, arg);
+    }
+  }
+  return dirs[dirs.length - 1];
+}
+
+/** Apply git's `-C` options to `dir`, and keep `--git-dir`/`--work-tree`. */
+function gitOptionDir(opts: string, dir: string): { dir: string; gitOpts: string[] } | null {
+  const gitOpts: string[] = [];
+  const toks = opts.trim().split(/\s+/).filter(Boolean);
+  for (let i = 0; i < toks.length; i++) {
+    let name = toks[i];
+    let value: string | undefined;
+    const eq = /^(--[\w-]+)=(.*)$/.exec(name);
+    if (eq) [name, value] = [eq[1], eq[2]];
+    else if (/^(?:-[Cc]|--(?:git-dir|work-tree|namespace|exec-path|config-env))$/.test(name)) value = toks[++i];
+    if (value === undefined || !["-C", "--git-dir", "--work-tree"].includes(name)) continue;
+    const v = shellWord(value);
+    if (v === null) return null;
+    if (name === "-C") dir = path.resolve(dir, v);
+    else gitOpts.push(`${name}=${v}`);
+  }
+  return { dir, gitOpts };
+}
+
+/** A shell word's literal value, or null when it expands to something unknown. */
+function shellWord(word: string): string | null {
+  let w = word;
+  const q = /^(["'])(.*)\1$/.exec(w);
+  if (q) w = q[2];
+  else if (w === "~" || w.startsWith("~/")) w = os.homedir() + w.slice(1);
+  return /[$`*?[\\"'~]/.test(w) ? null : w;
+}
+
+function scanGitPatch(cwd: string, kind: StagedScanResult["kind"], gitArgs: string[], gitOpts: string[] = []): StagedScanResult {
+  const execOpts: ExecSyncOptionsWithStringEncoding = {
     cwd, encoding: "utf-8", stdio: ["pipe", "pipe", "ignore"],
   };
   const empty: StagedScanResult = {
@@ -617,14 +706,14 @@ function scanGitPatch(cwd: string, kind: StagedScanResult["kind"], gitArgs: stri
   };
   let repoRoot: string;
   try {
-    repoRoot = execSync("git rev-parse --show-toplevel", gitOpts).trim() || cwd;
+    repoRoot = execFileSync("git", [...gitOpts, "rev-parse", "--show-toplevel"], execOpts).trim() || cwd;
   } catch {
     return empty; // Not a git repo: no staged files to scan.
   }
   try {
     // At the default 1 MiB buffer a larger staged diff threw ENOBUFS, the catch
     // below returned "no secrets", and the commit skipped the scan (#274).
-    const patch = execFileSync("git", gitArgs, { ...gitOpts, maxBuffer: gitDiffMaxBuffer() }).trim();
+    const patch = execFileSync("git", gitArgs, { ...execOpts, maxBuffer: gitDiffMaxBuffer() }).trim();
     if (!patch) {
       return { ...empty, repoRoot };
     }
@@ -696,14 +785,9 @@ export function formatStagedSecretReason(scan: StagedScanResult): string {
  * (sable-5nv3). Leaning wide only costs a scan. Twin of
  * _invokes_git_commit_or_push in python/rafter_cli/commands/hook.py.
  */
-const GIT_COMMIT_OR_PUSH = new RegExp(String.raw`(?:^|[\n;&|(\`]\s*|\b(?:sudo|doas|env|command|time|exec|nohup|nice|timeout)\s+(?:-\S+\s+|\d+\s+)*)(?:\w+=\S*\s+)*(?:[\w.-]*/)*git(?:\s+(?:-[Cc]\s+\S+|--(?:git-dir|work-tree|namespace|exec-path|config-env)(?:=\S+|\s+\S+)|--[\w-]+|-[a-zA-Z]))*\s+(?:commit|push)(?![\w-])`);
+const GIT_COMMIT_OR_PUSH = new RegExp(String.raw`(?:^|[\n;&|(\`]\s*|\b(?:sudo|doas|env|command|time|exec|nohup|nice|timeout)\s+(?:-\S+\s+|\d+\s+)*)(?:\w+=\S*\s+)*(?:[\w.-]*/)*git((?:\s+(?:-[Cc]\s+\S+|--(?:git-dir|work-tree|namespace|exec-path|config-env)(?:=\S+|\s+\S+)|--[\w-]+|-[a-zA-Z]))*)\s+(?:commit|push)(?![\w-])`);
 export function invokesGitCommitOrPush(command: string): boolean {
   return GIT_COMMIT_OR_PUSH.test(command);
-}
-
-const GIT_PUSH = new RegExp(GIT_COMMIT_OR_PUSH.source.replace("(?:commit|push)", "push"));
-export function invokesGitPush(command: string): boolean {
-  return GIT_PUSH.test(command);
 }
 
 // Bound the stdin read so a hung/never-closing stdin can't wedge the hook.

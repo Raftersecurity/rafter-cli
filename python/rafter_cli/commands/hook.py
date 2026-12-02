@@ -1,6 +1,7 @@
 """Hook handlers for agent platform integration."""
 from __future__ import annotations
 
+import contextlib
 import json
 import re
 import math
@@ -280,9 +281,11 @@ def _normalize_posttool_input(raw: dict, fmt: str) -> tuple[str, dict | None]:
     return raw.get("tool_name", "unknown"), raw.get("tool_response")
 
 
-def _load_scan_config():
+def _load_scan_config(cwd: str | None = None):
     """Load the policy-merged scan config + suppression list the same way
     scan.py does, so hook decisions match ``rafter secrets`` (sable-55u).
+    Policy discovery and ``.rafterignore`` key off the process cwd, so the
+    load runs in ``cwd``.
 
     Returns ``(scan_cfg, suppressions, custom_patterns)``. The hook is
     patterns-only by design (no betterleaks subprocess — it runs on every
@@ -293,15 +296,16 @@ def _load_scan_config():
     from ..core.config_manager import ConfigManager
     from ..core.custom_patterns import load_suppressions, policy_ignore_to_suppressions
 
-    cfg = ConfigManager().load_with_policy()
-    scan_cfg = cfg.agent.scan
-    custom_patterns = (
-        [{"name": p.name, "regex": p.regex, "severity": p.severity} for p in scan_cfg.custom_patterns]
-        if scan_cfg and scan_cfg.custom_patterns else None
-    )
-    # Policy ignore rules first so an explicit reason wins over a bare
-    # .rafterignore line covering the same finding.
-    suppressions = policy_ignore_to_suppressions(scan_cfg.ignore if scan_cfg else None) + load_suppressions()
+    with contextlib.chdir(cwd or os.getcwd()):
+        cfg = ConfigManager().load_with_policy()
+        scan_cfg = cfg.agent.scan
+        custom_patterns = (
+            [{"name": p.name, "regex": p.regex, "severity": p.severity} for p in scan_cfg.custom_patterns]
+            if scan_cfg and scan_cfg.custom_patterns else None
+        )
+        # Policy ignore rules first so an explicit reason wins over a bare
+        # .rafterignore line covering the same finding.
+        suppressions = policy_ignore_to_suppressions(scan_cfg.ignore if scan_cfg else None) + load_suppressions()
     return scan_cfg, suppressions, custom_patterns
 
 
@@ -348,79 +352,171 @@ def _format_staged_secret_reason(result: dict) -> str:
     ])
 
 
-def _scan_staged_files() -> dict:
+def _scan_staged_files(cwd: str | None = None, git_opts: list[str] | None = None) -> dict:
     """Scan git staged files, routed through the SAME config-aware pipeline
     as ``rafter secrets --staged`` (sable-55u). Previously the hook ran
     RegexScanner directly on the raw staged list with no config, so it
-    phantom-blocked commits on findings the CLI would suppress.
+    phantom-blocked commits on findings the CLI would suppress. ``git_opts``
+    are the ``--git-dir``/``--work-tree`` options the command gave git.
     """
-    return _scan_git_patch("staged", ["git", "diff", "-U0", "--no-color", "--cached", "--diff-filter=ACM"])
+    opts = git_opts or []
+    return _scan_git_patch(
+        "staged", ["git", *opts, "-c", "core.fsmonitor=false", "diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--cached", "--diff-filter=ACM"], cwd or os.getcwd(), opts,
+    )
 
 
-def _scan_unpushed_commits(revisions: list[str]) -> dict:
+def _scan_unpushed_commits(revisions: list[str], cwd: str | None = None, git_opts: list[str] | None = None) -> dict:
     """Scan every line added by a commit no remote has yet among ``revisions``:
     what ``git push`` sends. Staged files are not pushed, so the staged scan
     alone let a secret committed earlier go out (sable-5nv3). Candidates that
     do not name a commit (a remote name, an option's value) are dropped.
     """
-    revs = [r for r in revisions if r.startswith("--") or _resolves_to_commit(r)]
+    cwd = cwd or os.getcwd()
+    opts = git_opts or []
+    revs = [r for r in revisions if r.startswith("--") or _resolves_to_commit(r, cwd, opts)]
     if not revs:
-        return {"kind": "unpushed", "secrets_found": False, "count": 0, "files": 0, "findings": [], "repo_root": os.getcwd()}
+        return {"kind": "unpushed", "secrets_found": False, "count": 0, "files": 0, "findings": [], "repo_root": cwd}
     return _scan_git_patch("unpushed", [
-        "git", "-c", "core.quotePath=false", "log", "-p", "-U0", "--no-color", "--no-ext-diff",
+        "git", *opts, "-c", "core.quotePath=false", "-c", "core.fsmonitor=false", "log", "-p", "-U0", "--no-color", "--no-ext-diff",
         "--no-textconv", "--format=", *revs, "--not", "--remotes",
-    ])
+    ], cwd, opts)
 
 
-def _resolves_to_commit(rev: str) -> bool:
+def _resolves_to_commit(rev: str, cwd: str, git_opts: list[str]) -> bool:
     try:
         r = subprocess.run(
-            ["git", "rev-parse", "--verify", "-q", "--end-of-options", f"{rev}^{{commit}}"], capture_output=True,
+            ["git", *git_opts, "rev-parse", "--verify", "-q", "--end-of-options", f"{rev}^{{commit}}"],
+            capture_output=True, cwd=cwd,
         )
     except OSError:
         return False
     return r.returncode == 0
 
 
-def _pushed_revisions(command: str) -> list[str]:
-    """What each ``git push`` in ``command`` could send: HEAD, every source a
-    refspec names (``feat``, ``+feat``, ``feat:main``), all branches for
-    ``--all``/``--mirror`` and all tags for ``--tags``. Leaning wide only costs
-    a scan of commits that are not on a remote.
+def _git_targets(command: str, cwd: str) -> list[dict]:
+    """Each repo ``command`` commits or pushes in, starting from ``cwd``, as
+    ``{"dir", "git_opts", "pushed"}``. ``dir`` is where git starts: the
+    shell's directory at that point, then each ``-C``. ``git_opts`` are the
+    ``--git-dir``/``--work-tree`` options given. ``pushed`` is what a push there
+    could send: HEAD, every source a refspec names (``feat``, ``+feat``,
+    ``feat:main``), all branches for ``--all``/``--mirror`` and all tags for
+    ``--tags``; empty when the command only commits there. Leaning wide only
+    costs a scan of commits that are not on a remote.
+
+    A scan of the hook's own directory missed ``git -C ../other push`` and
+    ``cd ../other && git push`` (sable-7xal). A directory the hook cannot work
+    out (``cd "$DIR"``) leaves the scan in ``cwd``. Twin of gitTargets in
+    node/src/commands/hook/pretool.ts.
     """
-    revs = {"HEAD": None}
-    for m in _GIT_PUSH.finditer(command):
+    targets: dict[tuple, dict] = {}
+    for m in _GIT_COMMIT_OR_PUSH.finditer(command):
+        shell_dir = _shell_dir_at(command[:m.start()], cwd)
+        where = _git_option_dir(m.group(1), shell_dir if shell_dir is not None else cwd) or (cwd, [])
+        t = targets.setdefault((where[0], tuple(where[1])), {"dir": where[0], "git_opts": where[1], "pushed": {}})
+        if not m.group(0).endswith("push"):
+            continue
+        t["pushed"]["HEAD"] = None
         args = re.split(r"[\n;&|)`]", command[m.end():], maxsplit=1)[0]
         for tok in args.split():
             if tok in ("--all", "--mirror"):
-                revs["--branches"] = None
+                t["pushed"]["--branches"] = None
             elif tok == "--tags":
-                revs["--tags"] = None
+                t["pushed"]["--tags"] = None
             elif not tok.startswith("-"):
                 src = tok.lstrip("+").split(":")[0]
                 if src:
-                    revs[src] = None
-    return list(revs)
+                    t["pushed"][src] = None
+    return [{**t, "pushed": list(t["pushed"])} for t in targets.values()]
 
 
-def _scan_git_patch(kind: str, git_args: list[str]) -> dict:
-    empty = {"kind": kind, "secrets_found": False, "count": 0, "files": 0, "findings": [], "repo_root": os.getcwd()}
+_SHELL_CD = re.compile(r"^\s*(cd|pushd|popd)(?:\s+(?:-[LPe@]+\s+)*([^\s<>]+))?")
+
+
+def _shell_dir_at(prefix: str, cwd: str) -> str | None:
+    """The shell's directory at the end of ``prefix``, following ``cd`` and
+    ``pushd`` and dropping a subshell's when it closes. None when a step cannot
+    be resolved statically.
+    """
+    dirs: list[str | None] = [cwd]
+    for part in re.split(r"([;&|\n()])", prefix):
+        if part == "(":
+            dirs.append(dirs[-1])
+        elif part == ")":
+            if len(dirs) > 1:
+                dirs.pop()
+        else:
+            m = _SHELL_CD.match(part)
+            if not m:
+                continue
+            arg = None if m.group(1) == "popd" or m.group(2) == "-" else _shell_word(m.group(2) or "~")
+            cur = dirs[-1]
+            dirs[-1] = (
+                None if arg is None
+                else arg if os.path.isabs(arg)
+                else None if cur is None
+                else os.path.normpath(os.path.join(cur, arg))
+            )
+    return dirs[-1]
+
+
+_GIT_VALUE_OPTS = re.compile(r"^(?:-[Cc]|--(?:git-dir|work-tree|namespace|exec-path|config-env))$")
+
+
+def _git_option_dir(opts: str, d: str) -> tuple[str, list[str]] | None:
+    """Apply git's ``-C`` options to ``d``, and keep ``--git-dir``/``--work-tree``."""
+    git_opts: list[str] = []
+    toks = opts.split()
+    i = 0
+    while i < len(toks):
+        name, value = toks[i], None
+        eq = re.match(r"^(--[\w-]+)=(.*)$", name)
+        if eq:
+            name, value = eq.group(1), eq.group(2)
+        elif _GIT_VALUE_OPTS.match(name) and i + 1 < len(toks):
+            i += 1
+            value = toks[i]
+        i += 1
+        if value is None or name not in ("-C", "--git-dir", "--work-tree"):
+            continue
+        v = _shell_word(value)
+        if v is None:
+            return None
+        if name == "-C":
+            d = os.path.normpath(os.path.join(d, v))
+        else:
+            git_opts.append(f"{name}={v}")
+    return d, git_opts
+
+
+def _shell_word(word: str) -> str | None:
+    """A shell word's literal value, or None when it expands to something unknown."""
+    w = word
+    q = re.match(r"""^(["'])(.*)\1$""", w)
+    if q:
+        w = q.group(2)
+    elif w == "~" or w.startswith("~/"):
+        w = os.path.expanduser("~") + w[1:]
+    return None if re.search(r"""[$`*?\[\\"'~]""", w) else w
+
+
+def _scan_git_patch(kind: str, git_args: list[str], cwd: str, git_opts: list[str]) -> dict:
+    empty = {"kind": kind, "secrets_found": False, "count": 0, "files": 0, "findings": [], "repo_root": cwd}
     try:
         rev = subprocess.run(
-            ["git", "rev-parse", "--show-toplevel"],
-            capture_output=True, text=True,
+            ["git", *git_opts, "rev-parse", "--show-toplevel"],
+            capture_output=True, text=True, cwd=cwd,
         )
     except OSError:
         return empty
     if rev.returncode != 0:
         return empty  # Not a git repo: no staged files to scan.
-    repo_root = rev.stdout.strip() or os.getcwd()
+    repo_root = rev.stdout.strip() or cwd
     try:
         # surrogateescape: a non-UTF-8 diff is still scanned instead of raising
         # into the pretool's outer error-handling catch.
         diff = subprocess.run(
             git_args,
-            capture_output=True, text=True, encoding="utf-8", errors="surrogateescape",
+            capture_output=True, text=True, encoding="utf-8", errors="surrogateescape", cwd=cwd,
         )
         if diff.returncode != 0:
             raise RuntimeError(diff.stderr.strip() or f"git exited {diff.returncode}")
@@ -437,7 +533,7 @@ def _scan_git_patch(kind: str, git_args: list[str]) -> dict:
         if not added:
             return {**empty, "repo_root": repo_root}
 
-        scan_cfg, suppressions, custom_patterns = _load_scan_config()
+        scan_cfg, suppressions, custom_patterns = _load_scan_config(cwd)
         raw = scan_added_diff_lines(added, repo_root, custom_patterns)
 
         exclude = scan_cfg.exclude_paths if scan_cfg else None
@@ -463,7 +559,7 @@ def _scan_git_patch(kind: str, git_args: list[str]) -> dict:
 # (sable-5nv3). Leaning wide only costs a scan. Twin of invokesGitCommitOrPush
 # in node/src/commands/hook/pretool.ts.
 _GIT_COMMIT_OR_PUSH = re.compile(
-    r"(?:^|[\n;&|(`]\s*|\b(?:sudo|doas|env|command|time|exec|nohup|nice|timeout)\s+(?:-\S+\s+|\d+\s+)*)(?:\w+=\S*\s+)*(?:[\w.-]*/)*git(?:\s+(?:-[Cc]\s+\S+|--(?:git-dir|work-tree|namespace|exec-path|config-env)(?:=\S+|\s+\S+)|--[\w-]+|-[a-zA-Z]))*\s+(?:commit|push)(?![\w-])"
+    r"(?:^|[\n;&|(`]\s*|\b(?:sudo|doas|env|command|time|exec|nohup|nice|timeout)\s+(?:-\S+\s+|\d+\s+)*)(?:\w+=\S*\s+)*(?:[\w.-]*/)*git((?:\s+(?:-[Cc]\s+\S+|--(?:git-dir|work-tree|namespace|exec-path|config-env)(?:=\S+|\s+\S+)|--[\w-]+|-[a-zA-Z]))*)\s+(?:commit|push)(?![\w-])"
 )
 
 
@@ -471,14 +567,14 @@ def _invokes_git_commit_or_push(command: str) -> bool:
     return bool(_GIT_COMMIT_OR_PUSH.search(command))
 
 
-_GIT_PUSH = re.compile(_GIT_COMMIT_OR_PUSH.pattern.replace("(?:commit|push)", "push"))
+def _agent_cwd(cwd) -> str:
+    """The payload's cwd when it names a directory, else the hook's own."""
+    if isinstance(cwd, str) and os.path.isabs(cwd) and os.path.isdir(cwd):
+        return cwd
+    return os.getcwd()
 
 
-def _invokes_git_push(command: str) -> bool:
-    return bool(_GIT_PUSH.search(command))
-
-
-def _evaluate_bash(command: str, control=None) -> dict:
+def _evaluate_bash(command: str, control=None, cwd: str | None = None) -> dict:
     # The production caller (the pretool dispatch) always passes a resolved
     # control. `control=None` defaults to fully-enabled — fail-safe, and keeps
     # the function callable from focused tests that exercise interception/scan
@@ -517,13 +613,14 @@ def _evaluate_bash(command: str, control=None) -> dict:
             return {"decision": "deny", "approval": True, "reason": _format_approval_message(command, evaluation), "risk": risk}
 
     # Git commit/push — scan staged files, and on push also the commits it
-    # sends. Gated by secret_scan so the git-commit secret check survives
-    # command_policy being disabled on its own.
+    # sends, in each repo the command runs git in. Gated by secret_scan so the
+    # git-commit secret check survives command_policy being disabled on its own.
     scans = []
-    if control.secret_scan_enabled and _invokes_git_commit_or_push(command):
-        scans.append(("staged", _scan_staged_files))
-    if control.secret_scan_enabled and _invokes_git_push(command):
-        scans.append(("unpushed", lambda: _scan_unpushed_commits(_pushed_revisions(command))))
+    if control.secret_scan_enabled:
+        for t in _git_targets(command, cwd or os.getcwd()):
+            scans.append(("staged", lambda t=t: _scan_staged_files(t["dir"], t["git_opts"])))
+            if t["pushed"]:
+                scans.append(("unpushed", lambda t=t: _scan_unpushed_commits(t["pushed"], t["dir"], t["git_opts"])))
     for kind, scan in scans:
         result = {**scan(), "kind": kind}
         what = _GIT_SCAN_KINDS[kind]
@@ -699,6 +796,14 @@ def decide_pretool(raw: str, fmt: str) -> dict:
         return _deny_on_error(exc)
 
 
+def _payload_cwd(raw: dict, fmt: str):
+    """The agent's working directory, when the platform sends one."""
+    if fmt == "windsurf":
+        info = raw.get("tool_info")
+        return info.get("cwd") if isinstance(info, dict) else None
+    return raw.get("cwd")
+
+
 def _claude_can_ask(payload: dict, fmt: str) -> bool:
     """Whether an approval-tier command can be put to the person as Claude Code's
     ``permissionDecision: "ask"`` rather than denied (sable-g73z). Claude Code
@@ -729,7 +834,7 @@ def _evaluate_tool_call(payload: dict, fmt: str) -> dict:
         return {"decision": "allow", "tool": tool}
 
     if tool == "shell":
-        return {**_evaluate_bash(tool_input.get("command", ""), control), "tool": tool}
+        return {**_evaluate_bash(tool_input.get("command", ""), control, _agent_cwd(_payload_cwd(payload, fmt))), "tool": tool}
     if tool == "write":
         if not control.secret_scan_enabled:
             return {"decision": "allow", "tool": tool}
