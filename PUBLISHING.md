@@ -54,7 +54,12 @@ If you need to bump:
 ```bash
 npm version minor           # bumps Node + creates a Git tag (optional)
 # then manually edit python/pyproject.toml to the same 0.3.0
+# and the version: line in node/resources/rafter-security-skill.md and
+# python/rafter_cli/resources/rafter-security-skill.md
+python3 scripts/check-version-sync.py   # lists every manifest still out of step
 ```
+
+The same check runs on every PR, so a missed manifest fails the bump PR, not the release PR.
 
 Commit the change:
 
