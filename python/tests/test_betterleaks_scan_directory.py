@@ -27,6 +27,9 @@ CONFIG_ENV_VARS = ("BETTERLEAKS_CONFIG", "GITLEAKS_CONFIG", "BETTERLEAKS_CONFIG_
 
 FAKE_BL = r"""#!/bin/sh
 printf '%s\n' "$@" >> "$FAKE_BL_ARGV"
+if [ -n "$FAKE_BL_OLD" ]; then
+  for a in "$@"; do case "$a" in --validation*) echo "Error: unknown flag: --validation" >&2; exit 1;; esac; done
+fi
 prev=""; for a in "$@"; do [ "$prev" = "-c" ] && cp "$a" "$FAKE_BL_CFG"; prev="$a"; done
 [ -n "$FAKE_BL_SLEEP" ] && sleep "$FAKE_BL_SLEEP"
 report=""
@@ -101,6 +104,26 @@ def test_walks_the_target_once_under_a_config_that_skips_what_git_ignores(setup)
     assert re.search(r"^useDefault = true$", toml, re.M)
     files = [".env", os.path.join("build", "out.js"), "tracked.js", "untracked.js"]
     assert [f for f in files if _skipped_by(toml, repo)(f)] == [".env", os.path.join("build", "out.js")]
+
+
+# betterleaks can send each finding to its issuer's API, and a scanned repo's
+# config can say where; rafter must never let it.
+def test_turns_betterleaks_validation_off_on_every_call(setup):
+    scanner, repo, argv_log, _ = setup
+    scanner.scan_directory(str(repo))
+    scanner.scan_file(str(repo / "tracked.js"))
+    argv = argv_log.read_text().strip().split("\n")
+    calls = argv.count("--report-path")
+    assert calls == 2
+    assert argv.count("--validation=false") == calls
+
+
+def test_still_scans_with_a_betterleaks_that_predates_the_validation_flag(setup, monkeypatch):
+    scanner, repo, _, _ = setup
+    current = _reported(scanner.scan_directory(str(repo)), repo)
+    monkeypatch.setenv("FAKE_BL_OLD", "1")
+    assert _reported(scanner.scan_directory(str(repo)), repo) == current
+    assert len(scanner.scan_file(str(repo / "tracked.js")).matches) == 1
 
 
 def test_scans_gitignored_files_when_asked(setup):

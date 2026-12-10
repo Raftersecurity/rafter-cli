@@ -27,6 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- `rafter secrets` and the hooks tell betterleaks never to check a found secret with the service that issued it (`--validation=false`), whatever its version, its config or the environment says. No betterleaks version did so by default when rafter ran it; with betterleaks 2 on the `PATH`, `BETTERLEAKS_VALIDATE` or `BETTERLEAKS_ANALYZE` in the environment turned it on. Both Node and Python.
 - The git pre-push hook scans the commits being pushed, whatever is checked out, and works in a bare repository. On a push to a URL it does not scan again what a remote with that URL already has. Both Node and Python.
 - The PreToolUse hook scans what a command could commit before it runs: the files it stages itself, or every change it could commit when the hook cannot fully read the command, and also the text of the command and the file `git commit -F` names. A refusal then says how to pass. Both Node and Python.
 - The PreToolUse hook answers within 5 seconds on any input: what it could not check in time needs approval. Both Node and Python.
