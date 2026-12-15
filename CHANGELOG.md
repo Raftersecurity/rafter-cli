@@ -14,6 +14,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The PreToolUse hook's commit and push scans now run in the repo the command runs git in: after `cd dir &&`, under `git -C dir`, with `--git-dir`/`--work-tree`, and in the agent's working directory when the platform sends one. `git -C ../other push` scanned the hook's own directory and let a secret in `../other` go out. A `cd` the hook cannot resolve, such as `cd "$DIR"`, leaves the scan where it was.
 - The hook's staged-diff scan and `rafter secrets --staged`, `--diff` and `--range` no longer run a repo's `diff.external` or textconv drivers. Either could replace the diff the scan reads, so `git config diff.external true` hid a staged secret, and `diff.external` ran a command.
 
+### Fixed
+
+- `rafter agent exec` runs a command you approve. In the Node CLI, answering `yes` or `y` at the approval prompt cancelled the command and logged it as blocked (#397). In the Python CLI, ending input at the prompt (Ctrl-D) aborted without logging the denial; it now cancels and logs it as blocked. In the Node CLI, ending input at any other yes/no prompt now answers no instead of quitting with no message.
+
 ## [0.13.0] - 2026-11-28
 
 ### Added

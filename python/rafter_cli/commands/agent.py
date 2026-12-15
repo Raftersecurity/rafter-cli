@@ -2942,7 +2942,10 @@ def exec_cmd(
             interceptor.log_evaluation(evaluation, "blocked")
             raise typer.Exit(code=1)
 
-        answer = input("Approve this command? (yes/no): ").strip().lower()
+        try:
+            answer = input("Approve this command? (yes/no): ").strip().lower()
+        except EOFError:
+            answer = ""
         if answer not in ("yes", "y"):
             rprint(f"\n{fmt.error('Command cancelled')}\n")
             interceptor.log_evaluation(evaluation, "blocked")
