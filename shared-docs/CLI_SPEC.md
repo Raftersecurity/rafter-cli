@@ -1060,7 +1060,7 @@ Check agent security integration status. Reports whether config files, hooks, an
 |---|---|---|---|
 | `Config` | hard (exit 1 on fail) | `~/.rafter/config.json` exists and parses | valid JSON |
 | `Betterleaks` | hard | binary on PATH or at `~/.rafter/bin/betterleaks` | `version` succeeds |
-| `Claude Code` | optional | `~/.claude/` exists | `settings.json` PreToolUse contains `rafter hook pretool` |
+| `Claude Code` | optional | `~/.claude/` exists | `settings.json` PreToolUse has a command containing `hook pretool` (`rafter hook pretool`, or the absolute form `<node> <entrypoint> hook pretool` / `<rafter path> hook pretool` that `agent init` writes, each path quoted for `sh` when it holds a space or other shell character, with forward slashes on Windows) |
 | `OpenClaw` | optional | `~/.openclaw/skills/` exists | `rafter-security.md` skill present |
 | `Codex CLI` | optional | `~/.codex/` exists | `~/.agents/skills/rafter/SKILL.md` present |
 | `Gemini CLI` | optional | `~/.gemini/` exists | `settings.json` `mcpServers.rafter` set |
