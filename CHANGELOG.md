@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `rafter agent config set` on the command policy, the risk level or the whole `agent` section is refused to an agent in either spelling of the key. Only the camelCase one was. Both Node and Python.
 - **Python: `rafter agent config set agent.commandPolicy.<key>` no longer resets the rest of the section.** A camelCase path, the spelling the docs use, replaced the whole saved section, so custom blocked and approval patterns went back to the defaults. `config get` now reads camelCase paths too.
 
 ### Security

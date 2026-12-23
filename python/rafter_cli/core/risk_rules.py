@@ -985,8 +985,10 @@ _RAFTER_EXECS = {"rafter", "rafter-cli"}
 _PACKAGE_RUNNERS = {"npx", "bunx", "pnpx", "dlx", "pnpm", "yarn", "bun"}
 _RAFTER_PACKAGE = re.compile(r"^(?:@rafter-security/cli|rafter-cli|rafter)(?:@[\w.^~*-]+)?$")
 
-# Config keys that gate the hook. A namespace, not a leaf — see hook_control.
-_PROTECTED_CONFIG_KEY = re.compile(r"^(?:agent\.)?(?:hooks|commandpolicy)\b|^agent\.risklevel$")
+# Config keys that gate the hook, lowercased and without underscores: this
+# runtime reads and stores snake_case ones. A namespace, not a leaf — see
+# hook_control.
+_PROTECTED_CONFIG_KEY = re.compile(r"^(?:agent\.)?(?:hooks|commandpolicy)\b|^agent(?:\.risklevel)?$")
 
 
 def _rafter_exec_runs_operand(pieces: list[_Piece], exec_idx: int) -> bool:
@@ -1072,7 +1074,7 @@ def _statement_disarms_rafter(words: list[_Piece]) -> bool:
         for n in range(len(args) - 1):
             if args[n] == "config" and args[n + 1] == "set":
                 key = args[n + 2] if n + 2 < len(args) else None
-                if key and _PROTECTED_CONFIG_KEY.match(key):
+                if key and _PROTECTED_CONFIG_KEY.match(key.replace("_", "")):
                     return True
             if args[n] == "agent" and args[n + 1] == "disable":
                 return True

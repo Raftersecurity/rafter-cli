@@ -958,8 +958,11 @@ export const RAFTER_EXECS = new Set(["rafter", "rafter-cli"]);
 export const PACKAGE_RUNNERS = new Set(["npx", "bunx", "pnpx", "dlx", "pnpm", "yarn", "bun"]);
 export const RAFTER_PACKAGE = /^(?:@rafter-security\/cli|rafter-cli|rafter)(?:@[\w.^~*-]+)?$/;
 
-/** Config keys that gate the hook. Namespace, not a leaf — see hook-control. */
-const PROTECTED_CONFIG_KEY = /^(?:agent\.)?(?:hooks|commandpolicy)\b|^agent\.risklevel$/;
+/**
+ * Config keys that gate the hook, lowercased and without underscores: Python
+ * reads and stores snake_case ones. Namespace, not a leaf — see hook-control.
+ */
+const PROTECTED_CONFIG_KEY = /^(?:agent\.)?(?:hooks|commandpolicy)\b|^agent(?:\.risklevel)?$/;
 
 /**
  * sable-lbyp (from rf-ss67) — `rafter agent exec <operand>` RUNS its operand,
@@ -1045,7 +1048,7 @@ function statementDisarmsRafter(words: Piece[]): boolean {
       // `… config set <protected key>` — the key is the next non-flag operand.
       if (args[n] === "config" && args[n + 1] === "set") {
         const key = args[n + 2];
-        if (key && PROTECTED_CONFIG_KEY.test(key)) return true;
+        if (key && PROTECTED_CONFIG_KEY.test(key.replace(/_/g, ""))) return true;
       }
       // `… agent disable <component>` — uninstalls a control outright.
       if (args[n] === "agent" && args[n + 1] === "disable") return true;

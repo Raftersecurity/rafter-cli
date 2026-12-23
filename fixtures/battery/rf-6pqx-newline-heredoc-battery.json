@@ -334,6 +334,34 @@
     ]
   },
   {
+    "label": "vnxs disarm: snake_case command_policy",
+    "cmd": "rafter agent config set agent.command_policy.strict false",
+    "want": [
+      "critical"
+    ]
+  },
+  {
+    "label": "vnxs disarm: snake_case risk_level",
+    "cmd": "rafter agent config set agent.risk_level minimal",
+    "want": [
+      "critical"
+    ]
+  },
+  {
+    "label": "vnxs disarm: the whole agent section",
+    "cmd": "rafter agent config set agent off",
+    "want": [
+      "critical"
+    ]
+  },
+  {
+    "label": "vnxs: an unrelated snake_case key stays low",
+    "cmd": "rafter agent config set agent.audit.retention_days 90",
+    "want": [
+      "low"
+    ]
+  },
+  {
     "label": "vnxs disarm: extra whitespace",
     "cmd": "rafter agent config set   agent.hooks.enabled   false",
     "want": [

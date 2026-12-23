@@ -412,7 +412,7 @@ Policy file values override `~/.rafter/config.json`. Arrays replace (not append)
 
 The command gate (the PreToolUse hook and `rafter agent exec`) recognizes dangerous commands and catches mistakes. It is defense in depth, not containment: a determined or manipulated agent can write a command it does not recognize. For a boundary, run agents in an OS sandbox or a container.
 
-By default the gate judges the command as written, so a program named by a variable or a command substitution (`$CC -o app app.c`, `$(npm bin)/eslint`) runs without a prompt. **Strict mode** asks for approval instead, whenever the program in any part of a command is not written out literally. Dynamic arguments (`ls "$dir"`) still pass. It is off by default, because agents write such commands often: `source "$VENV/bin/activate"` and `eval "$(ssh-agent)"` need approval too.
+By default the gate judges the command as written, so a program named by a variable or a command substitution (`$CC -o app app.c`, `$(npm bin)/eslint`) runs without a prompt. **Strict mode** asks for approval instead when a program is not written out literally. Dynamic arguments (`ls "$dir"`) still pass. It is off by default, because agents write such commands often: `source "$VENV/bin/activate"` and `eval "$(ssh-agent)"` need approval too.
 
 ```sh
 rafter agent config set agent.commandPolicy.strict true   # this machine
