@@ -266,8 +266,9 @@ def parse_remote(url: str) -> str:
     if _known_provider_for_host(host) is None:
         raise RuntimeError(
             f"Unsupported git remote host {host!r} (from {_without_credential(url)!r}). "
-            "Only GitHub, GitLab, Bitbucket, and Gitea remotes are "
-            "auto-detected. Please pass --repo and --branch explicitly."
+            "Remote scans reach github.com, gitlab.com, bitbucket.org, gitea.com and codeberg.org only. "
+            "For a self-hosted server, `rafter secrets .` scans the files locally. "
+            "If this remote is an alias for one of those hosts, pass --repo and --branch."
         )
     return slug
 
