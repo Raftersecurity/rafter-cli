@@ -52,8 +52,8 @@ jobs:
   # --- Or use the cloud Action: checks what each pull request introduces, ---
   # --- and scans the whole branch on push                                ---
   # rafter-cloud:
-  #   # GitHub gives fork pull requests no secrets, so skip them.
-  #   if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+  #   # GitHub gives fork and Dependabot pull requests no repository secrets, so skip them.
+  #   if: github.actor != 'dependabot[bot]' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
   #   runs-on: ubuntu-latest
   #   permissions:
   #     contents: read

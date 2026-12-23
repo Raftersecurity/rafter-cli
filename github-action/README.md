@@ -47,7 +47,8 @@ jobs:
 | `upload-sarif` | Upload SARIF to GitHub Code Scanning | `true` |
 | `timeout-minutes` | Max wait time for scan completion | `10` |
 | `rafter-url` | API base URL (for self-hosted) | `https://rafter.so` |
-| `scan-target` | `branch` scans the whole branch. `pull-request` scans only what the pull request changes. `auto` scans the pull request on `pull_request` events and the branch on every other event. See [Scan only the pull request](#scan-only-the-pull-request). | `branch` |
+| `scan-target` | `branch` scans the whole branch. `pull-request` scans only what the pull request changes. `auto` scans the pull request on `pull_request` and `pull_request_target` events and the branch on every other event. See [Scan only the pull request](#scan-only-the-pull-request). | `branch` |
+| `allow-partial` | Set to `true` to accept a pull request scan that did not finish completely. By default an incomplete scan fails the check when `severity-threshold` is set. | `false` |
 
 ## Outputs
 
@@ -61,8 +62,8 @@ jobs:
 | `low-count` | Low severity findings |
 | `introduced-count` | Pull request scans only: findings the pull request introduces |
 | `resolved-count` | Pull request scans only: findings the pull request resolves |
-| `suppressed-count` | Pull request scans only: findings the pull request hides through `.rafter.yml`. Never changes whether the check passes |
-| `incomplete` | Pull request scans only: `true` when part of the scan did not finish, otherwise `false` |
+| `suppressed-count` | Pull request scans only: findings the pull request hides through `.rafter.yml`. Empty when the server's count is unusable. Never changes whether the check passes |
+| `incomplete` | Pull request scans only: `true` when the scan does not cover the whole pull request, otherwise `false` |
 | `status` | `completed`, `failed`, `timeout`, `unreadable` (the scan may have finished but its report could not be read or parsed), or `unreachable` (the API could not be contacted). Count outputs are only written when `completed` |
 
 ## Examples
@@ -120,16 +121,19 @@ In a pull request scan:
 
 - `findings-count`, the severity counts and `severity-threshold` cover only findings the pull request introduces. Older findings do not fail the check.
 - A finding whose exact severity is unknown fails every threshold except `none`. `findings-count` includes it, even when no severity count does.
-- If part of the scan does not finish, `incomplete` is `true`, the PR comment says so, and the check fails when `severity-threshold` is set.
-- SARIF is uploaded under its own category, so it does not close alerts from branch scans. Nothing is uploaded when the scan is incomplete or the server sends no SARIF.
+- If part of the scan does not finish, or the pull request changes while the scan runs, `incomplete` is `true`, the PR comment says so, and the check fails when `severity-threshold` is set. With `none` the run only warns.
+- `allow-partial: 'true'` accepts an incomplete scan when `severity-threshold` is set. The run still warns and the comment still says the scan is incomplete. The check still fails on a finding at or above `severity-threshold`, and when nothing in the pull request was compared.
+- SARIF is uploaded under its own category, so it does not close alerts from branch scans. Nothing is uploaded when the scan is incomplete, the SARIF report is missing or leaves out introduced findings, or the event is not `pull_request`.
 - If the Rafter server does not support pull request scans, the action fails. It does not scan the branch instead.
-- Each run uses one scan from your quota.
+- The run log shows how many scans were charged.
 
-**Pull requests from forks:** GitHub does not give secrets to `pull_request` workflows that run for a fork, so `RAFTER_API_KEY` is empty and the scan fails. To skip those runs, add this to the job:
+**Pull requests from forks and Dependabot:** GitHub does not give repository secrets to `pull_request` workflows that run for a fork or for Dependabot, so `RAFTER_API_KEY` is empty and the scan fails. To skip those runs, add this to the job:
 
 ```yaml
-if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+if: github.actor != 'dependabot[bot]' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
 ```
+
+> **Warning:** Do not check out or run the pull request's code in a `pull_request_target` workflow. That workflow has your secrets, and the code could read them.
 
 ### Use scan results in subsequent steps
 
