@@ -47,6 +47,7 @@ jobs:
 | `upload-sarif` | Upload SARIF to GitHub Code Scanning | `true` |
 | `timeout-minutes` | Max wait time for scan completion | `10` |
 | `rafter-url` | API base URL (for self-hosted) | `https://rafter.so` |
+| `scan-target` | `branch` scans the whole branch. `pull-request` scans only what the pull request changes. `auto` scans the pull request on `pull_request` events and the branch on every other event. See [Scan only the pull request](#scan-only-the-pull-request). | `branch` |
 
 ## Outputs
 
@@ -58,6 +59,10 @@ jobs:
 | `high-count` | High severity findings |
 | `medium-count` | Medium severity findings |
 | `low-count` | Low severity findings |
+| `introduced-count` | Pull request scans only: findings the pull request introduces |
+| `resolved-count` | Pull request scans only: findings the pull request resolves |
+| `suppressed-count` | Pull request scans only: findings the pull request hides through `.rafter.yml`. Never changes whether the check passes |
+| `incomplete` | Pull request scans only: `true` when part of the scan did not finish, otherwise `false` |
 | `status` | `completed`, `failed`, `timeout`, `unreadable` (the scan may have finished but its report could not be read or parsed), or `unreachable` (the API could not be contacted). Count outputs are only written when `completed` |
 
 ## Examples
@@ -90,6 +95,40 @@ The default install is report-only — findings show up in PR comments and the S
     api-key: ${{ secrets.RAFTER_API_KEY }}
     scan-mode: plus
     comment-on-pr: 'false'
+```
+
+### Scan only the pull request
+
+By default the action scans the whole branch, so the check can fail on findings that were there before the pull request. With `scan-target: auto`, pull requests are checked only for what they introduce, and pushes still get a whole-branch scan:
+
+```yaml
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+# permissions and job as in Quick Start
+
+- uses: Raftersecurity/rafter-cli/github-action@main
+  with:
+    api-key: ${{ secrets.RAFTER_API_KEY }}
+    scan-target: auto
+    severity-threshold: high      # fail when the pull request introduces critical/high
+```
+
+In a pull request scan:
+
+- `findings-count`, the severity counts and `severity-threshold` cover only findings the pull request introduces. Older findings do not fail the check.
+- A finding whose exact severity is unknown fails every threshold except `none`. `findings-count` includes it, even when no severity count does.
+- If part of the scan does not finish, `incomplete` is `true`, the PR comment says so, and the check fails when `severity-threshold` is set.
+- SARIF is uploaded under its own category, so it does not close alerts from branch scans. Nothing is uploaded when the scan is incomplete or the server sends no SARIF.
+- If the Rafter server does not support pull request scans, the action fails. It does not scan the branch instead.
+- Each run uses one scan from your quota.
+
+**Pull requests from forks:** GitHub does not give secrets to `pull_request` workflows that run for a fork, so `RAFTER_API_KEY` is empty and the scan fails. To skip those runs, add this to the job:
+
+```yaml
+if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
 ```
 
 ### Use scan results in subsequent steps

@@ -48,3 +48,20 @@ jobs:
   #       env:
   #         RAFTER_API_KEY: ${{ secrets.RAFTER_API_KEY }}
   #       run: rafter run --format json --quiet
+
+  # --- Or use the cloud Action: checks what each pull request introduces, ---
+  # --- and scans the whole branch on push                                ---
+  # rafter-cloud:
+  #   # GitHub gives fork pull requests no secrets, so skip them.
+  #   if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+  #   runs-on: ubuntu-latest
+  #   permissions:
+  #     contents: read
+  #     security-events: write
+  #     pull-requests: write
+  #   steps:
+  #     - uses: Raftersecurity/rafter-cli/github-action@main
+  #       with:
+  #         api-key: ${{ secrets.RAFTER_API_KEY }}
+  #         scan-target: auto
+  #         severity-threshold: high
