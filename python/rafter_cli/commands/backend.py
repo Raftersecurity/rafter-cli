@@ -48,6 +48,7 @@ from .commit_target import (
     report_target_scan,
     resolve_target,
     response_body,
+    skipped_merges,
     target_ignored,
 )
 
@@ -698,6 +699,9 @@ def _do_target_scan(
         if isinstance(data.get("scans_charged"), int):
             print(f"Scans charged: {data['scans_charged']}", file=sys.stderr)
     if skip_interactive:
+        merges = skipped_merges(data)
+        if merges:
+            print(merges, file=sys.stderr)
         return
     _handle_scan_status_interactive(data["scan_id"], headers, fmt, opts.quiet, TargetGate(fail_on, allow_partial))
 

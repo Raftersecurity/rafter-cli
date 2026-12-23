@@ -22,6 +22,7 @@ import {
   hasTarget,
   isFailOn,
   resolveTarget,
+  skippedMerges,
   targetIgnored,
   TargetError,
   TargetGate,
@@ -221,7 +222,11 @@ async function submitScan(opts: RunOpts, key: string, body: Record<string, unkno
     }
     spinner?.succeed(`Scan ID: ${gate ? clean(data.scan_id) : data.scan_id}`);
     if (gate && !opts.quiet && Number.isInteger(data.scans_charged)) console.error(`Scans charged: ${data.scans_charged}`);
-    if (opts.skipInteractive) return;
+    if (opts.skipInteractive) {
+      const merges = gate && skippedMerges(data);
+      if (merges) console.error(merges);
+      return;
+    }
     const exitCode = await handleScanStatus(data.scan_id, { "x-api-key": key }, opts.format ?? "md", opts.quiet, gate);
     process.exit(exitCode);
   } catch (e: any) {

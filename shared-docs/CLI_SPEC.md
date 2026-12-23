@@ -95,7 +95,7 @@ Trigger a new security scan for a repository.
 - `--commit <rev>` — scan what one commit changes relative to its first parent. Repeatable
 - `--range <base..head>` — scan what each commit in a range changes relative to its first parent. Merge commits are not scanned on their own; use `--base`/`--head` to cover changes made in a merge
 - `--fail-on [critical|high|medium|low|never]` — with one of the targets above, exit `1` when the change introduces a finding at this level or above (default: `never`). `error`, `warning` and `note` are aliases of `high`, `medium` and `low`
-- `--allow-partial` — with `--fail-on`, accept a scan that did not cover every commit completely (exit `6` otherwise)
+- `--allow-partial` — with `--fail-on`, accept a scan that did not cover every commit completely (exit `6` otherwise). A failed scan that compared nothing completely still exits `6`
 - `--quiet` — suppress status messages on stderr
 - `-h, --help`
 
@@ -132,7 +132,7 @@ The body carries exactly one of these, with `repository_name`, `scan_mode` and, 
 | Other 403 | `4` |
 | Any other error, including other 429s | `1`, with the server's message |
 
-**Output.** `--format json` writes the payload untouched. `--format md` writes the server's `markdown` when there is one. Otherwise it writes the target, the number of findings introduced, resolved and suppressed, a statement that the scan covers only the change, a notice when the scan is incomplete, a table of commits, and the findings: introduced (by commit), resolved, and suppressed by `.rafter.yml`. Counts come from `comparison_summary`, else from the lists. Findings suppressed by `.rafter.yml` never affect the exit code, and stderr always says how many there are. A range result can name merge commits in `skipped_merges`: they are not scanned on their own, so md and stderr say how many and which, and point at `--base`/`--head`. Findings the change only moved (`moved`) are counted in md. Neither affects the exit code. Control characters in server text are removed. `rafter get` renders these scans the same way.
+**Output.** `--format json` writes the payload untouched. `--format md` writes the server's `markdown` when there is one. Otherwise it writes the target, the number of findings introduced, resolved and suppressed, a statement that the scan covers only the change, a notice when the scan is incomplete, a table of commits, and the findings: introduced (by commit), resolved, and suppressed by `.rafter.yml`. Counts come from `comparison_summary`, else from the lists. Findings suppressed by `.rafter.yml` never affect the exit code, and stderr always says how many there are. Merge commits named in `skipped_merges` are not scanned on their own: md and stderr say how many and which, and point at `--base`/`--head`. With `--skip-interactive`, stderr says so from the reply to the request. Findings the change only moved (`moved`) are counted in md. Neither affects the exit code. Control characters in server text are removed. `rafter get` renders these scans the same way.
 
 **Exit codes.** A scan is incomplete when it failed, is `partial`, or has a unit or comparison that is not complete.
 
@@ -141,6 +141,7 @@ The body carries exactly one of these, with `repository_name`, `scan_mode` and, 
 | Failed with no results | `1` | `1` |
 | Introduces a finding at or above the level | `0` (`1` if failed) | `1` |
 | Incomplete, none at or above the level | `1` if failed, else `0` with a warning | `6`, or `0` with `--allow-partial` |
+| Failed, and no entry of `comparisons` is `compared` (without `comparisons`: no commit other than a base completed in full) | `1` | `6` |
 | The payload does not list every introduced finding | `0` | `6` |
 | Complete, none at or above the level | `0` | `0` |
 

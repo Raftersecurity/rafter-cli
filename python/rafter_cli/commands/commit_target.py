@@ -467,6 +467,19 @@ def _is_incomplete(data: dict) -> bool:
     )
 
 
+def _compared_nothing(data: dict) -> bool:
+    """True when a failed scan compared nothing in full, so it says nothing about
+    the change. --allow-partial accepts gaps, not that."""
+    if data.get("status") != "failed":
+        return False
+    if isinstance(data.get("comparisons"), list):
+        return not any(c.get("comparison") == "compared" for c in _findings(data, "comparisons"))
+    return not any(
+        u.get("role") != "base" and u.get("status") == "completed" and u.get("partial") is not True
+        for u in _findings(data, "units")
+    )
+
+
 def _cell(v: Any) -> str:
     return clean(v).replace("|", "\\|")
 
@@ -503,13 +516,13 @@ def _finding_line(f: dict, note: str = "") -> str:
     return f"- {' '.join(p for p in parts if p)}{f': {title}' if title else ''}{note}"
 
 
-def _skipped_merges(data: dict) -> str:
-    """Says which merge commits of a range were left out, or "" when none were."""
+def skipped_merges(data: dict) -> str:
+    """Says which merge commits were left out, or "" when none were."""
     shas = [_short(s) for s in _list(data.get("skipped_merges"))]
     if not shas:
         return ""
     return (
-        f"{len(shas)} merge commit(s) in this range were not scanned on their own: {', '.join(shas)}. "
+        f"{len(shas)} merge commit(s) were not scanned on their own: {', '.join(shas)}. "
         "Use --base and --head to cover changes made in a merge."
     )
 
@@ -537,7 +550,7 @@ def render_target_scan(data: dict) -> str:
     moved = _count(data, "moved") or 0
     if moved > 0:
         out += [f"{moved} finding(s) moved to another place, which is neither introduced nor resolved.", ""]
-    merges = _skipped_merges(data)
+    merges = skipped_merges(data)
     if merges:
         out += [merges, ""]
     if incomplete:
@@ -569,7 +582,11 @@ def render_target_scan(data: dict) -> str:
         out.append("")
     suppressed = _findings(data, "suppressed")
     if suppressed:
-        out += ["## Suppressed by .rafter.yml", "", *map(_finding_line, suppressed), ""]
+        out += ["## Suppressed by .rafter.yml", ""]
+        for f in suppressed:
+            sha = _short(f.get("suppressed_in"))
+            out.append(_finding_line(f, f" (in {sha})" if sha else ""))
+        out.append("")
     return "\n".join(out)
 
 
@@ -603,7 +620,7 @@ def report_target_scan(data: dict, fmt: str, quiet: bool = False, gate: Optional
     suppressed = _count(data, "suppressed") or 0
     if suppressed > 0:
         print(f"{suppressed} finding(s) in this change are suppressed by .rafter.yml.", file=sys.stderr)
-    merges = _skipped_merges(data)
+    merges = skipped_merges(data)
     if merges:
         print(merges, file=sys.stderr)
 
@@ -636,6 +653,9 @@ def report_target_scan(data: dict, fmt: str, quiet: bool = False, gate: Optional
         return EXIT_GENERAL_ERROR
     if not isinstance(data.get("introduced"), list) or (_count(data, "introduced") or 0) > len(introduced):
         print("The result does not list every introduced finding, so --fail-on cannot be checked (exit 6).", file=sys.stderr)
+        return EXIT_INCOMPLETE
+    if _compared_nothing(data):
+        print("Nothing in this change was compared completely, so --fail-on cannot be checked (exit 6).", file=sys.stderr)
         return EXIT_INCOMPLETE
     if incomplete and not gate.allow_partial:
         print("An incomplete scan cannot pass --fail-on (exit 6). Pass --allow-partial to accept it.", file=sys.stderr)

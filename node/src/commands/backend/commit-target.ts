@@ -450,6 +450,16 @@ function isIncomplete(data: any): boolean {
   );
 }
 
+/**
+ * True when a failed scan compared nothing in full, so it says nothing about
+ * the change. --allow-partial accepts gaps, not that.
+ */
+function comparedNothing(data: any): boolean {
+  if (data?.status !== "failed") return false;
+  if (Array.isArray(data?.comparisons)) return !data.comparisons.some((c: any) => c?.comparison === "compared");
+  return !list(data?.units).some((u) => u?.role !== "base" && u?.status === "completed" && u?.partial !== true);
+}
+
 const cell = (v: unknown) => clean(v).replace(/\|/g, "\\|");
 const short = (v: unknown) => clean(v).slice(0, SHORT);
 
@@ -481,12 +491,12 @@ function findingLine(f: any, note = ""): string {
   return `- ${parts.join(" ")}${title ? `: ${title}` : ""}${note}`;
 }
 
-/** Says which merge commits of a range were left out, or "" when none were. */
-function skippedMerges(data: any): string {
+/** Says which merge commits were left out, or "" when none were. */
+export function skippedMerges(data: any): string {
   const shas = list(data?.skipped_merges).map(short);
   if (!shas.length) return "";
   return (
-    `${shas.length} merge commit(s) in this range were not scanned on their own: ${shas.join(", ")}. ` +
+    `${shas.length} merge commit(s) were not scanned on their own: ${shas.join(", ")}. ` +
     "Use --base and --head to cover changes made in a merge."
   );
 }
@@ -550,7 +560,12 @@ export function renderTargetScan(data: any): string {
   }
   const suppressed = list(data?.suppressed);
   if (suppressed.length) {
-    out.push("## Suppressed by .rafter.yml", "", ...suppressed.map((f) => findingLine(f)), "");
+    out.push("## Suppressed by .rafter.yml", "");
+    for (const f of suppressed) {
+      const sha = short(f?.suppressed_in);
+      out.push(findingLine(f, sha ? ` (in ${sha})` : ""));
+    }
+    out.push("");
   }
   return out.join("\n");
 }
@@ -615,6 +630,10 @@ export function reportTargetScan(data: any, fmt: string, quiet?: boolean, gate?:
   }
   if (!Array.isArray(data?.introduced) || (count(data, "introduced") ?? 0) > introduced.length) {
     console.error("The result does not list every introduced finding, so --fail-on cannot be checked (exit 6).");
+    return EXIT_INCOMPLETE;
+  }
+  if (comparedNothing(data)) {
+    console.error("Nothing in this change was compared completely, so --fail-on cannot be checked (exit 6).");
     return EXIT_INCOMPLETE;
   }
   if (incomplete && !gate.allowPartial) {
