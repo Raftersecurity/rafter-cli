@@ -1,0 +1,306 @@
+{
+  "403": {
+    "node": {
+      "body": "{\"repository_name\":\"a/b\",\"branch_name\":\"m\",\"scan_mode\":\"fast\"}",
+      "gets": 0,
+      "stdout": "",
+      "stderr": "Error: Forbidden (403) — no\n",
+      "exit": 4
+    },
+    "python": {
+      "body": "{\"repository_name\": \"a/b\", \"branch_name\": \"m\", \"scan_mode\": \"fast\"}",
+      "gets": 0,
+      "stdout": "",
+      "stderr": "Error: Forbidden (403) — {\"error\":\"no\"}\n",
+      "exit": 4
+    }
+  },
+  "429": {
+    "node": {
+      "body": "{\"repository_name\":\"a/b\",\"branch_name\":\"m\",\"scan_mode\":\"fast\"}",
+      "gets": 0,
+      "stdout": "",
+      "stderr": "- Submitting scan\n✖ Request failed\n✗ Quota exhausted\n",
+      "exit": 3
+    },
+    "python": {
+      "body": "{\"repository_name\": \"a/b\", \"branch_name\": \"m\", \"scan_mode\": \"fast\"}",
+      "gets": 0,
+      "stdout": "",
+      "stderr": "✗ Quota exhausted\n",
+      "exit": 3
+    }
+  },
+  "explicit branch, markdown": {
+    "node": {
+      "body": "{\"repository_name\":\"acme/app\",\"branch_name\":\"main\",\"scan_mode\":\"fast\"}",
+      "gets": 1,
+      "stdout": "# ok\u001b[0m",
+      "stderr": "- Submitting scan\n✔ Scan ID: s1\nScan completed\n",
+      "exit": 0
+    },
+    "python": {
+      "body": "{\"repository_name\": \"acme/app\", \"branch_name\": \"main\", \"scan_mode\": \"fast\"}",
+      "gets": 1,
+      "stdout": "# ok\u001b[0m",
+      "stderr": "Scan ID: s1\nScan completed!\n",
+      "exit": 0
+    }
+  },
+  "quiet json, token, plus": {
+    "node": {
+      "body": "{\"repository_name\":\"acme/app\",\"branch_name\":\"main\",\"scan_mode\":\"plus\",\"github_token\":\"tok\"}",
+      "gets": 1,
+      "stdout": "{\"status\":\"completed\",\"vulnerabilities\":[]}",
+      "stderr": "",
+      "exit": 0
+    },
+    "python": {
+      "body": "{\"repository_name\": \"acme/app\", \"branch_name\": \"main\", \"scan_mode\": \"plus\", \"github_token\": \"tok\"}",
+      "gets": 1,
+      "stdout": "{\"status\": \"completed\", \"vulnerabilities\": []}",
+      "stderr": "",
+      "exit": 0
+    }
+  },
+  "detected branch, local HEAD ahead": {
+    "node": {
+      "body": "{\"repository_name\":\"acme/app\",\"branch_name\":\"fix/a+b#1@x\",\"scan_mode\":\"fast\"}",
+      "gets": 1,
+      "stdout": "m",
+      "stderr": "Repo auto-detected: acme/app @ fix/a+b#1@x (note: scanning remote)\nNote: local HEAD differs from origin/fix/a+b#1@x; the scan covers the pushed commit f6be860.\n- Submitting scan\n✔ Scan ID: s1\nScan completed\n",
+      "exit": 0
+    },
+    "python": {
+      "body": "{\"repository_name\": \"acme/app\", \"branch_name\": \"fix/a+b#1@x\", \"scan_mode\": \"fast\"}",
+      "gets": 1,
+      "stdout": "m",
+      "stderr": "Repo auto-detected: acme/app @ fix/a+b#1@x (note: scanning remote)\nNote: local HEAD differs from origin/fix/a+b#1@x; the scan covers the pushed commit f6be860.\nScan ID: s1\nScan completed!\n",
+      "exit": 0
+    }
+  },
+  "detected branch, never pushed": {
+    "node": {
+      "body": null,
+      "gets": 0,
+      "stdout": "",
+      "stderr": "Repo auto-detected: acme/app @ local-only (note: scanning remote)\n✗ Branch \"local-only\" does not exist on the remote (origin). Rafter scans the remote repository: push the branch first, or pass --branch to scan one that exists.\n",
+      "exit": 1
+    },
+    "python": {
+      "body": null,
+      "gets": 0,
+      "stdout": "",
+      "stderr": "Repo auto-detected: acme/app @ local-only (note: scanning remote)\n✗ Branch \"local-only\" does not exist on the remote (origin). Rafter scans the remote repository: push the branch first, or pass --branch to scan one that exists.\n",
+      "exit": 1
+    }
+  },
+  "repository and branch from the workflow": {
+    "node": {
+      "body": "{\"repository_name\":\"acme/app\",\"branch_name\":\"main\",\"scan_mode\":\"fast\"}",
+      "gets": 0,
+      "stdout": "",
+      "stderr": "- Submitting scan\n✔ Scan ID: s1\n",
+      "exit": 0
+    },
+    "python": {
+      "body": "{\"repository_name\": \"acme/app\", \"branch_name\": \"main\", \"scan_mode\": \"fast\"}",
+      "gets": 0,
+      "stdout": "",
+      "stderr": "Repo auto-detected: acme/app @ main (note: scanning remote)\nScan ID: s1\n",
+      "exit": 0
+    }
+  },
+  "detached HEAD": {
+    "node": {
+      "body": null,
+      "gets": 0,
+      "stdout": "",
+      "stderr": "✗ Could not determine the current branch (detached HEAD or no commits yet). Please pass --branch explicitly.\n",
+      "exit": 1
+    },
+    "python": {
+      "body": null,
+      "gets": 0,
+      "stdout": "",
+      "stderr": "✗ Could not determine the current branch (detached HEAD or no commits yet). Please pass --branch explicitly.\n",
+      "exit": 1
+    }
+  },
+  "GitLab": {
+    "node": {
+      "body": "{\"repository_name\":\"acme/app\",\"branch_name\":\"main\",\"scan_mode\":\"fast\",\"provider\":\"gitlab\",\"repo_url\":\"https://gitlab.com/acme/app\"}",
+      "gets": 0,
+      "stdout": "",
+      "stderr": "",
+      "exit": 0
+    },
+    "python": {
+      "body": "{\"repository_name\": \"acme/app\", \"branch_name\": \"main\", \"scan_mode\": \"fast\", \"provider\": \"gitlab\", \"repo_url\": \"https://gitlab.com/acme/app\"}",
+      "gets": 0,
+      "stdout": "",
+      "stderr": "",
+      "exit": 0
+    }
+  },
+  "partial": {
+    "node": {
+      "body": "{\"repository_name\":\"a/b\",\"branch_name\":\"m\",\"scan_mode\":\"fast\"}",
+      "gets": 1,
+      "stdout": "{\n  \"status\": \"completed\",\n  \"partial\": true,\n  \"missing_scanners\": [\n    \"x\"\n  ]\n}",
+      "stderr": "- Submitting scan\n✔ Scan ID: s1\nScan completed\n⚠️  Scan completed with gaps (SCAN_PARTIAL): some scanners did not finish, so findings may be missing. Scanners that did not finish: x. Do not treat this result as clean.\n",
+      "exit": 0
+    },
+    "python": {
+      "body": "{\"repository_name\": \"a/b\", \"branch_name\": \"m\", \"scan_mode\": \"fast\"}",
+      "gets": 1,
+      "stdout": "",
+      "stderr": "Scan ID: s1\nScan completed!\nWarning: Scan completed with gaps (SCAN_PARTIAL): some scanners did not finish, so findings may be missing. Scanners that did not finish: x. Do not treat this result as clean.\n",
+      "exit": 0
+    }
+  },
+  "failed": {
+    "node": {
+      "body": "{\"repository_name\":\"a/b\",\"branch_name\":\"m\",\"scan_mode\":\"fast\"}",
+      "gets": 1,
+      "stdout": "{\n  \"status\": \"failed\",\n  \"error_code\": \"E\",\n  \"error\": \"why\",\n  \"retryable\": true\n}",
+      "stderr": "- Submitting scan\n✔ Scan ID: s1\n✗ Scan failed (E): why\nThis failure is retryable: start a new scan with `rafter run`.\n",
+      "exit": 1
+    },
+    "python": {
+      "body": "{\"repository_name\": \"a/b\", \"branch_name\": \"m\", \"scan_mode\": \"fast\"}",
+      "gets": 1,
+      "stdout": "{\n  \"status\": \"failed\",\n  \"error_code\": \"E\",\n  \"error\": \"why\",\n  \"retryable\": true\n}",
+      "stderr": "Scan ID: s1\nScan failed (E): why\nThis failure is retryable: start a new scan with `rafter run`.\n",
+      "exit": 1
+    }
+  },
+  "waits": {
+    "node": {
+      "body": "{\"repository_name\":\"a/b\",\"branch_name\":\"m\",\"scan_mode\":\"fast\"}",
+      "gets": 2,
+      "stdout": "m",
+      "stderr": "- Submitting scan\n✔ Scan ID: s1\n- Waiting for scan to complete... (this could take several minutes)\n✔ Scan completed\n",
+      "exit": 0
+    },
+    "python": {
+      "body": "{\"repository_name\": \"a/b\", \"branch_name\": \"m\", \"scan_mode\": \"fast\"}",
+      "gets": 2,
+      "stdout": "m",
+      "stderr": "Scan ID: s1\nWaiting for scan to complete... (this could take several minutes)\nScan completed!\n",
+      "exit": 0
+    }
+  },
+  "waits, then fails": {
+    "node": {
+      "body": null,
+      "gets": 2,
+      "stdout": "",
+      "stderr": "- Waiting for scan to complete... (this could take several minutes)\n✗ Scan failed: why\n",
+      "exit": 1
+    },
+    "python": {
+      "body": null,
+      "gets": 2,
+      "stdout": "",
+      "stderr": "Waiting for scan to complete... (this could take several minutes)\nScan failed: why\n",
+      "exit": 1
+    }
+  },
+  "unknown status": {
+    "node": {
+      "body": "{\"repository_name\":\"a/b\",\"branch_name\":\"m\",\"scan_mode\":\"fast\"}",
+      "gets": 1,
+      "stdout": "{\n  \"status\": \"odd\"\n}",
+      "stderr": "- Submitting scan\n✔ Scan ID: s1\nScan status: odd\n",
+      "exit": 0
+    },
+    "python": {
+      "body": "{\"repository_name\": \"a/b\", \"branch_name\": \"m\", \"scan_mode\": \"fast\"}",
+      "gets": 1,
+      "stdout": "",
+      "stderr": "Scan ID: s1\nScan status: odd\n",
+      "exit": 0
+    }
+  },
+  "429 quiet": {
+    "node": {
+      "body": "{\"repository_name\":\"a/b\",\"branch_name\":\"m\",\"scan_mode\":\"fast\"}",
+      "gets": 0,
+      "stdout": "",
+      "stderr": "✗ Quota exhausted\n",
+      "exit": 3
+    },
+    "python": {
+      "body": "{\"repository_name\": \"a/b\", \"branch_name\": \"m\", \"scan_mode\": \"fast\"}",
+      "gets": 0,
+      "stdout": "",
+      "stderr": "✗ Quota exhausted\n",
+      "exit": 3
+    }
+  },
+  "403 quota": {
+    "node": {
+      "body": "{\"repository_name\":\"a/b\",\"branch_name\":\"m\",\"scan_mode\":\"fast\"}",
+      "gets": 0,
+      "stdout": "",
+      "stderr": "- Submitting scan\n✖ Request failed\nError: Fast scan limit reached (5/5 used this billing period).\nUpgrade your plan or wait for your quota to reset.\n",
+      "exit": 3
+    },
+    "python": {
+      "body": "{\"repository_name\": \"a/b\", \"branch_name\": \"m\", \"scan_mode\": \"fast\"}",
+      "gets": 0,
+      "stdout": "",
+      "stderr": "Error: Fast scan limit reached (5/5 used this billing period).\nUpgrade your plan or wait for your quota to reset.\n",
+      "exit": 3
+    }
+  },
+  "400 with a target code": {
+    "node": {
+      "body": "{\"repository_name\":\"a/b\",\"branch_name\":\"m\",\"scan_mode\":\"fast\"}",
+      "gets": 0,
+      "stdout": "",
+      "stderr": "- Submitting scan\n✖ Request failed\n✗ HTTP 400 — Missing required fields.\n",
+      "exit": 1
+    },
+    "python": {
+      "body": "{\"repository_name\": \"a/b\", \"branch_name\": \"m\", \"scan_mode\": \"fast\"}",
+      "gets": 0,
+      "stdout": "",
+      "stderr": "✗ HTTP 400 — Missing required fields.\n",
+      "exit": 1
+    }
+  },
+  "get, no markdown": {
+    "node": {
+      "body": null,
+      "gets": 1,
+      "stdout": "{\n  \"status\": \"completed\",\n  \"summary\": {}\n}",
+      "stderr": "",
+      "exit": 0
+    },
+    "python": {
+      "body": null,
+      "gets": 1,
+      "stdout": "",
+      "stderr": "",
+      "exit": 0
+    }
+  },
+  "get, failed": {
+    "node": {
+      "body": null,
+      "gets": 1,
+      "stdout": "{\n  \"status\": \"failed\",\n  \"error\": \"why\"\n}",
+      "stderr": "✗ Scan failed: why\n",
+      "exit": 1
+    },
+    "python": {
+      "body": null,
+      "gets": 1,
+      "stdout": "{\n  \"status\": \"failed\",\n  \"error\": \"why\"\n}",
+      "stderr": "Scan failed: why\n",
+      "exit": 1
+    }
+  }
+}
