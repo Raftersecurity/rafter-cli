@@ -193,6 +193,18 @@ def _finding_line(f: dict, note: str = "") -> str:
     return f"- {' '.join(p for p in parts if p)}{f': {title}' if title else ''}{note}"
 
 
+def _moved_out_of_sight(data: dict) -> "list[dict]":
+    """Findings the change moved to a file scans leave out: still there, no longer seen."""
+    return [f for f in _entries(data, "moved") if f.get("no_longer_reported") is True]
+
+
+def _moved_notice(data: dict) -> str:
+    n = len(_moved_out_of_sight(data))
+    if not n:
+        return ""
+    return f"{n} finding(s) in this change moved to where scans do not report them, such as a tests folder. That does not fix them."
+
+
 def skipped_merges(data: dict) -> str:
     """Says which merge commits were left out, or "" when none were."""
     shas = [_short(s) for s in as_list(data.get("skipped_merges"))]
@@ -227,6 +239,9 @@ def render_target_scan(data: dict) -> str:
     moved = _count(data, "moved") or 0
     if moved > 0:
         out += [f"{moved} finding(s) moved to another place, which is neither introduced nor resolved.", ""]
+    unseen = _moved_notice(data)
+    if unseen:
+        out += [unseen, ""]
     merges = skipped_merges(data)
     if merges:
         out += [merges, ""]
@@ -264,6 +279,13 @@ def render_target_scan(data: dict) -> str:
         for f in suppressed:
             sha = _short(f.get("suppressed_in"))
             out.append(_finding_line(f, f" (in {sha})" if sha else ""))
+        out.append("")
+    out_of_sight = _moved_out_of_sight(data)
+    if out_of_sight:
+        out += ["## Moved to where scans do not report them", ""]
+        for f in out_of_sight:
+            origin, sha = clean(f.get("moved_from")), _short(f.get("moved_in"))
+            out.append(_finding_line(f, (f" (was in {origin})" if origin else "") + (f" (in {sha})" if sha else "")))
         out.append("")
     return "\n".join(out)
 
@@ -306,6 +328,9 @@ def report_target_scan(data: dict, fmt: str, quiet: bool = False, gate: Optional
     suppressed = _count(data, "suppressed") or 0
     if suppressed > 0:
         print(f"{suppressed} finding(s) in this change are suppressed by .rafter.yml or a code comment.", file=sys.stderr)
+    unseen = _moved_notice(data)
+    if unseen:
+        print(unseen, file=sys.stderr)
     merges = skipped_merges(data)
     if merges:
         print(merges, file=sys.stderr)

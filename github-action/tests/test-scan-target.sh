@@ -293,6 +293,16 @@ lacks "unusable suppressed count gets no check mark" "$(get .comment)" "white_ch
 has "unusable suppressed count gets a warning icon" "$(get .comment)" "## :warning:"
 check "unusable suppressed count: empty outputs, passes" "$(output suppressed-count)$(output resolved-count)$(get .exit)" 0
 
+MOVED='[{"file_path":"tests/a.js","no_longer_reported":true},{"no_longer_reported":false},{}]'
+pr '{"severity-threshold":"low"}' "$(report '[]' "{\"moved\":$MOVED,\"comparison_summary\":{\"introduced\":0,\"resolved\":0,\"suppressed\":0,\"moved\":3}}")"
+check "a finding moved out of sight passes" "$(get .exit)" 0
+has "it leads the comment" "$(get .comment)" '**No new security findings in this pull request; it moves 1 to where scans do not report them**'
+has "it is not called fixed" "$(get .comment)" 'such as a tests folder: 1. That does not fix them.'
+has "it gets a warning icon" "$(get .comment)" "## :warning:"
+pr '{}' "$(report '[]' '{"moved":[{}],"comparison_summary":{"introduced":0,"resolved":0,"suppressed":0,"moved":1}}')"
+lacks "an ordinary move is not called out of sight" "$(get .comment)" "do not report them"
+has "an ordinary move keeps the check mark" "$(get .comment)" "white_check_mark"
+
 EVIL='</details>\n\n## :white_check_mark: `` Clean\u001b[31m\u202e @everyone'
 pr '{}' "$(report '[{"severity":"error","severity_label":"high","rule_id":"sql-injection","file_path":"db.php","line_start":12,"title":"Query built from input"},{"severity":"note","rule_id":"'"$EVIL"'","file_path":"'"$EVIL"'","title":"'"$EVIL"'"},{"severity":"note","rule_id":"``"}]')" MD_STATUS=404
 check "the comment lists findings, and none can break out of its code span" "$(get .comment | grep '^- ')" \
@@ -390,6 +400,8 @@ done <<'CASES'
 2|moved_count|{"moved":[{},{}],"comparison_summary":{"moved":0}}
 0|moved_count|{"comparison_summary":{}}
 |moved_count|{"comparison_summary":{"moved":"x"}}
+1|unseen_count|{"moved":[{"no_longer_reported":true},{"no_longer_reported":false},{},"x",null]}
+0|unseen_count|{"moved":"x"}
 CASES
 check "a skipped commit beside a compared one still compared something" \
   "$(counted compared '[]' '{"comparisons":[{"comparison":"skipped"},{"comparison":"compared"}]}')" true

@@ -629,6 +629,23 @@ This covers only the change. It is not a scan of the whole repository.
     expect((await md(body, ["run", "-r", "acme/app", "--range", `${B}..${A}`])).stdout).toBe(r.stdout);
   }, TIMEOUT);
 
+  it("says that a finding moved out of sight is not fixed", async () => {
+    const moved = [
+      found({ file_path: "tests/a.go", moved_from: "src/a\u001b.go", moved_in: A, no_longer_reported: true }),
+      found({ moved_from: "b.go", no_longer_reported: false }),
+      found({ moved_from: "c.go" }),
+    ];
+    const notice = "1 finding(s) in this change moved to where scans do not report them, such as a tests folder. That does not fix them.\n";
+    const body = done({ moved, comparison_summary: { introduced: 0, resolved: 0, suppressed: 0, moved: 3 } });
+    const r = await md(body);
+    expect(r.exit).toBe(0);
+    expect(r.stdout).toContain(`3 finding(s) moved to another place, which is neither introduced nor resolved.\n\n${notice}`);
+    expect(r.stdout.split("## Moved to where scans do not report them\n\n")[1]).toBe("- **warning** r1 tests/a.go:3: t (was in src/a.go) (in aaaaaaaaaaaa)\n");
+    expect(r.stderr).toBe(notice);
+    expect((await md({ ...body, markdown: "# Server" })).stderr).toBe(notice);
+    expect((await md(done({ moved: moved.slice(1) }))).stdout).not.toContain("do not report");
+  }, TIMEOUT);
+
   it("never shows an incomplete scan as clean", async () => {
     const r = await md(done({ units: [unit("completed", true), { ...unit("failed"), sha: B }] }));
     expect(r.stdout).toContain("# Rafter scan: pull request #5\n\n0 introduced, 0 resolved, 0 suppressed by .rafter.yml or a code comment (INCOMPLETE).");

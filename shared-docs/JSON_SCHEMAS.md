@@ -2475,6 +2475,8 @@ The fields `rafter run` and `rafter get` read from a scan of a change, from the 
 | `introduced[].introduced_in`, `resolved[].resolved_in`, `suppressed[].suppressed_in` | string | The commit |
 | `introduced[].resolved_in` | string | A later commit in the range that resolves the finding |
 | `introduced[].unconfirmed`, `resolved[].unconfirmed` | boolean | `true` when not every check finished on the other side, so the finding may be an older one |
+| `moved[].moved_from`, `moved[].moved_in` | string | The file it was in, and the commit that moved it |
+| `moved[].no_longer_reported` | boolean | `true` when the finding moved to a file that scans leave out, such as one in a tests folder. It is not fixed |
 | `skipped_merges` | array of strings | Merge commits that were not scanned on their own |
 | `vulnerabilities` | array of objects | The same findings as `introduced` |
 | `markdown` | string | The server's report, with `format=md` |

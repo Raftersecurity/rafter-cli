@@ -90,6 +90,7 @@ rafter_pr_readable() {
 #   findings_count and the severity counts leave out unconfirmed findings
 #   maybe_critical_count  findings rated only "error", which can mean critical,
 #                         and findings with an unknown severity
+#   unseen_count          findings moved to a file that scans leave out
 #   scanned_head          same, changed or missing, against HEAD_SHA
 #   missing_scanners      names of scanners that did not finish, for messages
 #   compared              true when any commit was compared at all, if only in part
@@ -125,6 +126,7 @@ rafter_pr_outputs() {
       "resolved_count=\(total("resolved"))",
       "suppressed_count=\(total("suppressed"))",
       "moved_count=\(if $summary.moved == null and .moved == null then 0 else total("moved") end)",
+      "unseen_count=\([.moved | arrays | .[] | objects | select(.no_longer_reported == true)] | length)",
       "scanned_head=\($scanned_head)",
       "missing_scanners=\([.missing_scanners | arrays | .[0:20][] | strings
         | gsub("[^A-Za-z0-9_. -]"; "") | .[0:60] | select(test("[A-Za-z0-9]"))] | join(", "))",

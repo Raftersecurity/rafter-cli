@@ -160,6 +160,14 @@ function findingLine(f: any, note = ""): string {
   return `- ${parts.join(" ")}${title ? `: ${title}` : ""}${note}`;
 }
 
+/** Findings the change moved to a file scans leave out: still there, no longer seen. */
+const movedOutOfSight = (data: any) => list(data?.moved).filter((f) => f?.no_longer_reported === true);
+
+function movedNotice(data: any): string {
+  const n = movedOutOfSight(data).length;
+  return n ? `${n} finding(s) in this change moved to where scans do not report them, such as a tests folder. That does not fix them.` : "";
+}
+
 /** Says which merge commits were left out, or "" when none were. */
 export function skippedMerges(data: any): string {
   const shas = list(data?.skipped_merges).map(short);
@@ -192,6 +200,8 @@ export function renderTargetScan(data: any): string {
   );
   const moved = count(data, "moved") ?? 0;
   if (moved > 0) out.push(`${moved} finding(s) moved to another place, which is neither introduced nor resolved.`, "");
+  const unseen = movedNotice(data);
+  if (unseen) out.push(unseen, "");
   const merges = skippedMerges(data);
   if (merges) out.push(merges, "");
   if (incomplete) {
@@ -239,6 +249,16 @@ export function renderTargetScan(data: any): string {
     }
     out.push("");
   }
+  const outOfSight = movedOutOfSight(data);
+  if (outOfSight.length) {
+    out.push("## Moved to where scans do not report them", "");
+    for (const f of outOfSight) {
+      const from = clean(f?.moved_from);
+      const sha = short(f?.moved_in);
+      out.push(findingLine(f, (from ? ` (was in ${from})` : "") + (sha ? ` (in ${sha})` : "")));
+    }
+    out.push("");
+  }
   return out.join("\n");
 }
 
@@ -278,6 +298,8 @@ export function reportTargetScan(data: any, fmt: string, quiet?: boolean, gate?:
 
   const suppressed = count(data, "suppressed") ?? 0;
   if (suppressed > 0) console.error(`${suppressed} finding(s) in this change are suppressed by .rafter.yml or a code comment.`);
+  const unseen = movedNotice(data);
+  if (unseen) console.error(unseen);
   const merges = skippedMerges(data);
   if (merges) console.error(merges);
   const unconfirmed = unconfirmedCount(data);

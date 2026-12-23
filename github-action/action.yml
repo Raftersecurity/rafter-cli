@@ -673,6 +673,7 @@ runs:
         UNCONFIRMED_COUNT: ${{ steps.results.outputs.unconfirmed_count }}
         UNCONFIRMED_RESOLVED_COUNT: ${{ steps.results.outputs.unconfirmed_resolved_count }}
         MOVED_COUNT: ${{ steps.results.outputs.moved_count }}
+        UNSEEN_COUNT: ${{ steps.results.outputs.unseen_count }}
         SCANNED_HEAD: ${{ steps.results.outputs.scanned_head }}
         MISSING_SCANNERS: ${{ steps.results.outputs.missing_scanners }}
         INCOMPLETE: ${{ steps.results.outputs.incomplete }}
@@ -712,6 +713,10 @@ runs:
             if [ "$FINDINGS_COUNT" -eq 0 ]; then ICON="warning"; fi
             HEADLINE="${HEADLINE}; it hides ${SUPPRESSED_COUNT} through \`.rafter.yml\` or a code comment"
           fi
+          if [ "${UNSEEN_COUNT:-0}" -gt 0 ]; then
+            if [ "$FINDINGS_COUNT" -eq 0 ]; then ICON="warning"; fi
+            HEADLINE="${HEADLINE}; it moves ${UNSEEN_COUNT} to where scans do not report them"
+          fi
           if [ "$INCOMPLETE" != "false" ]; then
             if [ "$FINDINGS_COUNT" -eq 0 ]; then ICON="warning"; fi
             HEADLINE="This scan is incomplete, so it is not a clean result. New security findings so far: ${FINDINGS_COUNT}"
@@ -747,6 +752,10 @@ runs:
             if [ "$MOVED_COUNT" != "0" ]; then
               echo "Findings this pull request moves to another place: ${MOVED_COUNT:-unknown}"
               echo ""
+              if [ "${UNSEEN_COUNT:-0}" -gt 0 ]; then
+                echo "Of these, moved to where scans do not report them, such as a tests folder: ${UNSEEN_COUNT}. That does not fix them."
+                echo ""
+              fi
             fi
           fi
           echo "| Severity | Count |"
