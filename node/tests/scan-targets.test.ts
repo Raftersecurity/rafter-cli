@@ -227,7 +227,7 @@ describeBoth("scan targets: the request", () => {
     ["--base, head from the checkout, local head ahead", () => ({ args: ["--base", "main"], cwd: dir.clone }), () => ({ ...app, diff: { base: "main", head: FEATURE } }),
       /Note: local fix\/a\+b#1@x differs from origin\/fix\/a\+b#1@x; the scan covers the pushed commit [0-9a-f]{7}\./],
     ["branches from the workflow", () => ({ args: ["--base", "main"], cwd: dir.detached, env: { ...ACTIONS, ...eventFile(), GITHUB_HEAD_REF: FEATURE, GITHUB_BASE_REF: "main" } }), () => ({ ...app, diff: { base: "main", head: FEATURE } })],
-    ["branches of another repository's workflow", () => ({ args: ["--base", "main"], cwd: dir.clone, env: { GITHUB_REPOSITORY: "", CI_REPOSITORY: "acme/app", GITHUB_HEAD_REF: "" } }), () => ({ ...app, diff: { base: "main", head: FEATURE } })],
+    ["CI_REPOSITORY with a GitHub checkout", () => ({ args: ["--base", "main"], cwd: dir.clone, env: { GITHUB_REPOSITORY: "", CI_REPOSITORY: "acme/app", GITHUB_HEAD_REF: "" } }), () => ({ ...app, diff: { base: "main", head: FEATURE } })],
     ["HEAD's branch, not the tag of its name", () => ({ args: ["--base", "main"], cwd: dir.tagged }), () => ({ ...app, diff: { base: "main", head: FEATURE } })],
     ["refs/heads/ and refs/tags/ as typed", () => ({ args: ["--base", "refs/tags/v1", "--head", `refs/heads/${FEATURE}`], cwd: dir.tagged }), () => ({ ...app, diff: { base: "refs/tags/v1", head: `refs/heads/${FEATURE}` } })],
     ["refs/heads/ in a range", () => ({ args: ["--range", `refs/tags/v1..refs/heads/${FEATURE}`], cwd: dir.tagged }), () => ({ ...app, range: { base: sha.c2, head: sha.pushed } })],
@@ -449,7 +449,10 @@ describeBoth("scan targets: exit codes", () => {
     ["partial with a failing finding, allowed", done({ partial: true, introduced: [found()] }), ["--fail-on", "medium", "--allow-partial"], 1],
     ["partial in another type", done({ partial: "true" }), [], 6],
     ["only the warning code says partial", done({ warning_code: "SCAN_PARTIAL" }), [], 6],
-    ["only missing_scanners says partial", done({ missing_scanners: ["sast"] }), [], 6, /did not finish: sast\./],
+    ["only missing_scanners says partial", done({ missing_scanners: ["sast"] }), [], 6, /did not finish: sast\. Do not treat this result as clean\.\nAn incomplete scan .*Pass --allow-partial to accept it\.\n$/],
+    ["missing_scanners on a unit, and repeated", done({ missing_scanners: ["sast"], units: [{ ...unit(), missing_scanners: ["sast", "s\u001b[1mca"] }] }), [], 6, /did not finish: sast, s\[1mca\. .*\n.*Pass --allow-partial/],
+    ["missing_scanners only on a unit", done({ units: [{ ...unit(), missing_scanners: ["sca"] }] }), [], 6, /did not finish: sca\./],
+    ["missing_scanners, nothing compared", done({ partial: true, missing_scanners: ["sast"], comparisons: [compared("partial")] }), [], 6, /did not finish: sast\. .*\nNothing in this change was compared completely \(exit 6\)\.\n$/],
     ["a partial unit", done({ units: [unit("completed", true)] }), [], 6],
     ["a unit that is not completed", done({ units: [unit(), unit("failed")] }), [], 6],
     ["no units", done({ units: undefined }), [], 6],
@@ -490,6 +493,7 @@ describeBoth("scan targets: exit codes", () => {
           const r = await both({ args: [...cmd, "-f", format, ...quiet], post: started(), polls: [{ body: done({ partial: true }) }] });
           expect([cmd[0], format, quiet, r.exit]).toEqual([cmd[0], format, quiet, 6]);
           expect(r.stderr).toContain("Do not treat this result as clean.");
+          expect(r.stderr).toContain(cmd[0] === "run" ? "Pass --allow-partial" : "scan again with --allow-partial");
         }
       }
     }

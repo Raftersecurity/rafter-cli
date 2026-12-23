@@ -77,14 +77,23 @@ function introducedUnclear(data: any): boolean {
 const isPartial = (v: any) => v?.partial !== undefined && v.partial !== false;
 const headUnits = (data: any) => list(data?.units).filter((u) => u?.role !== "base");
 
+/** True for any missing_scanners but an absent or empty one. */
+const lacksScanners = (v: any) => (Array.isArray(v?.missing_scanners) ? v.missing_scanners.length > 0 : !absent(v?.missing_scanners));
+
+/** The scanners that did not finish, for the scan or for any of its commits. */
+function missingScanners(data: any): string[] {
+  const names = [data, ...list(data?.units)].flatMap((v) => list(v?.missing_scanners)).map(clean);
+  return [...new Set(names)].filter(Boolean);
+}
+
 function isIncomplete(data: any): boolean {
   return (
     data?.status !== "completed" ||
     isPartial(data) ||
     data.warning_code === "SCAN_PARTIAL" ||
-    (Array.isArray(data.missing_scanners) ? data.missing_scanners.length > 0 : !absent(data.missing_scanners)) ||
+    lacksScanners(data) ||
     !headUnits(data).some((u) => u?.status === "completed") ||
-    data.units.some((u: any) => u?.status !== "completed" || isPartial(u)) ||
+    data.units.some((u: any) => u?.status !== "completed" || isPartial(u) || lacksScanners(u)) ||
     !list(data.comparisons).length ||
     data.comparisons.some((c: any) => c?.comparison !== "compared") ||
     introducedUnclear(data)
@@ -257,7 +266,7 @@ export function reportTargetScan(data: any, fmt: string, quiet?: boolean, gate?:
 
   if (failed) printTargetFailure(data);
   if (incomplete) {
-    const missing = list(data?.missing_scanners).map(clean).filter(Boolean);
+    const missing = missingScanners(data);
     console.error(
       "Warning: Not all of the change was scanned completely, so findings may be missing." +
         (missing.length ? ` Scanners that did not finish: ${missing.join(", ")}.` : "") +
@@ -283,6 +292,7 @@ export function reportTargetScan(data: any, fmt: string, quiet?: boolean, gate?:
     return EXIT_INCOMPLETE;
   }
   if (gate?.allowPartial) return EXIT_SUCCESS;
-  console.error(`An incomplete scan is not a clean result (exit 6).${gate ? " Pass --allow-partial to accept it." : ""}`);
+  const accept = gate ? "Pass --allow-partial to accept it." : "To accept it, scan again with --allow-partial.";
+  console.error(`An incomplete scan is not a clean result (exit 6). ${accept}`);
   return EXIT_INCOMPLETE;
 }

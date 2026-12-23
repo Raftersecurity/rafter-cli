@@ -94,16 +94,27 @@ def _head_completed(data: dict) -> bool:
     return any(u.get("role") != "base" and u.get("status") == "completed" for u in _entries(data, "units"))
 
 
+def _lacks_scanners(v: dict) -> bool:
+    """True for any missing_scanners but an absent or empty one."""
+    missing = v.get("missing_scanners")
+    return len(missing) > 0 if isinstance(missing, list) else missing is not None
+
+
+def _missing_scanners(data: dict) -> "list[str]":
+    """The scanners that did not finish, for the scan or for any of its commits."""
+    names = [clean(name) for v in (data, *_entries(data, "units")) for name in as_list(v.get("missing_scanners"))]
+    return [name for name in dict.fromkeys(names) if name]
+
+
 def _is_incomplete(data: dict) -> bool:
-    missing = data.get("missing_scanners")
     comparisons = _entries(data, "comparisons")
     return (
         data.get("status") != "completed"
         or _is_partial(data)
         or data.get("warning_code") == "SCAN_PARTIAL"
-        or (len(missing) > 0 if isinstance(missing, list) else missing is not None)
+        or _lacks_scanners(data)
         or not _head_completed(data)
-        or any(u.get("status") != "completed" or _is_partial(u) for u in _entries(data, "units"))
+        or any(u.get("status") != "completed" or _is_partial(u) or _lacks_scanners(u) for u in _entries(data, "units"))
         or not comparisons
         or any(c.get("comparison") != "compared" for c in comparisons)
         or _introduced_unclear(data)
@@ -279,7 +290,7 @@ def report_target_scan(data: dict, fmt: str, quiet: bool = False, gate: Optional
     if failed:
         _print_target_failure(data)
     if incomplete:
-        missing = [s for s in map(clean, as_list(data.get("missing_scanners"))) if s]
+        missing = _missing_scanners(data)
         print(
             "Warning: Not all of the change was scanned completely, so findings may be missing."
             + (f" Scanners that did not finish: {', '.join(missing)}." if missing else "")
@@ -303,5 +314,6 @@ def report_target_scan(data: dict, fmt: str, quiet: bool = False, gate: Optional
         return EXIT_INCOMPLETE
     if gate and gate.allow_partial:
         return EXIT_SUCCESS
-    print(f"An incomplete scan is not a clean result (exit 6).{' Pass --allow-partial to accept it.' if gate else ''}", file=sys.stderr)
+    accept = "Pass --allow-partial to accept it." if gate else "To accept it, scan again with --allow-partial."
+    print(f"An incomplete scan is not a clean result (exit 6). {accept}", file=sys.stderr)
     return EXIT_INCOMPLETE
