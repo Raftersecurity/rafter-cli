@@ -27,6 +27,8 @@ from ..utils.api import (
     EXIT_QUOTA_EXHAUSTED,
     EXIT_SCAN_NOT_FOUND,
     resolve_key,
+    stored_key,
+    usable_key,
     write_payload,
 )
 
@@ -103,22 +105,12 @@ def resolve_mcp_api_key() -> "str | None":
     call). Same precedence as ``resolve_key()`` (env > stored config) minus the
     ``--api-key`` flag, but returns None instead of calling ``sys.exit`` —
     killing the whole MCP server over one tool's missing key would take every
-    other tool down with it.
+    other tool down with it. Raises RuntimeError, without the key, when the key
+    cannot be sent.
     """
     import os
 
-    env_key = os.environ.get("RAFTER_API_KEY")
-    if env_key:
-        return env_key
-    try:
-        from ..core.config_manager import ConfigManager
-
-        stored = ConfigManager().get("backend.api_key")
-        if isinstance(stored, str) and stored.strip():
-            return stored.strip()
-    except Exception:
-        pass  # config unreadable — fall through
-    return None
+    return usable_key(os.environ.get("RAFTER_API_KEY")) or usable_key(stored_key())
 
 
 sites_app = typer.Typer(

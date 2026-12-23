@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 from urllib.parse import urlparse
 
@@ -129,6 +130,16 @@ def api_url(path: str) -> str:
     return f"{_resolve_api_base().rstrip('/')}/{path.lstrip('/')}"
 
 
+def redirect_explanation(resp: "requests.Response") -> str:
+    target = _safe_for_terminal(resp.headers.get("location")) or "another host"
+    return (
+        f"The Rafter API redirected to {target}, and Rafter does not follow "
+        "redirects on authenticated requests — your API key would be sent to "
+        "the redirect target. If you are pointing Rafter at a self-hosted "
+        "instance, use its final URL."
+    )
+
+
 def api_request(method: str, url: str, **kwargs) -> "requests.Response":
     """sable-2s6p — the HTTP entry point for every authenticated Rafter API call.
 
@@ -151,14 +162,7 @@ def api_request(method: str, url: str, **kwargs) -> "requests.Response":
     if 300 <= resp.status_code < 400:
         # Otherwise this surfaces as a bare non-200 with an empty body, which
         # tells the user nothing about why.
-        target = _safe_for_terminal(resp.headers.get("location")) or "another host"
-        print(
-            f"The Rafter API redirected to {target}, and Rafter does not follow "
-            "redirects on authenticated requests — your API key would be sent to "
-            "the redirect target. If you are pointing Rafter at a self-hosted "
-            "instance, use its final URL.",
-            file=sys.stderr,
-        )
+        print(redirect_explanation(resp), file=sys.stderr)
     return resp
 
 
@@ -170,30 +174,55 @@ def api_post(url: str, **kwargs) -> "requests.Response":
     return api_request("POST", url, **kwargs)
 
 
-def resolve_key(cli_opt: str | None) -> str:
-    """Resolve API key: --api-key flag > RAFTER_API_KEY env > global config."""
-    if cli_opt:
-        return cli_opt
-    # No .env loading here: python-dotenv searches upward from this package's
-    # install path, which for a virtualenv inside a cloned repo reaches the
-    # repo's own .env. A repo must never supply the operator's credential.
-    env_key = os.getenv("RAFTER_API_KEY")
-    if env_key:
-        return env_key
-    # Lowest precedence: a key persisted in the GLOBAL ~/.rafter/config.json via
-    # `rafter agent config set backend.apiKey`. Read through load() (global only)
-    # — load_with_policy() never merges backend.*, so a project-local .rafter.yml
-    # can NOT inject a key that would redirect scans to another account.
+_INVALID_KEY = "The API key contains characters that cannot be sent to the server. Check for a stray character where it is set."
+
+
+def stored_key() -> "str | None":
+    """Lowest precedence: a key persisted in the GLOBAL ~/.rafter/config.json via
+    `rafter agent config set backend.apiKey`. Read through load() (global only)
+    — load_with_policy() never merges backend.*, so a project-local .rafter.yml
+    can NOT inject a key that would redirect scans to another account.
+    """
     try:
         from ..core.config_manager import ConfigManager
 
         # Python config serializes the dataclass field as snake_case
         # (backend.api_key); Node uses backend.apiKey. Same value, per-language key.
         stored = ConfigManager().get("backend.api_key")
-        if isinstance(stored, str) and stored.strip():
-            return stored.strip()
+        return stored if isinstance(stored, str) else None
     except Exception:
-        pass  # config unreadable — fall through to the error below
+        return None  # config unreadable: as if no key were stored
+
+
+def usable_key(key: "str | None") -> "str | None":
+    """The API key without surrounding whitespace. Raises RuntimeError, without
+    the key, when HTTP cannot carry it."""
+    key = (key or "").strip()
+    if re.search(r"[^\t\x20-\x7e\x80-\xff]", key):
+        raise RuntimeError(_INVALID_KEY)
+    return key or None
+
+
+def request_error_text(e: Exception) -> str:
+    """What went wrong with a request. The text of a rejected header holds the
+    header's value, which may be the API key."""
+    if isinstance(e, requests.exceptions.InvalidHeader):
+        return "a request header is not valid"
+    return str(e)
+
+
+def resolve_key(cli_opt: str | None) -> str:
+    """Resolve API key: --api-key flag > RAFTER_API_KEY env > global config."""
+    # No .env loading here: python-dotenv searches upward from this package's
+    # install path, which for a virtualenv inside a cloned repo reaches the
+    # repo's own .env. A repo must never supply the operator's credential.
+    try:
+        key = usable_key(cli_opt) or usable_key(os.getenv("RAFTER_API_KEY")) or usable_key(stored_key())
+    except RuntimeError as e:
+        print(str(e), file=sys.stderr)
+        raise typer.Exit(code=EXIT_GENERAL_ERROR)
+    if key:
+        return key
     print(
         "No API key provided. Use --api-key, set RAFTER_API_KEY, or run "
         "'rafter agent config set backend.apiKey <key>'",

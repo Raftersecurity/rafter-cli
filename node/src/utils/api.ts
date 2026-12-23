@@ -140,18 +140,37 @@ export function handleScopeError(e: any): boolean {
   return handle403(e) >= 0;
 }
 
-export function resolveKey(cliKey?: string): string {
-  if (cliKey) return cliKey;
-  if (process.env.RAFTER_API_KEY) return process.env.RAFTER_API_KEY;
-  // Lowest precedence: a key persisted in the GLOBAL ~/.rafter/config.json via
-  // `rafter agent config set backend.apiKey`. Read through load() (global only)
-  // — loadWithPolicy() never merges backend.*, so a project-local .rafter.yml
-  // can NOT inject a key that would redirect scans to another account.
+const INVALID_KEY = "The API key contains characters that cannot be sent to the server. Check for a stray character where it is set.";
+
+/**
+ * Lowest precedence: a key persisted in the GLOBAL ~/.rafter/config.json via
+ * `rafter agent config set backend.apiKey`. Read through load() (global only)
+ * — loadWithPolicy() never merges backend.*, so a project-local .rafter.yml
+ * can NOT inject a key that would redirect scans to another account.
+ */
+export function storedKey(): string | undefined {
   try {
     const stored = new ConfigManager().get("backend.apiKey");
-    if (typeof stored === "string" && stored.trim()) return stored.trim();
+    return typeof stored === "string" ? stored : undefined;
   } catch {
-    // Config unreadable — fall through to the error below.
+    return undefined; // Config unreadable: as if no key were stored.
+  }
+}
+
+/** The API key without surrounding whitespace. Throws, without the key, when HTTP cannot carry it. */
+export function usableKey(key: string | undefined): string | undefined {
+  const trimmed = key?.trim();
+  if (trimmed && /[^\t\x20-\x7e\x80-\xff]/.test(trimmed)) throw new Error(INVALID_KEY);
+  return trimmed || undefined;
+}
+
+export function resolveKey(cliKey?: string): string {
+  try {
+    const key = usableKey(cliKey) ?? usableKey(process.env.RAFTER_API_KEY) ?? usableKey(storedKey());
+    if (key) return key;
+  } catch (e) {
+    console.error((e as Error).message);
+    process.exit(EXIT_GENERAL_ERROR);
   }
   console.error("No API key provided. Use --api-key, set RAFTER_API_KEY, or run 'rafter agent config set backend.apiKey <key>'");
   process.exit(EXIT_GENERAL_ERROR);

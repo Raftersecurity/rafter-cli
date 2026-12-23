@@ -3,8 +3,9 @@ import {
   EXIT_QUOTA_EXHAUSTED,
   EXIT_INSUFFICIENT_SCOPE,
   EXIT_SCAN_NOT_FOUND,
+  storedKey,
+  usableKey,
 } from "../../utils/api.js";
-import { ConfigManager } from "../../core/config-manager.js";
 
 /**
  * Resolve the Rafter API key for a context with no CLI flag (e.g. an MCP tool
@@ -12,16 +13,10 @@ import { ConfigManager } from "../../core/config-manager.js";
  * minus the --api-key flag, but returns undefined instead of calling
  * process.exit — killing the whole MCP server over one tool's missing key
  * would take every other tool down with it.
+ * Throws, without the key, when the key cannot be sent.
  */
 export function resolveMcpApiKey(): string | undefined {
-  if (process.env.RAFTER_API_KEY) return process.env.RAFTER_API_KEY;
-  try {
-    const stored = new ConfigManager().get("backend.apiKey");
-    if (typeof stored === "string" && stored.trim()) return stored.trim();
-  } catch {
-    // Config unreadable — fall through.
-  }
-  return undefined;
+  return usableKey(process.env.RAFTER_API_KEY) ?? usableKey(storedKey());
 }
 
 /** Extract a human-readable message from a Sites API error response body. */
