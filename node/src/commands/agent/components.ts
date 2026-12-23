@@ -176,7 +176,8 @@ function claudeCodeHooks(): ComponentSpec {
 
       settings.hooks.PreToolUse.push(
         { matcher: "Bash", hooks: [pre] },
-        { matcher: "Write|Edit|MultiEdit", hooks: [pre] },
+        { matcher: "Write|Edit|MultiEdit|NotebookEdit", hooks: [pre] },
+        { matcher: "mcp__.*", hooks: [pre] },
       );
       // Narrow to tools that produce scannable output (shell output + file
       // writes); avoids firing posttool on every Read/MCP call (latency).

@@ -91,6 +91,15 @@ jobs:
           fi
 
   # ── Unit & integration tests (both languages) ─────────────────────
+  # Not gated: a few seconds, and version or resource drift caught here is
+  # drift that cannot ambush the release PR (sable-n3w8).
+  version-sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Versions and bundled resources agree across node/ and python/
+        run: python3 scripts/check-version-sync.py
+
   test-node:
     needs: gate
     if: needs.gate.outputs.run_core == 'true'

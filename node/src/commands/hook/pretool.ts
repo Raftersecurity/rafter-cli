@@ -14,7 +14,7 @@ import { runHookAutoUpdate } from "../agent/auto-update.js";
 import { scanAddedDiffLines } from "../../scanners/git-diff-scan.js";
 import { parseUnifiedDiffAddedLines, gitDiffMaxBuffer } from "../../utils/git-diff.js";
 import type { ScanIgnoreRule } from "../../core/config-schema.js";
-import { execSync, ExecSyncOptionsWithStringEncoding } from "child_process";
+import { execFileSync, ExecSyncOptionsWithStringEncoding } from "child_process";
 import fs from "fs";
 import path from "path";
 import { countHook } from "../../core/usage-counters.js";
@@ -64,6 +64,8 @@ interface HookInput {
   session_id?: string;
   tool_name: string;
   tool_input: Record<string, any>;
+  /** The agent's working directory, when the platform sends one. */
+  cwd?: unknown;
 }
 
 interface HookDecision {
@@ -216,6 +218,7 @@ function normalizeInput(raw: Record<string, any>, format: HookFormat): HookInput
       session_id: raw.conversation_id,
       tool_name: toolName,
       tool_input: eventName === "beforeShellExecution" ? { command } : (raw.tool_input || {}),
+      cwd: raw.cwd,
     };
   }
 
@@ -232,6 +235,7 @@ function normalizeInput(raw: Record<string, any>, format: HookFormat): HookInput
       session_id: raw.trajectory_id,
       tool_name: toolName,
       tool_input: toolName === "Bash" ? { command: toolInfo.command_line || "" } : toolInfo,
+      cwd: toolInfo.cwd,
     };
   }
 
@@ -240,11 +244,12 @@ function normalizeInput(raw: Record<string, any>, format: HookFormat): HookInput
     session_id: raw.session_id,
     tool_name: raw.tool_name || "",
     tool_input: raw.tool_input || {},
+    cwd: raw.cwd,
   };
 }
 
 function evaluateToolCall(payload: HookInput): HookDecision {
-  const { tool_name, tool_input } = payload;
+  const { tool_name, tool_input, cwd } = payload;
 
   // Honor the (trusted-source-only) hook off-switch before doing any work.
   // Master switch off → allow everything; otherwise the two concerns are gated
@@ -254,12 +259,17 @@ function evaluateToolCall(payload: HookInput): HookDecision {
   if (!control.hookEnabled) return { decision: "allow", tool };
 
   if (tool === "shell") {
-    return { ...evaluateBash(tool_input?.command || "", control), tool };
+    return { ...evaluateBash(tool_input?.command || "", control, agentCwd(cwd)), tool };
   }
 
   if (tool === "write") {
     if (!control.secretScanEnabled) return { decision: "allow", tool };
     return { ...evaluateWrite(normalizeWriteInput(tool_name, tool_input || {})), tool };
+  }
+
+  if (tool_name.startsWith(MCP_TOOL_PREFIX)) {
+    if (!control.secretScanEnabled) return { decision: "allow", tool };
+    return { ...evaluateMcp(tool_name, tool_input || {}), tool };
   }
 
   return { decision: "allow", tool };
@@ -274,11 +284,21 @@ function evaluateToolCall(payload: HookInput): HookDecision {
  *          Continue), write_file/replace (Gemini CLI), apply_patch (Codex).
  */
 const SHELL_TOOLS = new Set(["Bash", "Shell", "run_shell_command"]);
-const WRITE_TOOLS = new Set(["Write", "Edit", "MultiEdit", "write_file", "replace", "apply_patch"]);
+const WRITE_TOOLS = new Set(["Write", "Edit", "MultiEdit", "NotebookEdit", "write_file", "replace", "apply_patch"]);
+
+/**
+ * Claude Code names MCP tools `mcp__<server>__<tool>` in hook input. Their
+ * inputs have no common shape, and many of them carry text off the machine
+ * (a file pushed to GitHub, a Slack message), so every string in the input is
+ * scanned.
+ */
+const MCP_TOOL_PREFIX = "mcp__";
+const MCP_MAX_DEPTH = 32;
 
 /**
  * Map each write tool's input onto the { file_path, content } shape that
- * evaluateWrite reads: Continue's Write names its path `filepath`; MultiEdit
+ * evaluateWrite reads: Continue's Write names its path `filepath`; Claude
+ * Code's NotebookEdit carries `notebook_path` and `new_source`; MultiEdit
  * and Windsurf's pre_write_code carry `edits[].new_string`; Codex's
  * apply_patch carries the whole patch in `command`, with its target paths
  * in the patch headers (`patch_paths`).
@@ -286,6 +306,8 @@ const WRITE_TOOLS = new Set(["Write", "Edit", "MultiEdit", "write_file", "replac
 function normalizeWriteInput(toolName: string, input: Record<string, any>): Record<string, any> {
   const out = { ...input };
   if (out.file_path === undefined && typeof input.filepath === "string") out.file_path = input.filepath;
+  if (out.file_path === undefined && typeof input.notebook_path === "string") out.file_path = input.notebook_path;
+  if (!out.content && typeof input.new_source === "string") out.content = input.new_source;
   if (!out.content && !out.new_string) {
     if (Array.isArray(input.edits)) {
       out.content = input.edits.map((e: any) => (typeof e?.new_string === "string" ? e.new_string : "")).join("\n");
@@ -317,7 +339,15 @@ function applyPatchPaths(patch: string): string[] {
   return paths;
 }
 
-function evaluateBash(command: string, control: HookControl): HookDecision {
+/** The payload's cwd when it names a directory, else the hook's own. */
+function agentCwd(cwd: unknown): string {
+  try {
+    if (typeof cwd === "string" && path.isAbsolute(cwd) && fs.statSync(cwd).isDirectory()) return cwd;
+  } catch { /* fall through */ }
+  return process.cwd();
+}
+
+function evaluateBash(command: string, control: HookControl, cwd: string = process.cwd()): HookDecision {
   const audit = new AuditLogger();
   let risk = "none";
 
@@ -352,16 +382,26 @@ function evaluateBash(command: string, control: HookControl): HookDecision {
     }
   }
 
-  // Git commit/push — scan staged files for secrets. Gated by secretScan so the
-  // git-commit secret check survives `commandPolicy` being disabled on its own.
-  if (control.secretScanEnabled && invokesGitCommitOrPush(command)) {
-    const scanResult = scanStagedFiles();
+  // Git commit/push — scan staged files for secrets, and on push also the
+  // commits it sends, in each repo the command runs git in. Gated by
+  // secretScan so the git-commit secret check survives `commandPolicy` being
+  // disabled on its own.
+  const scans: Array<[StagedScanResult["kind"], () => StagedScanResult]> = [];
+  if (control.secretScanEnabled) {
+    for (const t of gitTargets(command, cwd)) {
+      scans.push(["staged", () => scanStagedFiles(t.dir, t.gitOpts)]);
+      if (t.pushed.length) scans.push(["unpushed", () => scanUnpushedCommits(t.dir, t.pushed, t.gitOpts)]);
+    }
+  }
+  for (const [kind, scan] of scans) {
+    const scanResult = scan();
+    const what = GIT_SCAN_KINDS[kind];
     if (scanResult.scanError) {
       audit.logCommandIntercepted(command, false, "blocked", `secret scan could not run: ${scanResult.scanError}`);
       return {
         decision: "deny",
-        reason: `Rafter: secret scan of the staged diff could not run (${scanResult.scanError}); ` +
-          "commit blocked rather than allowed unscanned. Run 'rafter secrets --staged' to investigate.",
+        reason: `Rafter: secret scan of the ${what.subject} could not run (${scanResult.scanError}); ` +
+          `${what.verb} blocked rather than allowed unscanned. Run '${what.cli}' to investigate.`,
         risk,
       };
     }
@@ -441,7 +481,28 @@ function evaluateWrite(toolInput: Record<string, any>): HookDecision {
   }
 
   // Write uses "content", Edit uses "new_string"
-  const content = toolInput.content || toolInput.new_string || "";
+  return scanContent(toolInput.content || toolInput.new_string || "", toolInput.file_path || "file content");
+}
+
+/**
+ * An MCP call's target is not known to be a file, so rafter's own-config
+ * guard does not apply; its strings are scanned as one text. A path-like
+ * field still keys exclude_paths and suppressions.
+ */
+function evaluateMcp(toolName: string, toolInput: Record<string, any>): HookDecision {
+  const strings: string[] = [];
+  collectStrings(toolInput, 0, strings);
+  const target = [toolInput.file_path, toolInput.path, toolInput.filepath].find((p) => typeof p === "string");
+  return scanContent(strings.join("\n"), target ?? toolName);
+}
+
+function collectStrings(value: unknown, depth: number, out: string[]): void {
+  if (typeof value === "string") out.push(value);
+  else if (depth >= MCP_MAX_DEPTH || value === null || typeof value !== "object") return;
+  else for (const v of Object.values(value)) collectStrings(v, depth + 1, out);
+}
+
+function scanContent(content: string, filePath: string): HookDecision {
   if (!content) {
     return { decision: "allow" };
   }
@@ -455,7 +516,6 @@ function evaluateWrite(toolInput: Record<string, any>): HookDecision {
     return { decision: "allow" };
   }
 
-  const filePath = toolInput.file_path || "file content";
   // Apply exclude_paths + suppressions keyed on the target file path, so a
   // write to a policy-excluded path is allowed (matching `rafter secrets`).
   const afterExclude = applyExcludePaths(
@@ -478,7 +538,14 @@ function evaluateWrite(toolInput: Record<string, any>): HookDecision {
   };
 }
 
+/** What each git scan reads, for its deny reasons. */
+const GIT_SCAN_KINDS = {
+  staged: { subject: "staged diff", files: "staged file(s)", verb: "commit", cli: "rafter secrets --staged" },
+  unpushed: { subject: "unpushed commits", files: "file(s) of commits not yet pushed", verb: "push", cli: "rafter secrets --history" },
+} as const;
+
 interface StagedScanResult {
+  kind: keyof typeof GIT_SCAN_KINDS;
   secretsFound: boolean;
   count: number;
   files: number;
@@ -501,28 +568,152 @@ interface StagedScanResult {
  * Still patterns-only (no betterleaks): the hook is on the hot path and must
  * stay fast, and betterleaks version skew therefore cannot affect it.
  *
- * `cwd` exists for tests; production callers use the inherited process cwd.
+ * `gitOpts` are the `--git-dir`/`--work-tree` options the command gave git.
  */
-export function scanStagedFiles(cwd: string = process.cwd()): StagedScanResult {
-  const gitOpts: ExecSyncOptionsWithStringEncoding = {
+export function scanStagedFiles(cwd: string = process.cwd(), gitOpts: string[] = []): StagedScanResult {
+  return scanGitPatch(cwd, "staged", [...gitOpts, "-c", "core.fsmonitor=false", "diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--cached", "--diff-filter=ACMRT"], gitOpts);
+}
+
+/**
+ * Scan every line added by a commit no remote has yet among `revisions`: what
+ * `git push` sends. Staged files are not pushed, so the staged scan alone let
+ * a secret committed earlier go out (sable-5nv3). Candidates that do not name
+ * a commit (a remote name, an option's value) are dropped.
+ */
+export function scanUnpushedCommits(cwd: string, revisions: string[], gitOpts: string[] = []): StagedScanResult {
+  const revs = revisions.filter((r) => r.startsWith("--") || resolvesToCommit(cwd, r, gitOpts));
+  if (revs.length === 0) {
+    return { kind: "unpushed", secretsFound: false, count: 0, files: 0, findings: [], repoRoot: cwd };
+  }
+  return scanGitPatch(cwd, "unpushed", [
+    ...gitOpts, "-c", "core.quotePath=false", "-c", "core.fsmonitor=false", "log", "-p", "-U0", "--no-color", "--no-ext-diff", "--no-textconv",
+    "--format=", ...revs, "--not", "--remotes",
+  ], gitOpts);
+}
+
+function resolvesToCommit(cwd: string, rev: string, gitOpts: string[]): boolean {
+  try {
+    execFileSync("git", [...gitOpts, "rev-parse", "--verify", "-q", "--end-of-options", `${rev}^{commit}`], { cwd, stdio: "ignore" });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** One repo a command runs `git commit` or `git push` in. */
+export interface GitTarget {
+  /** Where git starts: the shell's directory at that point, then each `-C`. */
+  dir: string;
+  /** The `--git-dir`/`--work-tree` options given, for the scan's own git calls. */
+  gitOpts: string[];
+  /**
+   * What a push there could send: HEAD, every source a refspec names (`feat`,
+   * `+feat`, `feat:main`), all branches for `--all`/`--mirror` and all tags
+   * for `--tags`. Empty when the command only commits there. Leaning wide
+   * only costs a scan of commits that are not on a remote.
+   */
+  pushed: string[];
+}
+
+/**
+ * Each repo `command` commits or pushes in, starting from `cwd`. A scan of the
+ * hook's own directory missed `git -C ../other push` and `cd ../other && git
+ * push` (sable-7xal). A directory the hook cannot work out (`cd "$DIR"`)
+ * leaves the scan in `cwd`. Twin of _git_targets in
+ * python/rafter_cli/commands/hook.py.
+ */
+export function gitTargets(command: string, cwd: string): GitTarget[] {
+  const targets = new Map<string, { dir: string; gitOpts: string[]; pushed: Set<string> }>();
+  for (const m of command.matchAll(new RegExp(GIT_COMMIT_OR_PUSH.source, "g"))) {
+    const where = gitOptionDir(m[1], shellDirAt(command.slice(0, m.index), cwd) ?? cwd)
+      ?? { dir: cwd, gitOpts: [] };
+    const key = JSON.stringify([where.dir, where.gitOpts]);
+    const t = targets.get(key) ?? { ...where, pushed: new Set<string>() };
+    targets.set(key, t);
+    if (!m[0].endsWith("push")) continue;
+    t.pushed.add("HEAD");
+    const args = command.slice(m.index! + m[0].length).split(/[\n;&|)`]/, 1)[0];
+    for (const tok of args.trim().split(/\s+/)) {
+      if (tok === "--all" || tok === "--mirror") t.pushed.add("--branches");
+      else if (tok === "--tags") t.pushed.add("--tags");
+      else if (tok && !tok.startsWith("-")) {
+        const src = tok.replace(/^\+/, "").split(":")[0];
+        if (src) t.pushed.add(src);
+      }
+    }
+  }
+  return [...targets.values()].map((t) => ({ ...t, pushed: [...t.pushed] }));
+}
+
+/**
+ * The shell's directory at the end of `prefix`, following `cd` and `pushd`
+ * and dropping a subshell's when it closes. Null when a step cannot be
+ * resolved statically.
+ */
+function shellDirAt(prefix: string, cwd: string): string | null {
+  const dirs: (string | null)[] = [cwd];
+  for (const part of prefix.split(/([;&|\n()])/)) {
+    if (part === "(") dirs.push(dirs[dirs.length - 1]);
+    else if (part === ")") { if (dirs.length > 1) dirs.pop(); }
+    else {
+      const m = /^\s*(cd|pushd|popd)(?:\s+(?:-[LPe@]+\s+)*([^\s<>]+))?/.exec(part);
+      if (!m) continue;
+      const arg = m[1] === "popd" || m[2] === "-" ? null : shellWord(m[2] ?? "~");
+      const cur = dirs[dirs.length - 1];
+      dirs[dirs.length - 1] = arg === null ? null
+        : path.isAbsolute(arg) ? arg
+        : cur === null ? null
+        : path.resolve(cur, arg);
+    }
+  }
+  return dirs[dirs.length - 1];
+}
+
+/** Apply git's `-C` options to `dir`, and keep `--git-dir`/`--work-tree`. */
+function gitOptionDir(opts: string, dir: string): { dir: string; gitOpts: string[] } | null {
+  const gitOpts: string[] = [];
+  const toks = opts.trim().split(/\s+/).filter(Boolean);
+  for (let i = 0; i < toks.length; i++) {
+    let name = toks[i];
+    let value: string | undefined;
+    const eq = /^(--[\w-]+)=(.*)$/.exec(name);
+    if (eq) [name, value] = [eq[1], eq[2]];
+    else if (/^(?:-[Cc]|--(?:git-dir|work-tree|namespace|exec-path|config-env))$/.test(name)) value = toks[++i];
+    if (value === undefined || !["-C", "--git-dir", "--work-tree"].includes(name)) continue;
+    const v = shellWord(value);
+    if (v === null) return null;
+    if (name === "-C") dir = path.resolve(dir, v);
+    else gitOpts.push(`${name}=${v}`);
+  }
+  return { dir, gitOpts };
+}
+
+/** A shell word's literal value, or null when it expands to something unknown. */
+function shellWord(word: string): string | null {
+  let w = word;
+  const q = /^(["'])(.*)\1$/.exec(w);
+  if (q) w = q[2];
+  else if (w === "~" || w.startsWith("~/")) w = os.homedir() + w.slice(1);
+  return /[$`*?[\\"'~]/.test(w) ? null : w;
+}
+
+function scanGitPatch(cwd: string, kind: StagedScanResult["kind"], gitArgs: string[], gitOpts: string[] = []): StagedScanResult {
+  const execOpts: ExecSyncOptionsWithStringEncoding = {
     cwd, encoding: "utf-8", stdio: ["pipe", "pipe", "ignore"],
   };
   const empty: StagedScanResult = {
-    secretsFound: false, count: 0, files: 0, findings: [], repoRoot: cwd,
+    kind, secretsFound: false, count: 0, files: 0, findings: [], repoRoot: cwd,
   };
   let repoRoot: string;
   try {
-    repoRoot = execSync("git rev-parse --show-toplevel", gitOpts).trim() || cwd;
+    repoRoot = execFileSync("git", [...gitOpts, "rev-parse", "--show-toplevel"], execOpts).trim() || cwd;
   } catch {
     return empty; // Not a git repo: no staged files to scan.
   }
   try {
     // At the default 1 MiB buffer a larger staged diff threw ENOBUFS, the catch
     // below returned "no secrets", and the commit skipped the scan (#274).
-    const patch = execSync(
-      "git diff -U0 --no-color --cached --diff-filter=ACM",
-      { ...gitOpts, maxBuffer: gitDiffMaxBuffer() },
-    ).trim();
+    const patch = execFileSync("git", gitArgs, { ...execOpts, maxBuffer: gitDiffMaxBuffer() }).trim();
     if (!patch) {
       return { ...empty, repoRoot };
     }
@@ -540,6 +731,7 @@ export function scanStagedFiles(cwd: string = process.cwd()): StagedScanResult {
     const count = kept.reduce((sum, r) => sum + r.matches.length, 0);
 
     return {
+      kind,
       secretsFound: kept.length > 0,
       count,
       files: kept.length,
@@ -549,7 +741,7 @@ export function scanStagedFiles(cwd: string = process.cwd()): StagedScanResult {
   } catch (error: any) {
     // Inside a repo, a scan that could not run must not read as "no secrets".
     const scanError = error?.code === "ENOBUFS"
-      ? "staged diff too large for the scanner to read"
+      ? `${GIT_SCAN_KINDS[kind].subject} too large for the scanner to read`
       : (error?.message ?? String(error));
     return { ...empty, repoRoot, scanError };
   }
@@ -579,10 +771,10 @@ export function formatStagedSecretReason(scan: StagedScanResult): string {
     }
   }
   return [
-    `${scan.count} secret(s) detected in ${scan.files} staged file(s):`,
+    `${scan.count} secret(s) detected in ${scan.files} ${GIT_SCAN_KINDS[scan.kind].files}:`,
     ...lines,
     "Hook scan is pattern-only (betterleaks version is irrelevant). " +
-      "Run 'rafter secrets --staged' for full detail, or add an exclude_paths/ignore rule to .rafter.yml if this is a false positive.",
+      `Run '${GIT_SCAN_KINDS[scan.kind].cli}' for full detail, or add an exclude_paths/ignore rule to .rafter.yml if this is a false positive.`,
   ].join("\n");
 }
 
@@ -593,7 +785,7 @@ export function formatStagedSecretReason(scan: StagedScanResult): string {
  * (sable-5nv3). Leaning wide only costs a scan. Twin of
  * _invokes_git_commit_or_push in python/rafter_cli/commands/hook.py.
  */
-const GIT_COMMIT_OR_PUSH = new RegExp(String.raw`(?:^|[\n;&|(\`]\s*|\b(?:sudo|doas|env|command|time|exec|nohup|nice|timeout)\s+(?:-\S+\s+|\d+\s+)*)(?:\w+=\S*\s+)*(?:[\w.-]*/)*git(?:\s+(?:-[Cc]\s+\S+|--(?:git-dir|work-tree|namespace|exec-path|config-env)(?:=\S+|\s+\S+)|--[\w-]+|-[a-zA-Z]))*\s+(?:commit|push)(?![\w-])`);
+const GIT_COMMIT_OR_PUSH = new RegExp(String.raw`(?:^|[\n;&|(\`]\s*|\b(?:sudo|doas|env|command|time|exec|nohup|nice|timeout)\s+(?:-\S+\s+|\d+\s+)*)(?:\w+=\S*\s+)*(?:[\w.-]*/)*git((?:\s+(?:-[Cc]\s+\S+|--(?:git-dir|work-tree|namespace|exec-path|config-env)(?:=\S+|\s+\S+)|--[\w-]+|-[a-zA-Z]))*)\s+(?:commit|push)(?![\w-])`);
 export function invokesGitCommitOrPush(command: string): boolean {
   return GIT_COMMIT_OR_PUSH.test(command);
 }
@@ -631,7 +823,7 @@ function readStdin(): Promise<string> {
 }
 
 /**
- * Write the decision in the platform's format. The hook only ever DENIES: an
+ * Write the decision in the platform's format. The hook never approves: an
  * internal "allow" means "rafter has no objection", and is written as the
  * platform's no-decision form so the platform's own permission settings still
  * apply. Approving would skip those settings (a Claude Code PreToolUse "allow"

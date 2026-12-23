@@ -192,7 +192,7 @@ def test_apply_patch_to_rafter_config_gets_the_write_guard_reason(home):
 # installer's matcher must name the write tools the hook evaluates.
 @pytest.mark.parametrize("args,settings,event,expected", [
     (["agent", "init", "--with-claude-code"], ".claude/settings.json", "PreToolUse",
-     ["Bash", "Write|Edit|MultiEdit"]),
+     ["Bash", "Write|Edit|MultiEdit|NotebookEdit", "mcp__.*"]),
     (["agent", "enable", "gemini.hooks", "--force"], ".gemini/settings.json", "BeforeTool",
      ["run_shell_command|write_file|replace"]),
 ])

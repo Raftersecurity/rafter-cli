@@ -463,7 +463,8 @@ function installClaudeCodeHooks(root: string, out: InitOutput): void {
   // Add Rafter hooks
   settings.hooks.PreToolUse.push(
     { matcher: "Bash", hooks: [preHook] },
-    { matcher: "Write|Edit|MultiEdit", hooks: [preHook] },
+    { matcher: "Write|Edit|MultiEdit|NotebookEdit", hooks: [preHook] },
+    { matcher: "mcp__.*", hooks: [preHook] },
   );
   // Narrow to tools that produce scannable output (shell output + file
   // writes). Firing posttool on every tool — including Read and MCP calls —

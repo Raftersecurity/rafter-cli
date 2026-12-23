@@ -23,7 +23,11 @@ def _generate_claude_config() -> str:
                     "hooks": [{"type": "command", "command": "rafter hook pretool"}],
                 },
                 {
-                    "matcher": "Write|Edit|MultiEdit",
+                    "matcher": "Write|Edit|MultiEdit|NotebookEdit",
+                    "hooks": [{"type": "command", "command": "rafter hook pretool"}],
+                },
+                {
+                    "matcher": "mcp__.*",
                     "hooks": [{"type": "command", "command": "rafter hook pretool"}],
                 },
             ],

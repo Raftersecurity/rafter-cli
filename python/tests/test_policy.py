@@ -97,7 +97,7 @@ class TestGenerateClaudeConfig:
     def test_has_write_edit_matcher(self):
         config = json.loads(_generate_claude_config())
         matchers = [entry["matcher"] for entry in config["hooks"]["PreToolUse"]]
-        assert "Write|Edit|MultiEdit" in matchers
+        assert matchers == ["Bash", "Write|Edit|MultiEdit|NotebookEdit", "mcp__.*"]
 
     def test_hook_command(self):
         config = json.loads(_generate_claude_config())

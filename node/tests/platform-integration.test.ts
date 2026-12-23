@@ -857,7 +857,8 @@ describe("Platform Integration — MCP Installs via CLI", () => {
       // Verify PreToolUse hook matchers
       const preMatchers = settings.hooks.PreToolUse.map((e: any) => e.matcher);
       expect(preMatchers).toContain("Bash");
-      expect(preMatchers).toContain("Write|Edit|MultiEdit");
+      expect(preMatchers).toContain("Write|Edit|MultiEdit|NotebookEdit");
+      expect(preMatchers).toContain("mcp__.*");
 
       // Verify hook commands
       // rf-er8a: a RESOLVABLE ABSOLUTE command (`<node> <entrypoint> hook …`),
@@ -941,13 +942,13 @@ describe("Platform Integration — MCP Installs via CLI", () => {
         fs.readFileSync(path.join(testHomeDir, ".claude", "settings.json"), "utf-8")
       );
 
-      // Should have exactly 2 PreToolUse entries (Bash + Write|Edit), not 4.
+      // Exactly 3 PreToolUse entries (Bash, file writes, MCP), not 6.
       // rf-er8a writes an absolute command, so match the `hook pretool` tail
       // (the dedup removal filter keys on the same substring).
       const rafterPreHooks = settings.hooks.PreToolUse.filter(
         (e: any) => (e.hooks || []).some((h: any) => String(h.command ?? "").endsWith("hook pretool"))
       );
-      expect(rafterPreHooks).toHaveLength(2);
+      expect(rafterPreHooks).toHaveLength(3);
 
       // Exactly 1 PostToolUse entry
       const rafterPostHooks = settings.hooks.PostToolUse.filter(

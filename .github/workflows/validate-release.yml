@@ -24,22 +24,10 @@ jobs:
           echo "VERSION=$VERSION" >> $GITHUB_OUTPUT
           echo "Node version: $VERSION"
 
-      - name: Extract Python version
-        id: python-version
-        run: |
-          VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' python/pyproject.toml)
-          echo "VERSION=$VERSION" >> $GITHUB_OUTPUT
-          echo "Python version: $VERSION"
-
-      - name: Ensure versions match
-        run: |
-          NODE_VERSION="${{ steps.node-version.outputs.VERSION }}"
-          PYTHON_VERSION="${{ steps.python-version.outputs.VERSION }}"
-          if [ "$NODE_VERSION" != "$PYTHON_VERSION" ]; then
-            echo "Version mismatch: Node=$NODE_VERSION Python=$PYTHON_VERSION"
-            exit 1
-          fi
-          echo "Versions match: $NODE_VERSION"
+      - name: Ensure versions and bundled resources agree
+        # Also runs on every PR into main (test-comprehensive.yml), so drift
+        # shows up on the PR that causes it; this copy guards the release.
+        run: python3 scripts/check-version-sync.py
 
       - name: Ensure this version is not already published
         # The check validate-release never did, and the one that actually bites.
@@ -50,27 +38,6 @@ jobs:
         # an unreachable registry: a gate that opens because it could not see is
         # the failure being fixed, not a new one.
         run: ./scripts/check-version-unpublished.sh "${{ steps.node-version.outputs.VERSION }}"
-
-      - name: Ensure ClawHub skill version matches package version
-        # rf-zgwj — the SKILL.md frontmatter version is what ClawHub publishes
-        # under. Drift here would silently ship a stale version on the next
-        # `clawhub skill publish` (publish.yaml). Both the Node and Python
-        # resource copies must match the package version exactly.
-        run: |
-          PACKAGE_VERSION="${{ steps.node-version.outputs.VERSION }}"
-          for skill_file in node/resources/rafter-security-skill.md python/rafter_cli/resources/rafter-security-skill.md; do
-            SKILL_VERSION=$(sed -n 's/^version: *\(.*\)$/\1/p' "$skill_file" | head -1 | tr -d ' ')
-            if [ -z "$SKILL_VERSION" ]; then
-              echo "FAIL: $skill_file has no top-level 'version:' field"
-              exit 1
-            fi
-            if [ "$SKILL_VERSION" != "$PACKAGE_VERSION" ]; then
-              echo "FAIL: $skill_file version=$SKILL_VERSION but package=$PACKAGE_VERSION"
-              echo "Update the version: line in $skill_file to match."
-              exit 1
-            fi
-            echo "OK: $skill_file version matches ($SKILL_VERSION)"
-          done
 
       - name: Check CHANGELOG updated
         run: |

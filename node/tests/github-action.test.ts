@@ -465,19 +465,21 @@ describe("validate-release.yml — version enforcement", () => {
     expect(workflow.jobs["validate-versions"]).toBeDefined();
   });
 
-  it("extracts both Node and Python versions", () => {
+  it("runs the version-sync check", () => {
     const job = workflow.jobs["validate-versions"];
-    const steps = job.steps.map((s: any) => s.name || "");
-    expect(steps.some((n: string) => n.toLowerCase().includes("node version"))).toBe(true);
-    expect(steps.some((n: string) => n.toLowerCase().includes("python version"))).toBe(true);
+    expect(job.steps.some((s: any) => s.run?.includes("scripts/check-version-sync.py"))).toBe(true);
   });
+});
 
-  it("has a step that compares versions", () => {
-    const job = workflow.jobs["validate-versions"];
-    const matchStep = job.steps.find(
-      (s: any) => s.run && s.run.includes("NODE_VERSION") && s.run.includes("PYTHON_VERSION"),
-    );
-    expect(matchStep).toBeDefined();
+// sable-n3w8: a version check that runs only on PRs into prod surfaces a
+// missed bump on the release PR. It must also run on PRs into main.
+describe("test-comprehensive.yml — version sync on every PR", () => {
+  it("runs check-version-sync.py ungated on PRs into main", () => {
+    const wf: any = yaml.load(fs.readFileSync(path.join(WORKFLOWS_DIR, "test-comprehensive.yml"), "utf-8"));
+    expect(wf.on.pull_request.branches).toContain("main");
+    const job = wf.jobs["version-sync"];
+    expect(job.if).toBeUndefined();
+    expect(job.steps.some((s: any) => s.run?.includes("scripts/check-version-sync.py"))).toBe(true);
   });
 });
 

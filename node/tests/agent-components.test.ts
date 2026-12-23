@@ -220,9 +220,9 @@ describe("rafter agent enable / disable", () => {
     const preCommands = (s.hooks.PreToolUse as any[]).flatMap((e) => e.hooks.map((h: any) => h.command));
     expect(preCommands).toContain("other hook");
     const rafterPreCount = preCommands.filter((c) => c === "rafter hook pretool").length;
-    // Installer adds 2 PreToolUse entries (Bash + Write|Edit). Idempotent install
-    // should still produce exactly 2, not 4.
-    expect(rafterPreCount).toBe(2);
+    // Installer adds 3 PreToolUse entries (Bash, file writes, MCP). Idempotent
+    // install should still produce exactly 3, not 6.
+    expect(rafterPreCount).toBe(3);
   });
 
   it("aider.read writes RAFTER.md + read: entry, idempotent, strips legacy mcp line", () => {
