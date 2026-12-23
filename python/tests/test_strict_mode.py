@@ -105,6 +105,14 @@ def test_the_pretool_hook_denies_with_the_word_and_what_to_do(home):
     assert key not in json.dumps(entry)
 
 
+def test_the_hook_cuts_a_long_word_between_characters(home):
+    _write_config(home, {"strict": True})
+    command = f"$(echo {chr(0x1F600) * 60}) a"
+    out = _rafter("hook", "pretool", input=json.dumps({"tool_name": "Bash", "tool_input": {"command": command}})).stdout
+    reason = json.loads(out)["hookSpecificOutput"]["permissionDecisionReason"]
+    assert f"depends on $(echo {chr(0x1F600) * 53}..., which" in reason
+
+
 def test_agent_exec_refuses_a_dynamic_program_without_a_terminal(home):
     _write_config(home, {"strict": True})
     held = _rafter("agent", "exec", "sh -c '$RUN marker'", input="yes\n")

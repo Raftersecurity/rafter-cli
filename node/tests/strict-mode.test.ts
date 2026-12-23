@@ -101,6 +101,13 @@ describe("strict mode: from the config files to the verdict", () => {
 });
 
 describe("strict mode: through the CLI", () => {
+  it("cuts a long word between characters", () => {
+    writeConfig({ strict: true });
+    const command = `$(echo ${"\u{1F600}".repeat(60)}) a`;
+    const out = rafter(["hook", "pretool"], JSON.stringify({ tool_name: "Bash", tool_input: { command } })).stdout;
+    expect(JSON.parse(out).hookSpecificOutput.permissionDecisionReason).toContain(`depends on $(echo ${"\u{1F600}".repeat(53)}..., which`);
+  });
+
   it("the pretool hook denies with the word and what to do", () => {
     writeConfig({ strict: true });
     const key = "ghp_" + "a1B2c3D4e5".repeat(4).slice(0, 36);
