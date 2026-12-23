@@ -510,9 +510,10 @@ unreadable "two reports in one body" "$(report "$HIGH")$(report '[]')"
 unreadable "empty report" ''
 
 cp -r "$ACTION_DIR" "$TMP/broken"
-echo "RAFTER_PR_JQ='def broken'" >> "$TMP/broken/lib/pull-request.sh"
+echo 'rafter_pr_outputs() { jq broken; }' >> "$TMP/broken/lib/pull-request.sh"
 REAL_ACTION="$ACTION_DIR" ACTION_DIR="$TMP/broken"
 unreadable "counting fails" "$(report '[]')"
+has "counting fails: log" "$(log)" "could not be counted"
 ACTION_DIR="$REAL_ACTION"
 
 echo "== 6. SARIF only when the server sends it =="
