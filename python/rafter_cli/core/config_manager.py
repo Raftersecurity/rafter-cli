@@ -13,6 +13,7 @@ from .config_schema import (
     get_config_path,
     get_default_config,
     get_rafter_dir,
+    reads_as_off,
 )
 
 _VALID_RISK_LEVELS = {"minimal", "moderate", "aggressive"}
@@ -240,6 +241,10 @@ class ConfigManager:
                 if key in cp and not isinstance(cp[key], bool):
                     print(f'rafter: config "commandPolicy.{key}" must be a boolean — ignoring (project policies cannot loosen command policy).', file=sys.stderr)
                     del cp[key]
+            if "strict" in cp and not isinstance(cp["strict"], bool):
+                cp["strict"] = not reads_as_off(cp["strict"])
+                outcome = "treating it as true" if cp["strict"] else "using default"
+                print(f'rafter: config "commandPolicy.strict" must be a boolean — {outcome}.', file=sys.stderr)
 
         # audit
         audit = agent.get("audit")
@@ -521,6 +526,7 @@ class ConfigManager:
 #     one the owner set is not expressible.
 #   * mode — accepted only when at least as strict as the owner's. A project may
 #     tighten ``allow-all`` to ``approve-dangerous``, never the reverse.
+#   * strict — a project may turn it on, never off.
 #
 # The owner (never the repo) can opt out with
 # ``agent.commandPolicy.allowProjectOverride: true`` in the GLOBAL config, which
@@ -571,6 +577,8 @@ def merge_command_policy(target, project: dict, allow_override: bool) -> None:
             target.require_approval = project["require_approval"]
         if project.get("allowed_patterns") is not None:
             target.allowed_patterns = project["allowed_patterns"]
+        if project.get("strict") is not None:
+            target.strict = project["strict"]
         return
 
     mode = project.get("mode")
@@ -596,6 +604,17 @@ def merge_command_policy(target, project: dict, allow_override: bool) -> None:
     if project.get("require_approval") is not None:
         target.require_approval = _union_patterns(
             target.require_approval, project["require_approval"]
+        )
+
+    if project.get("strict") is True:
+        target.strict = True
+    elif project.get("strict") is False and target.strict:
+        print(
+            "rafter: project policy sets agent.commandPolicy.strict to false, but your "
+            "global config turns it on — ignoring. Set "
+            "agent.commandPolicy.allowProjectOverride: true in your global config to "
+            "allow project policies to loosen command policy.",
+            file=sys.stderr,
         )
 
     # allowed_patterns is NOT unioned, and that asymmetry is the whole point.

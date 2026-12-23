@@ -73,6 +73,13 @@ def _generate_codex_config() -> str:
             lines.append(f"    {json.dumps(p)},")
         lines.append("]")
 
+    if policy.strict:
+        lines += [
+            "",
+            "# commandPolicy.strict is on: a command whose program is not written out needs",
+            "# approval. A pattern cannot say that, so only rafter's own hook enforces it.",
+        ]
+
     return "\n".join(lines) + "\n"
 
 

@@ -31,6 +31,8 @@ interface AgentStatusJson {
     hook_enabled: boolean;
     secret_scan_enabled: boolean;
     command_policy_enabled: boolean;
+    /** commandPolicy.strict after the project policy is merged. */
+    command_policy_strict: boolean;
     source: { hook: string; secret_scan: string; command_policy: string };
   };
 }
@@ -85,6 +87,7 @@ export function createStatusCommand(): Command {
         } else {
           console.log(`Hooks:        active`);
         }
+        if (strictModeOn()) console.log(`Strict mode:  on (a program that is not written out needs approval)`);
       }
 
       // --- Betterleaks ---
@@ -244,6 +247,10 @@ export function createStatusCommand(): Command {
     });
 }
 
+function strictModeOn(): boolean {
+  return new ConfigManager().loadWithPolicy().agent?.commandPolicy?.strict === true;
+}
+
 function buildStatusJson(home: string, configPath: string, auditPath: string): AgentStatusJson {
   return {
     installed: fs.existsSync(configPath),
@@ -263,6 +270,7 @@ function buildStatusJson(home: string, configPath: string, auditPath: string): A
         hook_enabled: c.hookEnabled,
         secret_scan_enabled: c.secretScanEnabled,
         command_policy_enabled: c.commandPolicyEnabled,
+        command_policy_strict: strictModeOn(),
         source: {
           hook: c.source.hook,
           secret_scan: c.source.secretScan,

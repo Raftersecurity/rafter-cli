@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 from ..utils.git import get_git_root
+from .config_schema import reads_as_off
 
 
 #: Policy file candidates, in precedence order (sable-c1c).
@@ -171,6 +172,8 @@ def _map_policy(raw: dict) -> dict:
         # does not run. (rf-3n1i)
         if isinstance(cp.get("allowed_patterns"), list):
             policy["command_policy"]["allowed_patterns"] = cp["allowed_patterns"]
+        if "strict" in cp:
+            policy["command_policy"]["strict"] = cp["strict"]
 
     scan = raw.get("scan")
     if isinstance(scan, dict):
@@ -340,6 +343,13 @@ def _validate_policy(policy: dict, raw: dict) -> dict:
                     file=sys.stderr,
                 )
                 cp.pop("allowed_patterns", None)
+        if "strict" in cp and not isinstance(cp["strict"], bool):
+            if reads_as_off(cp["strict"]):
+                print('Warning: "command_policy.strict" must be a boolean \u2014 ignoring.', file=sys.stderr)
+                del cp["strict"]
+            else:
+                print('Warning: "command_policy.strict" must be a boolean \u2014 treating it as true.', file=sys.stderr)
+                cp["strict"] = True
         if "blocked_patterns" in cp:
             if not isinstance(cp["blocked_patterns"], list) or not all(isinstance(v, str) for v in cp["blocked_patterns"]):
                 print('Warning: "command_policy.blocked_patterns" must be an array of strings \u2014 ignoring.', file=sys.stderr)

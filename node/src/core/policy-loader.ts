@@ -3,6 +3,7 @@ import path from "path";
 import crypto from "crypto";
 import { execSync } from "child_process";
 import yaml from "js-yaml";
+import { readsAsOff } from "./config-schema.js";
 
 export interface PolicyCustomPattern {
   name: string;
@@ -38,6 +39,7 @@ export interface PolicyFile {
     blockedPatterns?: string[];
     requireApproval?: string[];
     allowedPatterns?: string[];
+    strict?: boolean;
   };
   scan?: {
     excludePaths?: string[];
@@ -209,6 +211,9 @@ function mapPolicy(raw: Record<string, any>): PolicyFile {
     }
     if (Array.isArray(raw.command_policy.allowed_patterns)) {
       policy.commandPolicy.allowedPatterns = raw.command_policy.allowed_patterns;
+    }
+    if (raw.command_policy.strict !== undefined) {
+      policy.commandPolicy.strict = raw.command_policy.strict;
     }
   }
 
@@ -406,6 +411,15 @@ function validatePolicy(policy: PolicyFile, raw: Record<string, any>): PolicyFil
       if (!Array.isArray(policy.commandPolicy.allowedPatterns) || !policy.commandPolicy.allowedPatterns.every((v: any) => typeof v === "string")) {
         console.error(`Warning: "command_policy.allowed_patterns" must be an array of strings — ignoring.`);
         delete policy.commandPolicy.allowedPatterns;
+      }
+    }
+    if (policy.commandPolicy.strict !== undefined && typeof policy.commandPolicy.strict !== "boolean") {
+      if (readsAsOff(policy.commandPolicy.strict)) {
+        console.error(`Warning: "command_policy.strict" must be a boolean — ignoring.`);
+        delete policy.commandPolicy.strict;
+      } else {
+        console.error(`Warning: "command_policy.strict" must be a boolean — treating it as true.`);
+        policy.commandPolicy.strict = true;
       }
     }
   }

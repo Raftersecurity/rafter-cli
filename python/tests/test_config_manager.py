@@ -51,9 +51,9 @@ def test_set_dot_path(manager):
 def test_set_camel_case_path_keeps_the_rest_of_the_section(manager, cfg_path):
     cfg_path.parent.mkdir(parents=True)
     cfg_path.write_text(json.dumps({"agent": {"commandPolicy": {"mode": "deny-list", "blockedPatterns": ["mycorp"]}}}))
-    manager.set("agent.commandPolicy.allowProjectOverride", True)
+    manager.set("agent.commandPolicy.strict", True)
     policy = manager.load().agent.command_policy
-    assert (policy.allow_project_override, policy.mode, policy.blocked_patterns) == (True, "deny-list", ["mycorp"])
+    assert (policy.strict, policy.mode, policy.blocked_patterns) == (True, "deny-list", ["mycorp"])
     assert manager.get("agent.commandPolicy.blockedPatterns") == ["mycorp"]
     assert "commandPolicy" not in json.loads(cfg_path.read_text())["agent"]
 

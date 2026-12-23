@@ -98,5 +98,12 @@ function generateCodexConfig(): string {
     toml += `]\n`;
   }
 
+  if (policy?.strict) {
+    toml += `
+# commandPolicy.strict is on: a command whose program is not written out needs
+# approval. A pattern cannot say that, so only rafter's own hook enforces it.
+`;
+  }
+
   return toml;
 }

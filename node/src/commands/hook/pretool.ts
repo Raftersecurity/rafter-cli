@@ -1,5 +1,5 @@
 import { Command } from "commander";
-import { CommandInterceptor, CommandEvaluation } from "../../core/command-interceptor.js";
+import { CommandInterceptor, CommandEvaluation, STRICT_RULE } from "../../core/command-interceptor.js";
 import { RegexScanner, ScanResult } from "../../scanners/regex-scanner.js";
 import { AuditLogger } from "../../core/audit-logger.js";
 import os from "node:os";
@@ -118,11 +118,12 @@ export function formatApprovalMessage(command: string, evaluation: CommandEvalua
   const rule = evaluation.matchedPattern ?? "policy match";
   const label = RISK_LABELS[evaluation.riskLevel] ?? evaluation.riskLevel.toUpperCase();
   const desc = RISK_DESCRIPTIONS[evaluation.riskLevel] ?? "";
+  const reason = rule === STRICT_RULE ? `\n  Reason: ${evaluation.reason}` : "";
   // The command is echoed into a suggested shell invocation, so it must be
   // quoted as data, not interpolated raw \u2014 a raw double-quoted echo lets a
   // command containing `"`, `$`, or a backtick break out of the quoting or
   // get shell-expanded when pasted (rf issue #231 item 5).
-  return `\u26a0 Rafter: approval required\n  Command: ${cmdDisplay}\n  Rule: ${rule}\n  Risk: ${label}\u2014${desc}\n\nTo approve: a person must run \`rafter agent exec ${shellQuote(command)}\` at an\n            interactive terminal and confirm. There is no flag that\n            skips the prompt.`;
+  return `\u26a0 Rafter: approval required\n  Command: ${cmdDisplay}\n  Rule: ${rule}\n  Risk: ${label}\u2014${desc}${reason}\n\nTo approve: a person must run \`rafter agent exec ${shellQuote(command)}\` at an\n            interactive terminal and confirm. There is no flag that\n            skips the prompt.`;
 }
 
 export function createHookPretoolCommand(): Command {
@@ -372,7 +373,7 @@ function evaluateBash(command: string, control: HookControl, cwd: string = proce
     // Requires approval. Denied, except that Claude Code can put it to the
     // person instead (sable-g73z; see claudeCanAsk).
     if (evaluation.requiresApproval) {
-      audit.logCommandIntercepted(command, false, "blocked", evaluation.reason);
+      audit.logCommandIntercepted(command, false, "blocked", evaluation.reason, undefined, evaluation.riskLevel);
       return {
         decision: "deny",
         approval: true,
