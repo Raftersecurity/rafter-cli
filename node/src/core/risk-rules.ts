@@ -254,7 +254,7 @@ export const DEFAULT_REQUIRE_APPROVAL: string[] = [
 // flag, a substitution, or an unquoted argument is still scanned.
 
 /** Shells whose `-c` argument is a command string to execute. */
-const SHELL_EXECS = new Set(["bash", "sh", "zsh", "dash", "ksh", "ash", "fish", "su"]);
+export const SHELL_EXECS = new Set(["bash", "sh", "zsh", "dash", "ksh", "ash", "fish", "su"]);
 
 /** Execs whose arguments are executable text (a remote command, a script). */
 const EVAL_EXECS = new Set([
@@ -281,7 +281,7 @@ const TAIL_WRAPPERS = new Set([
 ]);
 
 /** Commands whose operands are pure text data — searching or printing, never executing. */
-const TEXT_EXECS = new Set(["echo", "printf", "grep", "egrep", "fgrep", "rg", "ag", "ack"]);
+export const TEXT_EXECS = new Set(["echo", "printf", "grep", "egrep", "fgrep", "rg", "ag", "ack"]);
 
 /** Flags whose value is human prose (a message, a body, a title) — never a command. */
 const TEXT_FLAGS = new Set([
@@ -500,7 +500,7 @@ function tokenize(s: string): { pieces: Piece[]; unterminated: boolean } {
 }
 
 /** `/usr/bin/rm` → `rm`; used to classify the executable of a segment. */
-function execName(text: string): string {
+export function execName(text: string): string {
   const base = text.slice(text.lastIndexOf("/") + 1);
   return base.toLowerCase();
 }
@@ -954,9 +954,9 @@ export function isChainedCommand(command: string): boolean {
  * a no-op — the same shape as the CHAIN_OPS one-liner that was proven inert
  * only by running the shipped module.
  */
-const RAFTER_EXECS = new Set(["rafter", "rafter-cli"]);
-const PACKAGE_RUNNERS = new Set(["npx", "bunx", "pnpx", "dlx", "pnpm", "yarn", "bun"]);
-const RAFTER_PACKAGE = /^(?:@rafter-security\/cli|rafter-cli|rafter)(?:@[\w.^~*-]+)?$/;
+export const RAFTER_EXECS = new Set(["rafter", "rafter-cli"]);
+export const PACKAGE_RUNNERS = new Set(["npx", "bunx", "pnpx", "dlx", "pnpm", "yarn", "bun"]);
+export const RAFTER_PACKAGE = /^(?:@rafter-security\/cli|rafter-cli|rafter)(?:@[\w.^~*-]+)?$/;
 
 /** Config keys that gate the hook. Namespace, not a leaf — see hook-control. */
 const PROTECTED_CONFIG_KEY = /^(?:agent\.)?(?:hooks|commandpolicy)\b|^agent\.risklevel$/;
@@ -1380,9 +1380,9 @@ export function shellProgramFromStream(command: string): boolean {
 // piped into a non-shell `python`/`perl`, a base64 blob decoded at runtime).
 // Those are deliberately NOT chased here: a pass that tried to gate variable
 // indirection or `$(…)` in command position also catches legitimate `$CC` /
-// `$(which python)` shapes, so the real answer is a deny-by-default execution
-// redesign, tracked separately (hoare's epic sable-75st; this change is
-// sable-jtxp). Everything here only ever EXPOSES more to the patterns — the
+// `$(which python)` shapes, so that is opt-in: commandPolicy.strict
+// (strict-mode.ts) requires approval for a program that is not written out. The
+// boundary is an OS sandbox. Everything here only ever EXPOSES more to the patterns — the
 // safe direction — and the quoted-data redaction in sanitizeCommandForMatching
 // still runs on the normalized form, so decoding a quoted commit message does
 // not make it match.
@@ -1403,7 +1403,7 @@ const ANSI_C_SIMPLE: Record<string, string> = {
  * its own escape rules (a `\'` does NOT terminate), which is why plain
  * single-quote handling in the tokenizer cannot see through it.
  */
-function decodeAnsiCStringAt(s: string, i: number): { decoded: string; next: number } {
+export function decodeAnsiCStringAt(s: string, i: number): { decoded: string; next: number } {
   i += 2;
   let decoded = "";
   while (i < s.length && s[i] !== "'") {

@@ -1445,9 +1445,9 @@ def shell_program_from_stream(command: str) -> bool:
 # a non-shell `python`/`perl`, a base64 blob decoded at runtime). Those are
 # deliberately NOT chased here: a pass that tried to gate variable indirection or
 # `$(…)` in command position also catches legitimate `$CC` / `$(which python)`
-# shapes, so the real answer is a deny-by-default execution redesign, tracked
-# separately (hoare's epic sable-75st; this change is sable-jtxp). Everything
-# here only ever EXPOSES more to the patterns -- the safe direction -- and the
+# shapes, so that is opt-in: command_policy.strict (strict_mode.py) requires
+# approval for a program that is not written out. The boundary is an OS sandbox.
+# Everything here only ever EXPOSES more to the patterns -- the safe direction -- and the
 # quoted-data redaction in sanitize_command_for_matching still runs on the
 # normalized form, so decoding a quoted commit message does not make it match.
 
