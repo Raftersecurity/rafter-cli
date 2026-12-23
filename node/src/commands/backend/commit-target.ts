@@ -309,6 +309,10 @@ const INPUT_CODES = new Set([
   "INVALID_REF",
   "PROVIDER_UNSUPPORTED",
   "GITHUB_TOKEN_REQUIRED",
+  "GITHUB_ACCESS_FAILED",
+  "REPO_NOT_FOUND",
+  "INVALID_SCAN_MODE",
+  "CREDENTIAL_IN_REF",
 ]);
 
 // Control, line-separator and text-direction characters, and lone surrogates.
@@ -359,7 +363,7 @@ export function describeSubmitFailure(status: number, data: any, isTarget: boole
   }
   if (INPUT_CODES.has(code)) return { message: refusal(code, data), exitCode: EXIT_SCAN_NOT_FOUND };
   if (status === 403) {
-    if (data?.scan_mode) {
+    if (data?.scan_mode || code === "QUOTA_EXCEEDED") {
       return { message: `${words || "Scan limit reached."}\nUpgrade your plan or wait for your quota to reset.`, exitCode: EXIT_QUOTA_EXHAUSTED };
     }
     if (words.includes("scope")) {

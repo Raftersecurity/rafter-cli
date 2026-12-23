@@ -239,6 +239,7 @@ incomplete() {
   check "$name: SARIF is not uploaded" "$(get '[.steps[] | select(.uses // "" | contains("upload-sarif"))] | length')" 0
 }
 incomplete "partial" '{"partial":true}'
+incomplete "a commit that was not compared" '{"comparisons":[{"head":"b","comparison":"not_compared","side":"base"}]}'
 incomplete "SCAN_PARTIAL warning" '{"warning_code":"SCAN_PARTIAL"}'
 incomplete "failed unit" '{"units":[{"sha":"a","role":"head","status":"failed"}]}'
 incomplete "more introduced than listed" '{"comparison_summary":{"introduced":4}}'

@@ -86,6 +86,7 @@ rafter_pr_outputs() {
         or .error_code != null
         or any(.units | list | .[]; type != "object" or .status != "completed"
                or (.partial != null and .partial != false))
+        or any(.comparisons | list | .[]; type == "object" and .comparison != null and .comparison != "compared")
         or (($summary.introduced | count_or(0)) > ($buckets | length))
       )"
   ' "$1"

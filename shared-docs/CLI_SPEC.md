@@ -125,7 +125,7 @@ The body carries exactly one of these, with `repository_name`, `scan_mode` and, 
 
 | Reply | Exit |
 |-------|------|
-| `TOO_MANY_COMMITS`, `PR_NOT_FOUND`, `COMMIT_NOT_FOUND`, `NOTHING_TO_SCAN`, `ORG_REQUIRED`, `INVALID_TARGET`, `INVALID_REF`, `PROVIDER_UNSUPPORTED`, `GITHUB_TOKEN_REQUIRED` (in `code` or `error_code`) | `2`, with the server's message |
+| `TOO_MANY_COMMITS`, `PR_NOT_FOUND`, `COMMIT_NOT_FOUND`, `NOTHING_TO_SCAN`, `ORG_REQUIRED`, `INVALID_TARGET`, `INVALID_REF`, `PROVIDER_UNSUPPORTED`, `GITHUB_TOKEN_REQUIRED`, `GITHUB_ACCESS_FAILED`, `REPO_NOT_FOUND`, `INVALID_SCAN_MODE`, `CREDENTIAL_IN_REF` (in `code` or `error_code`) | `2`, with the server's message |
 | `TARGET_SCANS_UNAVAILABLE`, or HTTP 400 `Missing required fields.` | `1`, saying the server does not support these scans and nothing was scanned |
 | HTTP 200 without a `kind` | `1`, naming the scan the server started instead; it is not polled |
 | HTTP 403 with `scan_mode`, or a 429 that names the quota or gives no reason | `3` |

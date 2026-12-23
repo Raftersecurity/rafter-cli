@@ -316,6 +316,10 @@ _INPUT_CODES = {
     "INVALID_REF",
     "PROVIDER_UNSUPPORTED",
     "GITHUB_TOKEN_REQUIRED",
+    "GITHUB_ACCESS_FAILED",
+    "REPO_NOT_FOUND",
+    "INVALID_SCAN_MODE",
+    "CREDENTIAL_IN_REF",
 }
 
 # Control, line-separator and text-direction characters, and lone surrogates.
@@ -379,7 +383,7 @@ def describe_submit_failure(status: int, data: Any, is_target: bool) -> "tuple[s
     if code in _INPUT_CODES:
         return _refusal(code, data), EXIT_SCAN_NOT_FOUND
     if status == 403:
-        if body.get("scan_mode"):
+        if body.get("scan_mode") or code == "QUOTA_EXCEEDED":
             return f"{words or 'Scan limit reached.'}\nUpgrade your plan or wait for your quota to reset.", EXIT_QUOTA_EXHAUSTED
         if "scope" in words:
             return (

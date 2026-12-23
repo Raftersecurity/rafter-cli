@@ -300,6 +300,8 @@ describeBoth("scan targets: what the server answers", () => {
     ["rate limited", { status: 429, body: { error: "Too many commit-scan requests." } }, 1, /HTTP 429\): Too many commit-scan requests\./],
     ["429 for the quota", { status: 429, body: { error: "Scan quota used up." } }, 3, /Quota exhausted/],
     ["over quota", { status: 403, body: { error: "This request needs 3 Fast scans.", scan_mode: "fast" } }, 3, /^This request needs 3 Fast scans\./],
+    ["over quota, by code", { status: 403, body: { error: "This request needs 3 scans.", code: "QUOTA_EXCEEDED" } }, 3, /^This request needs 3 scans\./],
+    ["unknown repository", { status: 404, body: { error: "No such repository.", code: "REPO_NOT_FOUND" } }, 2, /No such repository\./],
     ["read-only key", { status: 403, body: { error: "Required scope: read-and-scan" } }, 4, /only has read access/],
     ["control characters", { status: 400, body: { error: "a\u001b[31mb\u202ec\nd", code: "INVALID_REF" } }, 2, /: a\[31mbc d\n$/],
   ];
