@@ -436,6 +436,9 @@ FAILED_UNIT='{"status":"failed","error_code":"UNITS_FAILED","units":[{"role":"ba
 PARTIAL='{"partial":true,"missing_scanners":["opengrep_rafter","bad\n::error::x`%0A",7,null,"trivy"]}'
 MISSING=" Scanners that did not finish: opengrep_rafter, baderrorx0A, trivy."
 accepted "partial" "$PARTIAL" "$MISSING"
+# What the server sends for a pull request whose only comparison is partial.
+ONE_PARTIAL='{"partial":true,"warning_code":"SCAN_PARTIAL","comparisons":[{"base":"a","head":"b","comparison":"partial","side":"base"}]}'
+accepted "its only comparison is partial" "$ONE_PARTIAL"
 reported "partial" "$PARTIAL" "$MISSING"
 has "partial: the comment names the scanners" "$(get .comment)" 'Scanners that did not finish: `opengrep_rafter, baderrorx0A, trivy`'
 incomplete "partial with scanner names" "$PARTIAL"

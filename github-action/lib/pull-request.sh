@@ -92,7 +92,7 @@ rafter_pr_readable() {
 #                         and findings with an unknown severity
 #   scanned_head          same, changed or missing, against HEAD_SHA
 #   missing_scanners      names of scanners that did not finish, for messages
-#   compared              true when any commit was compared at all
+#   compared              true when any commit was compared at all, if only in part
 #   incomplete            "false" only when every part of the report says the
 #                         scan covered the whole pull request
 rafter_pr_outputs() {
@@ -128,7 +128,7 @@ rafter_pr_outputs() {
       "scanned_head=\($scanned_head)",
       "missing_scanners=\([.missing_scanners | arrays | .[0:20][] | strings
         | gsub("[^A-Za-z0-9_. -]"; "") | .[0:60] | select(test("[A-Za-z0-9]"))] | join(", "))",
-      "compared=\(.comparisons | type == "array" and any(.[]; type == "object" and .comparison == "compared"))",
+      "compared=\(.comparisons | type == "array" and any(.[]; type == "object" and (.comparison == "compared" or .comparison == "partial")))",
       "incomplete=\(
         .status != "completed"
         or (.partial != null and .partial != false)
