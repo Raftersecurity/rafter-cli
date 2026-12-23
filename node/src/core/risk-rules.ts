@@ -955,11 +955,23 @@ export function isChainedCommand(command: string): boolean {
  * only by running the shipped module.
  */
 const RAFTER_EXECS = new Set(["rafter", "rafter-cli"]);
-const PACKAGE_RUNNERS = new Set(["npx", "bunx", "pnpx", "dlx", "pnpm", "yarn", "bun"]);
+const PACKAGE_RUNNERS = new Set(["npx", "bunx", "pnpx", "dlx", "npm", "pnpm", "yarn", "bun"]);
 const RAFTER_PACKAGE = /^(?:@rafter-security\/cli|rafter-cli|rafter)(?:@[\w.^~*-]+)?$/;
 
-/** Config keys that gate the hook. Namespace, not a leaf — see hook-control. */
-const PROTECTED_CONFIG_KEY = /^(?:agent\.)?(?:hooks|commandpolicy)\b|^agent\.risklevel$/;
+/** The installed package's entry script, run as `node <path>`. */
+const RAFTER_SCRIPT = /(?:^|\/)(?:@rafter-security\/cli|rafter-cli\/node)\/dist\/index\.js$/;
+
+/** Is word `i` rafter run as a module or script: `python -m rafter_cli`, `node …/dist/index.js`? */
+function isRafterModuleOrScript(words: Piece[], i: number): boolean {
+  const text = words[i].text.toLowerCase();
+  if (RAFTER_SCRIPT.test(text) || /^-[a-z]*mrafter_cli$/.test(text)) return true;
+  return text === "rafter_cli" && i > 0 && /^-[a-z]*m$/.test(words[i - 1].text.toLowerCase());
+}
+
+/** Config keys that gate the hook. Namespace, not a leaf — see hook-control.
+ * Both spellings: the Python CLI stores and reads snake_case. A key the shell
+ * computes cannot be read here, so it counts as protected. */
+const PROTECTED_CONFIG_KEY = /^(?:agent\.)?(?:hooks|command[-_]?policy)\b|^agent(?:\.risk[-_]?level)?$|[$`]/;
 
 /**
  * sable-lbyp (from rf-ss67) — `rafter agent exec <operand>` RUNS its operand,
@@ -1038,14 +1050,16 @@ function statementDisarmsRafter(words: Piece[]): boolean {
       k++;
       exec = "rafter";
     }
-    if (!RAFTER_EXECS.has(exec)) continue;
+    if (!RAFTER_EXECS.has(exec) && !isRafterModuleOrScript(words, j)) continue;
 
+    const help = words.slice(k).some((w) => ["--help", "-h"].includes(w.text));
     const args = words.slice(k).map((w) => w.text.toLowerCase()).filter((a) => !a.startsWith("-"));
     for (let n = 0; n + 1 < args.length; n++) {
       // `… config set <protected key>` — the key is the next non-flag operand.
       if (args[n] === "config" && args[n + 1] === "set") {
         const key = args[n + 2];
-        if (key && PROTECTED_CONFIG_KEY.test(key)) return true;
+        // No key here means another command supplies it (`… | xargs rafter …`).
+        if (key ? PROTECTED_CONFIG_KEY.test(key) : !help) return true;
       }
       // `… agent disable <component>` — uninstalls a control outright.
       if (args[n] === "agent" && args[n + 1] === "disable") return true;
@@ -1065,6 +1079,8 @@ function statementDisarmsRafter(words: Piece[]): boolean {
 export function modifiesRafterSecurityConfig(command: string): boolean {
   if (disarmsRafter(command, 0)) return true;
   if (writesRafterDir(command)) return true;
+  const normalized = normalizeForMatching(command);
+  if (normalized !== command && disarmsRafter(normalized, 0)) return true;
   const sanitized = sanitizeCommandForMatching(command);
   return sanitized !== command && disarmsRafter(sanitized, 0);
 }

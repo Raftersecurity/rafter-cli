@@ -982,11 +982,18 @@ def sanitize_command_for_matching(command: str) -> str:
 # absolute path, the `agent disable` component route, and three separate
 # self-disabling keys. A blacklist of one string is one alias from being inert.
 _RAFTER_EXECS = {"rafter", "rafter-cli"}
-_PACKAGE_RUNNERS = {"npx", "bunx", "pnpx", "dlx", "pnpm", "yarn", "bun"}
+_PACKAGE_RUNNERS = {"npx", "bunx", "pnpx", "dlx", "npm", "pnpm", "yarn", "bun"}
 _RAFTER_PACKAGE = re.compile(r"^(?:@rafter-security/cli|rafter-cli|rafter)(?:@[\w.^~*-]+)?$")
 
+# The installed package's entry script, run as `node <path>`.
+_RAFTER_SCRIPT = re.compile(r"(?:^|/)(?:@rafter-security/cli|rafter-cli/node)/dist/index\.js$")
+_DASH_M_RAFTER = re.compile(r"^-[a-z]*mrafter_cli$")
+_DASH_M = re.compile(r"^-[a-z]*m$")
+
 # Config keys that gate the hook. A namespace, not a leaf — see hook_control.
-_PROTECTED_CONFIG_KEY = re.compile(r"^(?:agent\.)?(?:hooks|commandpolicy)\b|^agent\.risklevel$")
+# Both spellings: this CLI stores and reads snake_case. A key the shell computes
+# cannot be read here, so it counts as protected.
+_PROTECTED_CONFIG_KEY = re.compile(r"^(?:agent\.)?(?:hooks|command[-_]?policy)\b|^agent(?:\.risk[-_]?level)?$|[$`]")
 
 
 def _rafter_exec_runs_operand(pieces: list[_Piece], exec_idx: int) -> bool:
@@ -1040,6 +1047,15 @@ def _rafter_exec_runs_operand(pieces: list[_Piece], exec_idx: int) -> bool:
     return not dry_run
 
 
+def _is_rafter_module_or_script(words: list[_Piece], i: int) -> bool:
+    """Is word ``i`` rafter run as a module or script: ``python -m rafter_cli``,
+    ``node …/dist/index.js``?"""
+    text = words[i].text.lower()
+    if _RAFTER_SCRIPT.search(text) or _DASH_M_RAFTER.match(text):
+        return True
+    return text == "rafter_cli" and i > 0 and bool(_DASH_M.match(words[i - 1].text.lower()))
+
+
 def _statement_disarms_rafter(words: list[_Piece]) -> bool:
     """True if this statement's argv reconfigures or removes a rafter control.
 
@@ -1065,14 +1081,16 @@ def _statement_disarms_rafter(words: list[_Piece]) -> bool:
                 continue
             k += 1
             exec_ = "rafter"
-        if exec_ not in _RAFTER_EXECS:
+        if exec_ not in _RAFTER_EXECS and not _is_rafter_module_or_script(words, j):
             continue
 
+        help_ = any(w.text in ("--help", "-h") for w in words[k:])
         args = [w.text.lower() for w in words[k:] if not w.text.startswith("-")]
         for n in range(len(args) - 1):
             if args[n] == "config" and args[n + 1] == "set":
                 key = args[n + 2] if n + 2 < len(args) else None
-                if key and _PROTECTED_CONFIG_KEY.match(key):
+                # No key here means another command supplies it (`… | xargs rafter …`).
+                if _PROTECTED_CONFIG_KEY.search(key) if key else not help_:
                     return True
             if args[n] == "agent" and args[n + 1] == "disable":
                 return True
@@ -1110,6 +1128,9 @@ def modifies_rafter_security_config(command: str) -> bool:
     if _disarms_rafter(command):
         return True
     if _writes_rafter_dir(command):
+        return True
+    normalized = normalize_for_matching(command)
+    if normalized != command and _disarms_rafter(normalized):
         return True
     sanitized = sanitize_command_for_matching(command)
     return sanitized != command and _disarms_rafter(sanitized)
