@@ -816,6 +816,7 @@ runs:
         MAYBE_CRITICAL_COUNT: ${{ steps.results.outputs.maybe_critical_count }}
         INCOMPLETE: ${{ steps.results.outputs.incomplete }}
         COMPARED: ${{ steps.results.outputs.compared }}
+        SCANNED_HEAD: ${{ steps.results.outputs.scanned_head }}
         ALLOW_PARTIAL: ${{ inputs.allow-partial }}
         MISSING_SCANNERS: ${{ steps.results.outputs.missing_scanners }}
       run: |
@@ -825,7 +826,7 @@ runs:
 
         if [ "$TARGET" = "pull-request" ]; then
           source "${{ github.action_path }}/lib/pull-request.sh"
-          if rafter_pr_fails "$SEVERITY_THRESHOLD" "$CRITICAL_COUNT" "$HIGH_COUNT" "$MEDIUM_COUNT" "$LOW_COUNT" "$MAYBE_CRITICAL_COUNT" "$INCOMPLETE" "$COMPARED" "$ALLOW_PARTIAL" "$MISSING_SCANNERS"; then
+          if rafter_pr_fails "$SEVERITY_THRESHOLD" "$CRITICAL_COUNT" "$HIGH_COUNT" "$MEDIUM_COUNT" "$LOW_COUNT" "$MAYBE_CRITICAL_COUNT" "$INCOMPLETE" "$COMPARED" "$ALLOW_PARTIAL" "$MISSING_SCANNERS" "$SCANNED_HEAD"; then
             exit 1
           fi
           echo "The pull request passes severity threshold '${SEVERITY_THRESHOLD}'"

@@ -185,12 +185,12 @@ rafter_pr_sarif_covers() {
     "$1" >/dev/null 2>&1
 }
 
-# rafter_pr_fails THRESHOLD CRITICAL HIGH MEDIUM LOW MAYBE_CRITICAL INCOMPLETE COMPARED ALLOW_PARTIAL MISSING_SCANNERS
+# rafter_pr_fails THRESHOLD CRITICAL HIGH MEDIUM LOW MAYBE_CRITICAL INCOMPLETE COMPARED ALLOW_PARTIAL MISSING_SCANNERS SCANNED_HEAD
 #
 # Needs lib/severity.sh. Returns 0 when the build should fail. THRESHOLD "none"
 # only reports. Any other fails on a finding at or above it, and on an
-# incomplete scan unless ALLOW_PARTIAL accepts it; a scan that compared nothing
-# is never accepted. Only a literal "false" counts as complete, so a missing
+# incomplete scan unless ALLOW_PARTIAL accepts it; a scan that compared nothing,
+# or that is not known to be of this run's commit, is never accepted. Only a literal "false" counts as complete, so a missing
 # value does not.
 rafter_pr_fails() {
   local threshold="$1" maybe_critical="$6" incomplete="$7" compared="$8" allow_partial="$9"
@@ -200,6 +200,10 @@ rafter_pr_fails() {
       echo "::warning::${partial} severity-threshold is none, so the check does not fail. With any other threshold it fails unless allow-partial is true."
     fi
     return 1
+  fi
+  if [ "${11}" != "same" ]; then
+    echo "::error::This result is not for the commit this run started with, so allow-partial cannot accept it. If the pull request has a newer commit, the run for that commit gives the answer. Otherwise run the scan again."
+    return 0
   fi
   if rafter_threshold_fails "$threshold" "$2" "$3" "$4" "$5"; then
     echo "::error::The pull request introduces findings at or above severity threshold '${threshold}'"

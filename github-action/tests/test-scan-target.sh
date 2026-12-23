@@ -398,7 +398,7 @@ for comparisons in null '[]' '["compared"]' '{"comparison":"compared"}'; do
 done
 while read -r want threshold high incomplete_value compared allow; do
   verdict=passes
-  if rafter_pr_fails "$threshold" 0 "$high" 0 0 0 "${incomplete_value#=}" "${compared#=}" "${allow#=}" >/dev/null; then verdict=fails; fi
+  if rafter_pr_fails "$threshold" 0 "$high" 0 0 0 "${incomplete_value#=}" "${compared#=}" "${allow#=}" "" same >/dev/null; then verdict=fails; fi
   check "threshold $threshold, $high high, incomplete$incomplete_value compared$compared allow-partial$allow" "$verdict" "$want"
 done <<'CASES'
 passes none 1 =false =true =false
@@ -439,12 +439,20 @@ accepted "partial" "$PARTIAL" "$MISSING"
 # What the server sends for a pull request whose only comparison is partial.
 ONE_PARTIAL='{"partial":true,"warning_code":"SCAN_PARTIAL","comparisons":[{"base":"a","head":"b","comparison":"partial","side":"base"}]}'
 accepted "its only comparison is partial" "$ONE_PARTIAL"
+# A result for another commit says nothing about this one, so it cannot be accepted.
+for other in '{"head":{"ref":"feature","sha":"cccccccccccccccccccccccccccccccccccccccc"}}' '{"head":null}'; do
+  pr '{"allow-partial":"true","severity-threshold":"high"}' "$(report '[]' "$other")"
+  check "allow-partial, another commit was scanned ($other): fails" "$(get .exit)" 1
+  has "allow-partial, another commit was scanned ($other): says why" "$(log)" "::error::This result is not for the commit this run started with"
+  pr '{}' "$(report '[]' "$other")"
+  check "threshold none, another commit was scanned ($other): passes" "$(get .exit)" 0
+  lacks "threshold none, another commit was scanned ($other): no check mark" "$(get .comment)" "white_check_mark"
+done
 reported "partial" "$PARTIAL" "$MISSING"
 has "partial: the comment names the scanners" "$(get .comment)" 'Scanners that did not finish: `opengrep_rafter, baderrorx0A, trivy`'
 incomplete "partial with scanner names" "$PARTIAL"
 has "partial with scanner names: the error names them and allow-partial" "$(log)" \
   "::error::The pull request scan did not finish completely.$MISSING Run the scan again, or set allow-partial to true to accept it."
-accepted "the pull request changed" '{"head":{"sha":"cccccccccccccccccccccccccccccccccccccccc"}}'
 accepted "a failed unit in a failed scan" "$FAILED_UNIT"
 reported "a failed unit in a failed scan" "$FAILED_UNIT"
 reported "a failed scan with units but no findings list" "$(printf '%s' "$FAILED_UNIT" | jq -c '. + {introduced: null, vulnerabilities: null, comparisons: null}')"

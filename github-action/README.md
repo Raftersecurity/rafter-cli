@@ -124,7 +124,7 @@ In a pull request scan:
 - A finding whose exact severity is unknown fails every threshold except `none`. `findings-count` includes it, even when no severity count does.
 - If part of the scan does not finish, or the pull request changes while the scan runs, `incomplete` is `true`, the PR comment says so, and the check fails when `severity-threshold` is set. With `none` the run only warns.
 - When part of a scan does not finish, Rafter may not know whether a finding is new. The PR comment lists such findings apart, marked "unconfirmed: may be an older finding". They do not count toward `severity-threshold`, but any of them makes the scan incomplete.
-- `allow-partial: 'true'` accepts an incomplete scan when `severity-threshold` is set. The run still warns and the comment still says the scan is incomplete. The check still fails on a finding at or above `severity-threshold`, and when nothing in the pull request was compared.
+- `allow-partial: 'true'` accepts an incomplete scan when `severity-threshold` is set. The run still warns and the comment still says the scan is incomplete. The check still fails on a finding at or above `severity-threshold`, when nothing in the pull request was compared, and when the pull request got a new commit after the run started.
 - SARIF is uploaded under its own category, so it does not close alerts from branch scans. Nothing is uploaded when the scan is incomplete, the SARIF report is missing or leaves out introduced findings, or the event is not `pull_request`.
 - If the Rafter server does not support pull request scans, the action fails. It does not scan the branch instead.
 - The run log shows how many scans were charged.
