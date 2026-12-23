@@ -1031,6 +1031,8 @@ Manage agent configuration (dot-notation paths).
 - `rafter agent config get <key>` — read value
 - `rafter agent config set <key> <value>` — write value
 
+Keys may be spelled in camelCase or snake_case, and `scan.<key>` (the `.rafter.yml` form) means `agent.scan.<key>`. `set` exits 2 and writes nothing when no such key exists or the value has the wrong type; `get` exits 1 for a key that is not set.
+
 Config keys: `agent.riskLevel`, `agent.skills.autoUpdate`, `agent.skills.installOnInit`, `agent.skills.backupBeforeUpdate`, `agent.commandPolicy.mode`, `agent.commandPolicy.blockedPatterns`, `agent.commandPolicy.requireApproval`, `agent.outputFiltering.redactSecrets`, `agent.audit.logAllActions`, `agent.audit.retentionDays`, `agent.audit.logLevel`, `agent.notifications.webhook`, `agent.notifications.minRiskLevel`, `backend.apiKey` (Python: `backend.api_key`).
 
 **Credential handling.** The global config (`~/.rafter/config.json`) is written with `0600` perms (owner-only; the directory is `0700`), and an existing looser-perm file is tightened on the next write. Values under credential-named keys (matching `api_?key`/`token`/`secret`/`password`/`credential`) are **masked** (`abcd****`) anywhere the config is rendered — `config show`, `config get`, the `config set` confirmation echo, and the MCP `get_config` tool + `rafter://config` / `rafter://policy` resources — so a stored key is never printed in cleartext or handed to an MCP client. The value is still stored verbatim on disk (it is a bearer token); the protection is file perms + display redaction.
