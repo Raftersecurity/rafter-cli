@@ -6,10 +6,13 @@ Usage: run-action.py ACTION_DIR WORK_DIR CONTEXT_JSON
 Executes the real `run:` blocks: expands `${{ }}` in the script text and in
 `env:`, evaluates every `if:`, and passes step outputs along. A `uses:` step is
 recorded with its inputs and not run. `gh` is a stub that records its arguments
-and any comment body, and `sleep` returns at once.
+and any comment body, and `sleep` returns at once. Like the real one, `gh pr`
+fails outside a git repository unless GH_REPO is set.
 
 CONTEXT_JSON is {"inputs": {...}, "github": {...}}; an input left out takes its
-default. Prints {"exit", "steps", "outputs", "gh", "files"} as JSON.
+default. "checkout": false runs the steps in an empty workspace, and
+"comment_fails": true makes `gh pr comment` fail. Prints {"exit", "steps",
+"outputs", "gh", "comment", "files"} as JSON.
 """
 import json
 import os
@@ -62,6 +65,13 @@ def write_stub(path, body):
 
 
 GH_STUB = """printf '%s\\n' "$*" >> "$GH_LOG"
+if [ "$1" = "pr" ]; then
+  if [ -z "${GH_REPO:-}" ] && ! git rev-parse --git-dir >/dev/null 2>&1; then
+    echo "failed to run git: fatal: not a git repository (or any of the parent directories): .git"
+    exit 1
+  fi
+  if [ -n "${GH_COMMENT_FAILS:-}" ]; then echo "HTTP 502"; exit 1; fi
+fi
 if [ "$1" = "api" ] && [ "$2" != "-X" ]; then printf '111\\n222\\n'; fi
 while [ $# -gt 0 ]; do
   if [ "$1" = "--body-file" ]; then cp "$2" "$GH_LOG.body"; fi
@@ -76,9 +86,11 @@ def main():
 
     if os.path.exists(work):
         shutil.rmtree(work)
-    temp, stubs = os.path.join(work, "temp"), os.path.join(work, "bin")
-    os.makedirs(temp)
-    os.makedirs(stubs)
+    temp, stubs, workspace = (os.path.join(work, name) for name in ("temp", "bin", "workspace"))
+    for directory in (temp, stubs, workspace):
+        os.makedirs(directory)
+    if given.get("checkout", True):
+        subprocess.run(["git", "init", "-q", workspace], check=True)
     write_stub(os.path.join(stubs, "gh"), GH_STUB)
     write_stub(os.path.join(stubs, "sleep"), "exit 0\n")
     gh_log = os.path.join(work, "gh.log")
@@ -107,11 +119,13 @@ def main():
         with open(script, "w", encoding="utf-8") as handle:
             handle.write(expand(step["run"], context))
         open(output, "w", encoding="utf-8").close()
-        env = {**os.environ, "GITHUB_OUTPUT": output, "GH_LOG": gh_log,
+        env = {**os.environ, "GITHUB_OUTPUT": output, "GH_LOG": gh_log, "GH_REPO": "",
+               "GH_COMMENT_FAILS": "1" if given.get("comment_fails") else "",
+               "GIT_CEILING_DIRECTORIES": os.path.abspath(work),
                "PATH": stubs + os.pathsep + os.environ["PATH"]}
         env.update({k: expand(v, context) for k, v in step.get("env", {}).items()})
         done = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", script],
-                              env=env, cwd=work, stdout=subprocess.PIPE,
+                              env=env, cwd=workspace, stdout=subprocess.PIPE,
                               stderr=subprocess.STDOUT, timeout=300)
         record["exit"] = done.returncode
         record["log"] = done.stdout.decode("utf-8", "replace")

@@ -701,8 +701,13 @@ jobs:
   # Runs the real `run:` blocks against the mock API for every scan-target, and
   # compares a branch scan with the action.yml from before scan-target existed.
   test-scan-target:
-    name: "scan-target: pull request scans, and branch scans unchanged"
-    runs-on: ubuntu-latest
+    name: "scan-target: pull request scans, and branch scans unchanged (${{ matrix.os }})"
+    # ubuntu-22.04 has jq 1.6, which rejects some programs newer versions accept.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-22.04]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     env:
       BASELINE_REF: e3237a3c1b9d338fa8d2613fce17f96fff09acb2
