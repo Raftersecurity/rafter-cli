@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Python: `rafter agent config set agent.commandPolicy.<key>` no longer resets the rest of the section.** A camelCase path, the spelling the docs use, replaced the whole saved section, so custom blocked and approval patterns went back to the defaults. `config get` now reads camelCase paths too.
+
 ### Security
 
 - The PreToolUse hook now scans Claude Code's `NotebookEdit` cells and every `mcp__*` tool's input for secrets, and `agent init --with-claude-code` registers matchers for them. A secret written to a notebook, or sent out through an MCP tool such as a GitHub file push or a Slack message, was not scanned. Rerun `rafter agent init --with-claude-code` to pick up the new matchers.

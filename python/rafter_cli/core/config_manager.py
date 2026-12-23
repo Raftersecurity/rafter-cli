@@ -108,10 +108,12 @@ class ConfigManager:
         """Get a config value by dot-path (e.g. 'agent.risk_level')."""
         d = self._to_dict(self.load())
         for key in key_path.split("."):
-            if isinstance(d, dict) and key in d:
-                d = d[key]
-            else:
+            if not isinstance(d, dict):
                 return None
+            key = self._stored_key(d, key)
+            if key not in d:
+                return None
+            d = d[key]
         return d
 
     def set(self, key_path: str, value) -> None:
@@ -120,12 +122,21 @@ class ConfigManager:
         keys = key_path.split(".")
         current = d
         for k in keys[:-1]:
+            k = self._stored_key(current, k)
             if k not in current or not isinstance(current[k], dict):
                 current[k] = {}
             current = current[k]
-        current[keys[-1]] = value
+        current[self._stored_key(current, keys[-1])] = value
         cfg = self._from_dict(d)
         self.save(cfg)
+
+    @classmethod
+    def _stored_key(cls, section: dict, key: str) -> str:
+        """The key ``section`` holds for ``key``. The documented spelling is
+        camelCase and the stored one snake_case; a second, camelCase section
+        would replace the stored one on load."""
+        snake = cls._camel_to_snake(key)
+        return snake if key not in section and snake in section else key
 
     def initialize(self) -> None:
         """Create ~/.rafter/ directory and default config."""
