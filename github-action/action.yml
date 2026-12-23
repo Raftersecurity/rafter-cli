@@ -34,13 +34,17 @@ inputs:
     description: 'Rafter API base URL (override for self-hosted instances)'
     required: false
     default: 'https://rafter.so'
+  scan-target:
+    description: 'What to scan. "branch" scans the whole branch. "pull-request" scans only what the pull request changes, and needs a workflow run for a pull request. "auto" scans the pull request on pull_request events and the branch on every other event.'
+    required: false
+    default: 'branch'
 
 outputs:
   scan-id:
     description: 'The Rafter scan ID'
     value: ${{ steps.scan.outputs.scan_id }}
   findings-count:
-    description: 'Total number of findings'
+    description: 'Total number of findings. For a pull request scan, this and the severity counts cover introduced findings only.'
     value: ${{ steps.results.outputs.findings_count }}
   critical-count:
     description: 'Number of critical/error findings'
@@ -54,6 +58,18 @@ outputs:
   low-count:
     description: 'Number of low/note findings'
     value: ${{ steps.results.outputs.low_count }}
+  introduced-count:
+    description: 'Pull request scans only: number of findings the pull request introduces'
+    value: ${{ steps.results.outputs.introduced_count }}
+  resolved-count:
+    description: 'Pull request scans only: number of findings the pull request resolves'
+    value: ${{ steps.results.outputs.resolved_count }}
+  suppressed-count:
+    description: 'Pull request scans only: number of findings the pull request hides through .rafter.yml. Never changes whether the check passes.'
+    value: ${{ steps.results.outputs.suppressed_count }}
+  incomplete:
+    description: 'Pull request scans only: "true" when part of the scan did not finish, otherwise "false"'
+    value: ${{ steps.results.outputs.incomplete }}
   status:
     description: 'Scan status: completed, failed, timeout, unreadable (the scan may have finished but its report could not be read), rate-limited (the API throttled us until the retry budget ran out), or unreachable (the Rafter API could not be contacted)'
     value: ${{ steps.results.outputs.status || steps.poll.outputs.status }}
@@ -77,7 +93,30 @@ runs:
         # in a shell that could read the key.
         GH_REPOSITORY: ${{ github.repository }}
         GH_BRANCH: ${{ github.head_ref || github.ref_name }}
+        SCAN_TARGET: ${{ inputs.scan-target }}
+        EVENT_NAME: ${{ github.event_name }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
       run: |
+        case "$SCAN_TARGET" in
+          ''|branch) TARGET=branch ;;
+          pull-request) TARGET=pull-request ;;
+          auto)
+            TARGET=branch
+            if [ "$EVENT_NAME" = "pull_request" ]; then TARGET=pull-request; fi
+            ;;
+          *)
+            echo "::error::scan-target must be branch, pull-request or auto. Nothing was scanned."
+            exit 1
+            ;;
+        esac
+        if [ "$TARGET" = "pull-request" ]; then
+          source "${{ github.action_path }}/lib/pull-request.sh"
+          if ! rafter_pr_number_ok "$PR_NUMBER"; then
+            echo "::error::This workflow run has no valid pull request number, so the pull request cannot be scanned. Run on the pull_request event, or set scan-target to auto or branch."
+            exit 1
+          fi
+        fi
+
         # --fail-with-body: non-2xx → body printed to stdout AND exit nonzero.
         # We capture body+status separately so future failures self-explain
         # (instead of just "curl exit 22"). API key never echoed.
@@ -92,6 +131,13 @@ runs:
           --arg branch_name "$GH_BRANCH" \
           --arg scan_mode "$SCAN_MODE" \
           '{repository_name: $repository_name, branch_name: $branch_name, scan_mode: $scan_mode}')
+        if [ "$TARGET" = "pull-request" ]; then
+          PAYLOAD=$(jq -nc \
+            --arg repository_name "$GH_REPOSITORY" \
+            --arg scan_mode "$SCAN_MODE" \
+            --argjson pull_request "$PR_NUMBER" \
+            '{repository_name: $repository_name, scan_mode: $scan_mode, pull_request: $pull_request}')
+        fi
         HTTP_CODE=$(curl -sS --connect-timeout 10 --max-time 60 \
           -o "$BODY_FILE" -w "%{http_code}" -X POST \
           -H "Content-Type: application/json" \
@@ -106,6 +152,18 @@ runs:
 
         RESPONSE=$(cat "$BODY_FILE")
         rm -f "$BODY_FILE"
+
+        if [ "$TARGET" = "pull-request" ] && { [ "$HTTP_CODE" -lt 200 ] || [ "$HTTP_CODE" -ge 300 ]; }; then
+          if rafter_pr_unsupported "$RESPONSE" "$HTTP_CODE"; then
+            echo "::error::This Rafter server does not support pull request scans yet. Nothing was scanned. To scan the whole branch instead, set scan-target to branch."
+            exit 1
+          fi
+          ERROR=$(printf '%s' "$RESPONSE" | jq -r '.error // .message // .code // .error_code // empty' 2>/dev/null | rafter_clean 500 || true)
+          if [ -z "$ERROR" ]; then ERROR=$(printf '%s' "$RESPONSE" | rafter_clean 500); fi
+          echo "::error::Rafter did not scan pull request #${PR_NUMBER}: HTTP ${HTTP_CODE}"
+          echo "::error::Server: ${ERROR}"
+          exit 1
+        fi
 
         if [ "$HTTP_CODE" -lt 200 ] || [ "$HTTP_CODE" -ge 300 ]; then
           ERROR=$(echo "$RESPONSE" | jq -r '.error // empty' 2>/dev/null | tr -d '\r\n' | cut -c1-200 || true)
@@ -137,6 +195,17 @@ runs:
         echo "scan_id=${SCAN_ID}" >> "$GITHUB_OUTPUT"
         echo "Rafter scan triggered: ${SCAN_ID}"
 
+        if [ "$TARGET" = "pull-request" ]; then
+          # A server that ignores the pull_request field starts some other scan.
+          if ! printf '%s' "$RESPONSE" | jq -e '.kind | type == "string" and length > 0' >/dev/null 2>&1; then
+            echo "::error::This Rafter server does not support pull request scans yet. It started a different scan, ${SCAN_ID}, and pull request #${PR_NUMBER} was not scanned."
+            exit 1
+          fi
+          echo "target=pull-request" >> "$GITHUB_OUTPUT"
+          CHARGED=$(printf '%s' "$RESPONSE" | jq -r '.scans_charged | numbers' | rafter_clean 20)
+          echo "Scanning pull request #${PR_NUMBER}${CHARGED:+ (scans charged: $CHARGED)}"
+        fi
+
     - name: Wait for scan completion
       id: poll
       shell: bash
@@ -145,6 +214,7 @@ runs:
         RAFTER_URL: ${{ inputs.rafter-url }}
         SCAN_ID: ${{ steps.scan.outputs.scan_id }}
         TIMEOUT_MINUTES: ${{ inputs.timeout-minutes }}
+        TARGET: ${{ steps.scan.outputs.target }}
       run: |
         # sable-l10k — a report is not durable the instant the scan flips to
         # completed, so a poll can legitimately hit a 5xx (in practice
@@ -303,6 +373,11 @@ runs:
 
         if [ "$STATUS" = "failed" ]; then
           echo "::error::Rafter scan failed"
+          if [ "$TARGET" = "pull-request" ]; then
+            source "${{ github.action_path }}/lib/pull-request.sh"
+            ERROR=$(printf '%s' "$RESPONSE" | jq -r '.error // .message // .error_code // .code // empty' 2>/dev/null | rafter_clean 500 || true)
+            if [ -n "$ERROR" ]; then echo "::error::Server: ${ERROR}"; fi
+          fi
           echo "status=failed" >> "$GITHUB_OUTPUT"
           exit 1
         elif [ "$STATUS" != "completed" ]; then
@@ -321,6 +396,7 @@ runs:
         RAFTER_API_KEY: ${{ inputs.api-key }}
         RAFTER_URL: ${{ inputs.rafter-url }}
         SCAN_ID: ${{ steps.scan.outputs.scan_id }}
+        TARGET: ${{ steps.scan.outputs.target }}
       run: |
         # fetch_results <output-path> <url>: HTTP-status aware GET that surfaces
         # server error body on non-2xx (avoids silent curl exit 22 failures).
@@ -417,6 +493,59 @@ runs:
           done
         }
 
+        # A pull request scan can lack a markdown or SARIF report, so a failed
+        # read here drops that file and the build goes on.
+        fetch_optional() {
+          local out="$1" url="$2" code attempt
+          for attempt in 1 2 3; do
+            code=$(curl -sS --connect-timeout 10 --max-time 60 \
+              -o "$out" -w "%{http_code}" -H "x-api-key: ${RAFTER_API_KEY}" "$url") || code=599
+            if [ "$code" -ge 200 ] && [ "$code" -lt 300 ]; then return 0; fi
+            if [ "$code" -lt 500 ] && [ "$code" -ne 408 ]; then break; fi
+            if [ "$attempt" -lt 3 ]; then sleep $(( 2 ** attempt )); fi
+          done
+          rm -f "$out"
+        }
+
+        if [ "$TARGET" = "pull-request" ]; then
+          source "${{ github.action_path }}/lib/pull-request.sh"
+          RESULTS="${{ runner.temp }}/rafter-results.json"
+          SARIF="${{ runner.temp }}/rafter-results.sarif"
+          fetch_results  "$RESULTS" "${RAFTER_URL}/api/static/scan?scan_id=${SCAN_ID}"
+          fetch_optional "${{ runner.temp }}/rafter-results.md" "${RAFTER_URL}/api/static/scan?scan_id=${SCAN_ID}&format=md"
+          fetch_optional "$SARIF" "${RAFTER_URL}/api/static/scan?scan_id=${SCAN_ID}&format=sarif"
+
+          if ! rafter_pr_readable "$RESULTS"; then
+            echo "::error::Rafter returned a report for scan ${SCAN_ID} without a finished list of introduced findings. This is not a clean scan, so no counts were produced."
+            echo "::error::Check the scan in your dashboard at ${RAFTER_URL}/dashboard or retry with: rafter get ${SCAN_ID}"
+            echo "status=unreadable" >> "$GITHUB_OUTPUT"
+            exit 1
+          fi
+
+          COUNTS=$(rafter_pr_outputs "$RESULTS")
+          printf '%s\n' "$COUNTS" >> "$GITHUB_OUTPUT"
+          echo "status=completed" >> "$GITHUB_OUTPUT"
+          echo "Pull request scan: $(printf '%s' "$COUNTS" | tr '\n' ' ')"
+
+          INCOMPLETE=true
+          case "$COUNTS" in *incomplete=false*) INCOMPLETE=false ;; esac
+          if [ "$INCOMPLETE" = "true" ]; then
+            echo "::warning::Rafter scan ${SCAN_ID} is incomplete: part of it did not finish, so this is not a clean result."
+          fi
+
+          if ! jq -e '.runs | type == "array" and length > 0' "$SARIF" >/dev/null 2>&1; then
+            rm -f "$SARIF"
+            echo "The server sent no SARIF report for this pull request scan, so none is uploaded."
+          elif [ "$INCOMPLETE" = "true" ]; then
+            # GitHub closes alerts that a newer upload leaves out, so a partial
+            # report would mark unfixed findings as fixed.
+            echo "The scan is incomplete, so its SARIF report is not uploaded to code scanning."
+          else
+            echo "sarif=true" >> "$GITHUB_OUTPUT"
+          fi
+          exit 0
+        fi
+
         fetch_results "${{ runner.temp }}/rafter-results.json"  "${RAFTER_URL}/api/static/scan?scan_id=${SCAN_ID}"
         fetch_results "${{ runner.temp }}/rafter-results.md"    "${RAFTER_URL}/api/static/scan?scan_id=${SCAN_ID}&format=md"
         fetch_results "${{ runner.temp }}/rafter-results.sarif" "${RAFTER_URL}/api/static/scan?scan_id=${SCAN_ID}&format=sarif"
@@ -454,11 +583,21 @@ runs:
         echo "Found ${FINDINGS_COUNT} findings (critical: ${CRITICAL_COUNT}, high: ${HIGH_COUNT}, medium: ${MEDIUM_COUNT}, low: ${LOW_COUNT})"
 
     - name: Upload SARIF to GitHub Code Scanning
-      if: inputs.upload-sarif == 'true' && steps.poll.outputs.status == 'completed'
+      if: inputs.upload-sarif == 'true' && steps.poll.outputs.status == 'completed' && steps.scan.outputs.target != 'pull-request'
       uses: github/codeql-action/upload-sarif@v3
       with:
         sarif_file: ${{ runner.temp }}/rafter-results.sarif
         category: rafter-security-scan
+      continue-on-error: true
+
+    # Its own category: an upload replaces the last one in the same category, so
+    # sharing one would close alerts that only a branch scan reports.
+    - name: Upload pull request SARIF to GitHub Code Scanning
+      if: inputs.upload-sarif == 'true' && steps.results.outputs.sarif == 'true'
+      uses: github/codeql-action/upload-sarif@v3
+      with:
+        sarif_file: ${{ runner.temp }}/rafter-results.sarif
+        category: rafter-pull-request-scan
       continue-on-error: true
 
     - name: Comment on PR
@@ -473,11 +612,26 @@ runs:
         MEDIUM_COUNT: ${{ steps.results.outputs.medium_count }}
         LOW_COUNT: ${{ steps.results.outputs.low_count }}
         SEVERITY_THRESHOLD: ${{ inputs.severity-threshold }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+        TARGET: ${{ steps.scan.outputs.target }}
+        UNKNOWN_COUNT: ${{ steps.results.outputs.unknown_count }}
+        MAYBE_CRITICAL_COUNT: ${{ steps.results.outputs.maybe_critical_count }}
+        RESOLVED_COUNT: ${{ steps.results.outputs.resolved_count }}
+        SUPPRESSED_COUNT: ${{ steps.results.outputs.suppressed_count }}
+        INCOMPLETE: ${{ steps.results.outputs.incomplete }}
       run: |
         # Shared with the tests under tests/ — see lib/severity.sh (sable-1drb).
         source "${{ github.action_path }}/lib/severity.sh"
 
-        MD_REPORT=$(jq -r '.markdown // empty' "${{ runner.temp }}/rafter-results.md" 2>/dev/null || cat "${{ runner.temp }}/rafter-results.md")
+        if [ "$TARGET" = "pull-request" ]; then
+          source "${{ github.action_path }}/lib/pull-request.sh"
+          MD_REPORT=$(jq -r '.markdown // empty' "${{ runner.temp }}/rafter-results.md" 2>/dev/null | LC_ALL=C tr -d '\000-\010\013-\037\177' || true)
+          if [ -z "$MD_REPORT" ]; then
+            MD_REPORT=$(rafter_pr_findings_list "${{ runner.temp }}/rafter-results.json")
+          fi
+        else
+          MD_REPORT=$(jq -r '.markdown // empty' "${{ runner.temp }}/rafter-results.md" 2>/dev/null || cat "${{ runner.temp }}/rafter-results.md")
+        fi
 
         if [ "$FINDINGS_COUNT" -eq 0 ]; then
           ICON="white_check_mark"
@@ -490,6 +644,19 @@ runs:
           HEADLINE="${FINDINGS_COUNT} security findings detected"
         fi
 
+        if [ "$TARGET" = "pull-request" ]; then
+          HEADLINE="New security findings in this pull request: ${FINDINGS_COUNT}"
+          if [ "$FINDINGS_COUNT" -eq 0 ]; then
+            HEADLINE="No new security findings in this pull request"
+          elif [ "$MAYBE_CRITICAL_COUNT" -gt 0 ]; then
+            ICON="rotating_light"
+          fi
+          if [ "$INCOMPLETE" != "false" ]; then
+            if [ "$FINDINGS_COUNT" -eq 0 ]; then ICON="warning"; fi
+            HEADLINE="This scan is incomplete, so it is not a clean result. New security findings so far: ${FINDINGS_COUNT}"
+          fi
+        fi
+
         # Build comment in a file. Using echo/printf (not a heredoc) because
         # an unindented heredoc body breaks the outer YAML `run: |` block scalar.
         COMMENT_FILE="${{ runner.temp }}/rafter-pr-comment.md"
@@ -498,12 +665,27 @@ runs:
           echo ""
           echo "**${HEADLINE}**"
           echo ""
+          if [ "$TARGET" = "pull-request" ]; then
+            echo "This covers only what pull request #${PR_NUMBER} changes. It is not a scan of the whole repository."
+            echo ""
+            if [ -n "$RESOLVED_COUNT" ]; then
+              echo "Findings this pull request resolves: ${RESOLVED_COUNT}"
+              echo ""
+            fi
+            if [ -n "$SUPPRESSED_COUNT" ]; then
+              echo "Findings this pull request hides through \`.rafter.yml\`: ${SUPPRESSED_COUNT}"
+              echo ""
+            fi
+          fi
           echo "| Severity | Count |"
           echo "|----------|-------|"
           echo "| Critical | ${CRITICAL_COUNT} |"
           echo "| High | ${HIGH_COUNT} |"
           echo "| Medium | ${MEDIUM_COUNT} |"
           echo "| Low | ${LOW_COUNT} |"
+          if [ "${UNKNOWN_COUNT:-0}" -gt 0 ]; then
+            echo "| Unknown | ${UNKNOWN_COUNT} |"
+          fi
           echo ""
           echo "<details>"
           echo "<summary>Full Report</summary>"
@@ -521,13 +703,13 @@ runs:
         } >> "$COMMENT_FILE"
 
         # Delete previous Rafter comments to avoid spam
-        EXISTING=$(gh api "repos/${{ github.repository }}/issues/${{ github.event.pull_request.number }}/comments" \
+        EXISTING=$(gh api "repos/${{ github.repository }}/issues/${PR_NUMBER}/comments" \
           --jq '.[] | select(.body | contains("Rafter Security Scan")) | .id' 2>/dev/null || true)
         for COMMENT_ID in $EXISTING; do
           gh api -X DELETE "repos/${{ github.repository }}/issues/comments/${COMMENT_ID}" 2>/dev/null || true
         done
 
-        gh pr comment "${{ github.event.pull_request.number }}" --body-file "$COMMENT_FILE"
+        gh pr comment "$PR_NUMBER" --body-file "$COMMENT_FILE"
 
     - name: Upload artifacts
       if: steps.results.outputs.status == 'completed'
@@ -549,10 +731,23 @@ runs:
         HIGH_COUNT: ${{ steps.results.outputs.high_count }}
         MEDIUM_COUNT: ${{ steps.results.outputs.medium_count }}
         LOW_COUNT: ${{ steps.results.outputs.low_count }}
+        TARGET: ${{ steps.scan.outputs.target }}
+        MAYBE_CRITICAL_COUNT: ${{ steps.results.outputs.maybe_critical_count }}
+        INCOMPLETE: ${{ steps.results.outputs.incomplete }}
       run: |
         # The case statement lives in lib/severity.sh so the unit tests under
         # tests/ run the same code, not a transcription of it (sable-1drb).
         source "${{ github.action_path }}/lib/severity.sh"
+
+        if [ "$TARGET" = "pull-request" ]; then
+          source "${{ github.action_path }}/lib/pull-request.sh"
+          if rafter_pr_threshold_fails "$SEVERITY_THRESHOLD" "$CRITICAL_COUNT" "$HIGH_COUNT" "$MEDIUM_COUNT" "$LOW_COUNT" "$MAYBE_CRITICAL_COUNT" "$INCOMPLETE"; then
+            echo "::error::The pull request does not pass severity threshold '${SEVERITY_THRESHOLD}'"
+            exit 1
+          fi
+          echo "The pull request passes severity threshold '${SEVERITY_THRESHOLD}'"
+          exit 0
+        fi
 
         if rafter_threshold_fails "$SEVERITY_THRESHOLD" "$CRITICAL_COUNT" "$HIGH_COUNT" "$MEDIUM_COUNT" "$LOW_COUNT"; then
           echo "::error::Security findings exceed severity threshold '${SEVERITY_THRESHOLD}'"
