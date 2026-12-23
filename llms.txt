@@ -143,7 +143,7 @@ Local mode: nothing leaves your machine. No telemetry, no phone-home. Remote sca
 - [Quickstart](https://docs.rafter.so/quickstart) — first scan in under a minute
 - [Agent setup](https://docs.rafter.so/guides/agent-security/getting-started) — one-command per-platform install
 - [Policy reference](https://docs.rafter.so/policy) — full `.rafter.yml` schema
-- [CLI reference](https://docs.rafter.so/cli) — every command, every flag
+- [CLI reference](https://docs.rafter.so/guides/quick-reference) — every command, every flag
 - [MCP reference](https://docs.rafter.so/mcp) — tools, resources, schemas
 - [Handbook](https://rafter.so/handbook) — what the scanner looks for and why
 - [Pricing](https://rafter.so/pricing) — local is free; remote tiers listed here

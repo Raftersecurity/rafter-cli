@@ -2,7 +2,7 @@
 
 Run [Rafter](https://rafter.so) security scans on your GitHub repositories. Finds vulnerabilities, secrets, and misconfigurations in your code.
 
-> **Looking for local-only scanning?** The [root action](../action.yml) (`Raftersecurity/rafter-cli@v0`) runs secret scanning locally with no API key required.
+> **Looking for local-only scanning?** The [root action](../action.yml) (`Raftersecurity/rafter-cli@v1`) runs secret scanning locally with no API key required.
 
 ## Features
 
