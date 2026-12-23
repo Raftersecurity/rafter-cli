@@ -63,6 +63,7 @@ jobs:
 | `introduced-count` | Pull request scans only: findings the pull request introduces |
 | `resolved-count` | Pull request scans only: findings the pull request resolves |
 | `suppressed-count` | Pull request scans only: findings the pull request hides through `.rafter.yml`. Empty when the server's count is unusable. Never changes whether the check passes |
+| `unconfirmed-count` | Pull request scans only: findings that may be older than the pull request, because part of the scan did not finish. No other count includes them |
 | `incomplete` | Pull request scans only: `true` when the scan does not cover the whole pull request, otherwise `false` |
 | `status` | `completed`, `failed`, `timeout`, `unreadable` (the scan may have finished but its report could not be read or parsed), or `unreachable` (the API could not be contacted). Count outputs are only written when `completed` |
 
@@ -122,6 +123,7 @@ In a pull request scan:
 - `findings-count`, the severity counts and `severity-threshold` cover only findings the pull request introduces. Older findings do not fail the check.
 - A finding whose exact severity is unknown fails every threshold except `none`. `findings-count` includes it, even when no severity count does.
 - If part of the scan does not finish, or the pull request changes while the scan runs, `incomplete` is `true`, the PR comment says so, and the check fails when `severity-threshold` is set. With `none` the run only warns.
+- When part of a scan does not finish, Rafter may not know whether a finding is new. The PR comment lists such findings apart, marked "unconfirmed: may be an older finding". They do not count toward `severity-threshold`, but any of them makes the scan incomplete.
 - `allow-partial: 'true'` accepts an incomplete scan when `severity-threshold` is set. The run still warns and the comment still says the scan is incomplete. The check still fails on a finding at or above `severity-threshold`, and when nothing in the pull request was compared.
 - SARIF is uploaded under its own category, so it does not close alerts from branch scans. Nothing is uploaded when the scan is incomplete, the SARIF report is missing or leaves out introduced findings, or the event is not `pull_request`.
 - If the Rafter server does not support pull request scans, the action fails. It does not scan the branch instead.

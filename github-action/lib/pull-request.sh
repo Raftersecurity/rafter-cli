@@ -64,6 +64,8 @@ RAFTER_PR_JQ='
   def severity_bucket: rating | bucket // "unknown";
   def whole: type == "number" and . >= 0 and . <= 1000000 and . == floor;
   def given: . != null and . != "";
+  # The server could not tell whether the finding is older than the change.
+  def unconfirmed: type == "object" and .unconfirmed == true;
   def optional($name): . == null or type == $name;
   def failed_in_part: .status == "failed" and (.units | type == "array" and length > 0);
   def readable: (.status == "completed" or failed_in_part)
@@ -85,6 +87,7 @@ rafter_pr_readable() {
 #
 # Prints key=value lines for $GITHUB_OUTPUT. A count is a whole number, or
 # empty when the server's value is unusable.
+#   findings_count and the severity counts leave out unconfirmed findings
 #   maybe_critical_count  findings rated only "error", which can mean critical,
 #                         and findings with an unknown severity
 #   scanned_head          same, changed or missing, against HEAD_SHA
@@ -96,7 +99,9 @@ rafter_pr_outputs() {
   jq -r --arg head "$2" "$RAFTER_PR_JQ"'
     .introduced |= (. // [])
     | . as $report
-    | ([.introduced[] | severity_bucket]) as $buckets
+    | ([.introduced[] | select(unconfirmed | not)]) as $confirmed
+    | ([$confirmed[] | severity_bucket]) as $buckets
+    | ([.resolved | arrays | .[] | select(unconfirmed)] | length) as $unconfirmed_resolved
     | (.comparison_summary | if type == "object" then . else {} end) as $summary
     | (.head | if type == "object" then .sha else null end) as $scanned
     | (if $scanned == $head then "same" elif ($scanned | given) then "changed" else "missing" end) as $scanned_head
@@ -113,8 +118,10 @@ rafter_pr_outputs() {
       "medium_count=\(tally("medium"))",
       "low_count=\(tally("low"))",
       "unknown_count=\(tally("unknown"))",
-      "maybe_critical_count=\([.introduced[] | rating | select(. == "error" or . == "unknown")] | length)",
+      "maybe_critical_count=\([$confirmed[] | rating | select(. == "error" or . == "unknown")] | length)",
       "introduced_count=\($buckets | length)",
+      "unconfirmed_count=\((.introduced | length) - ($confirmed | length))",
+      "unconfirmed_resolved_count=\($unconfirmed_resolved)",
       "resolved_count=\(total("resolved"))",
       "suppressed_count=\(total("suppressed"))",
       "moved_count=\(if $summary.moved == null and .moved == null then 0 else total("moved") end)",
@@ -136,9 +143,11 @@ rafter_pr_outputs() {
         or (.comparisons | type != "array" or length == 0
             or any(.[]; type != "object" or .comparison != "compared"))
         or ($summary.introduced | whole | not)
-        or $summary.introduced != ($buckets | length)
+        or $summary.introduced != (.introduced | length)
+        or (.introduced | length) != ($confirmed | length)
+        or $unconfirmed_resolved != 0
         or (.vulnerabilities | optional("array") | not)
-        or (.vulnerabilities != null and (.vulnerabilities | length) != ($buckets | length))
+        or (.vulnerabilities != null and (.vulnerabilities | length) != (.introduced | length))
       )"
   ' "$1"
 }
@@ -152,14 +161,17 @@ rafter_pr_findings_list() {
   jq -r "$RAFTER_PR_JQ"'
     def code: tostring | .[0:200] | gsub("[[:cntrl:]\\p{Cf}`]"; "")
       | if test("[^ ]") then "`\(.)`" else "`?`" end;
-    .introduced |= (. // [])
-    | if .introduced == [] then "None listed." else
-      (.introduced[0:50][]
-       | "- \(severity_bucket): \(.rule_id // "finding" | code)"
-         + (if .file_path | given then " in \("\(.file_path)" | code) line \(.line_start // "?" | code)" else "" end)
-         + (if .title | given then ": \(.title | code)" else "" end)),
-      ((.introduced | length) - 50 | select(. > 0) | "- and \(.) more")
-    end
+    def entry: "- \(severity_bucket): \(.rule_id // "finding" | code)"
+      + (if .file_path | given then " in \("\(.file_path)" | code) line \(.line_start // "?" | code)" else "" end)
+      + (if .title | given then ": \(.title | code)" else "" end)
+      + (if unconfirmed then " (unconfirmed: may be an older finding)" else "" end);
+    def entries($max): (.[0:$max][] | entry), (length - $max | select(. > 0) | "- and \(.) more");
+    (.introduced // []) as $all
+    | ([$all[] | select(unconfirmed | not)]) as $confirmed
+    | ([$all[] | select(unconfirmed)]) as $unconfirmed
+    | (if $confirmed == [] then "None listed." else $confirmed | entries(50) end),
+      (if $unconfirmed == [] then empty else
+         "", "Unconfirmed, not counted above:", "", ($unconfirmed | entries(25)) end)
   ' "$1"
 }
 

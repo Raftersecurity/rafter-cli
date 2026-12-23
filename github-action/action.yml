@@ -71,6 +71,9 @@ outputs:
   suppressed-count:
     description: 'Pull request scans only: number of findings the pull request hides through .rafter.yml. Never changes whether the check passes.'
     value: ${{ steps.results.outputs.suppressed_count }}
+  unconfirmed-count:
+    description: 'Pull request scans only: number of findings that may be older than the pull request, because part of the scan did not finish. No other count includes them, and any of them makes the scan incomplete.'
+    value: ${{ steps.results.outputs.unconfirmed_count }}
   incomplete:
     description: 'Pull request scans only: "true" when the scan does not cover the whole pull request, otherwise "false"'
     value: ${{ steps.results.outputs.incomplete }}
@@ -667,6 +670,8 @@ runs:
         MAYBE_CRITICAL_COUNT: ${{ steps.results.outputs.maybe_critical_count }}
         RESOLVED_COUNT: ${{ steps.results.outputs.resolved_count }}
         SUPPRESSED_COUNT: ${{ steps.results.outputs.suppressed_count }}
+        UNCONFIRMED_COUNT: ${{ steps.results.outputs.unconfirmed_count }}
+        UNCONFIRMED_RESOLVED_COUNT: ${{ steps.results.outputs.unconfirmed_resolved_count }}
         MOVED_COUNT: ${{ steps.results.outputs.moved_count }}
         SCANNED_HEAD: ${{ steps.results.outputs.scanned_head }}
         MISSING_SCANNERS: ${{ steps.results.outputs.missing_scanners }}
@@ -710,6 +715,7 @@ runs:
           if [ "$INCOMPLETE" != "false" ]; then
             if [ "$FINDINGS_COUNT" -eq 0 ]; then ICON="warning"; fi
             HEADLINE="This scan is incomplete, so it is not a clean result. New security findings so far: ${FINDINGS_COUNT}"
+            if [ "$UNCONFIRMED_COUNT" != "0" ]; then HEADLINE="${HEADLINE}. Unconfirmed: ${UNCONFIRMED_COUNT}"; fi
           fi
         fi
 
@@ -732,7 +738,9 @@ runs:
               echo "Scanners that did not finish: \`${MISSING_SCANNERS}\`"
               echo ""
             fi
-            echo "Findings this pull request resolves: ${RESOLVED_COUNT:-unknown}"
+            UNCONFIRMED_RESOLVED=""
+            if [ "$UNCONFIRMED_RESOLVED_COUNT" != "0" ]; then UNCONFIRMED_RESOLVED=" (unconfirmed: ${UNCONFIRMED_RESOLVED_COUNT})"; fi
+            echo "Findings this pull request resolves: ${RESOLVED_COUNT:-unknown}${UNCONFIRMED_RESOLVED}"
             echo ""
             echo "Findings this pull request hides through \`.rafter.yml\`: ${SUPPRESSED_COUNT:-unknown}"
             echo ""

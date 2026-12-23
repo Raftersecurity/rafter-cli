@@ -97,7 +97,7 @@ fi
 
 # The poll log counts whole minutes left, which can differ by one between runs.
 CLOCK='(.steps[].log // empty) |= gsub("[0-9]+m of 10m budget left"; "budget left")'
-NEW_OUTPUTS='["introduced-count","resolved-count","suppressed-count","incomplete"]'
+NEW_OUTPUTS='["introduced-count","resolved-count","suppressed-count","unconfirmed-count","incomplete"]'
 same_as_baseline() {
   local name="$1" inputs="$2" github="$3" target="$4"
   shift 4
@@ -166,6 +166,8 @@ has "pull-request: clean comment" "$(get .comment)" "**No new security findings 
 has "pull-request: comment gives the scope" "$(get .comment)" "It is not a scan of the whole repository."
 lacks "pull-request: comment never carries the server's markdown" "$(get .comment)" "SERVER REPORT"
 has "pull-request: the markdown is kept for the artifact" "$(get '.files["rafter-results.md"]')" "SERVER REPORT"
+check "pull-request: unconfirmed-count" "$(output unconfirmed-count)" 0
+lacks "pull-request: no unconfirmed text without any" "$(get .comment)" "nconfirmed"
 lacks "pull-request: no moved line when nothing moved" "$(get .comment)" "moves to another place"
 lacks "pull-request: a whole scan does not warn" "$(log)" "::warning::"
 has "pull-request: comments on the right pull request" "$(get .gh)" "pr comment 42 --body-file"
@@ -298,9 +300,9 @@ check "the comment lists findings, and none can break out of its code span" "$(g
 - low: `</details>## :white_check_mark:  Clean[31m @everyone` in `</details>## :white_check_mark:  Clean[31m @everyone` line `?`: `</details>## :white_check_mark:  Clean[31m @everyone`
 - low: `?`'
 check "server text adds no heading" "$(get .comment | grep -c '^## ')" 1
-LONG=$(jq -nc '("x" * 440) as $t | [range(80) | {severity: "note", rule_id: $t, file_path: $t, title: $t}]')
+LONG=$(jq -nc '("x" * 380) as $t | [range(85) | {severity: "note", rule_id: $t, file_path: $t, title: $t, unconfirmed: (. >= 55)}]')
 pr '{"upload-sarif":"false"}' "$(report "$LONG" '{"vulnerabilities":null}')"
-has "a long list is cut" "$(get .comment)" "- and 30 more"
+check "a long list is cut" "$(get .comment | grep -c '^- and 5 more$')" 2
 total=$((total+1))
 if [ "$(get '.comment | length')" -lt 65536 ]; then echo "PASS: a long list fits in a comment"; else echo "FAIL: a long list does not fit in a comment"; failures=$((failures+1)); fi
 
@@ -444,6 +446,35 @@ accepted "a failed unit in a failed scan" "$FAILED_UNIT"
 reported "a failed unit in a failed scan" "$FAILED_UNIT"
 reported "a failed scan with units but no findings list" "$(printf '%s' "$FAILED_UNIT" | jq -c '. + {introduced: null, vulnerabilities: null, comparisons: null}')"
 incomplete "a failed unit in a failed scan" "$FAILED_UNIT"
+OLD='[{"rule_id":"old-rule","severity":"error","severity_label":"critical","file_path":"old.php","line_start":3,"unconfirmed":true}]'
+BOTH=$(jq -nc --argjson a "$HIGH" --argjson b "$OLD" '$a + $b')
+# unconfirmed_case NAME INPUTS INTRODUCED EXIT
+unconfirmed_case() {
+  pr "$2" "$(report "$3")"
+  check "unconfirmed, $1: exit" "$(get .exit)" "$4"
+  check "unconfirmed, $1: outputs" "$(output unconfirmed-count) $(output incomplete)" "1 true"
+  has "unconfirmed, $1: comment says incomplete, with the count" "$(get .comment)" "Unconfirmed: 1**"
+  lacks "unconfirmed, $1: comment has no check mark" "$(get .comment)" "white_check_mark"
+  has "unconfirmed, $1: comment lists it, marked" "$(get .comment)" \
+    '- critical: `old-rule` in `old.php` line `3` (unconfirmed: may be an older finding)'
+  check "unconfirmed, $1: SARIF is not uploaded" "$(uploads)" 0
+}
+unconfirmed_case "threshold none" '{}' "$OLD" 0
+check "unconfirmed: not in any count" \
+  "$(for o in findings critical high medium low introduced; do output "$o-count"; done | tr '\n' ' ')" "0 0 0 0 0 0 "
+unconfirmed_case "threshold high" '{"severity-threshold":"high"}' "$OLD" 1
+has "unconfirmed, threshold high: fails as incomplete, not for the finding" "$(log)" "::error::The pull request scan did not finish completely."
+unconfirmed_case "allow-partial" '{"severity-threshold":"high","allow-partial":"true"}' "$OLD" 0
+unconfirmed_case "beside a confirmed high, allow-partial" '{"severity-threshold":"high","allow-partial":"true"}' "$BOTH" 1
+check "unconfirmed: beside a confirmed high, only that one counts" "$(output critical-count)$(output high-count)$(output introduced-count)" 011
+check "unconfirmed: listed after the confirmed ones, under its own line" "$(get .comment | grep -E '^(- |Unconfirmed)')" \
+  '- high: `sql-injection` in `db.php` line `12`
+Unconfirmed, not counted above:
+- critical: `old-rule` in `old.php` line `3` (unconfirmed: may be an older finding)'
+pr '{}' "$(report '[]' "{\"resolved\":$BOTH}")"
+check "unconfirmed resolved: incomplete" "$(output incomplete)$(output unconfirmed-count)" true0
+has "unconfirmed resolved: comment" "$(get .comment)" "Findings this pull request resolves: 2 (unconfirmed: 1)"
+check "only a literal true is unconfirmed" "$(counted unconfirmed_count '[{"severity":"low","unconfirmed":"true"},{"severity":"low","unconfirmed":1}]')" 0
 pr '{"allow-partial":"true","severity-threshold":"high"}' "$(report "$HIGH" '{"partial":true}')"
 check "allow-partial: a finding over the threshold still fails" "$(get .exit)" 1
 has "allow-partial: a finding over the threshold is the reason" "$(log)" "introduces findings at or above severity threshold 'high'"
