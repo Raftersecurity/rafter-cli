@@ -120,6 +120,8 @@ beforeAll(async () => {
   git(root, "clone", "-q", "git@github.com:acme/app.git", dir.many);
   const refs = Array.from({ length: 20_000 }, (_, i) => `${sha.c3} refs/remotes/origin/team/some-quite-long-branch-name-to-fill-the-buffer-${i + 10_000}`);
   fs.writeFileSync(path.join(dir.many, ".git/packed-refs"), `# pack-refs with: peeled fully-peeled sorted \n${refs.join("\n")}\n`);
+  git(dir.many, "tag", MANY_BRANCH, sha.c1);
+  git(clone, "tag", "wip", sha.unpushed);
   dir.outside = path.join(root, "outside");
   const event = (name: string, number: number, repo: string) =>
     fs.writeFileSync(path.join(root, name), JSON.stringify({ pull_request: { number, head: { repo: { full_name: repo } } } }));
@@ -210,6 +212,7 @@ async function both(c: Case): Promise<Omit<Result, "body"> & { body: any }> {
 const describeBoth = pythonAvailable || process.env.CI ? describe : describe.skip;
 it.runIf(process.env.CI)("has the Python CLI's dependencies", () => expect(pythonAvailable).toBe(true));
 const TIMEOUT = 300_000;
+const MANY_BRANCH = "team/some-quite-long-branch-name-to-fill-the-buffer-10000";
 
 // ── Requests ───────────────────────────────────────────────────────────
 
@@ -286,8 +289,10 @@ describeBoth("scan targets: the request", () => {
         const c = { args, post: started(), polls: [{ body: done({ markdown: "m" }) }] };
         const padded = await run(runtime, { ...c, env: { RAFTER_API_KEY: " hunter2\n" } });
         expect([padded.exit, padded.key]).toEqual([0, "hunter2"]);
-        const unsendable = await run(runtime, { ...c, env: { RAFTER_API_KEY: "hunter2\u2026" } });
-        expect({ ...unsendable, stderr: unsendable.stderr.split(" that cannot be sent")[0] }).toEqual({ body: null, gets: 0, key: undefined, stdout: "", stderr: "The API key contains characters", exit: 1 });
+        for (const key of ["hunter2\u2026", "\ufeffhunter2", "hunter2\u001c"]) {
+          const unsendable = await run(runtime, { ...c, env: { RAFTER_API_KEY: key } });
+          expect({ ...unsendable, stderr: unsendable.stderr.split(" that cannot be sent")[0] }).toEqual({ body: null, gets: 0, key: undefined, stdout: "", stderr: "The API key contains characters", exit: 1 });
+        }
       }
     }
   }, TIMEOUT);
@@ -321,6 +326,7 @@ describeBoth("scan targets: refused before any request, exit 2", () => {
     ["a workflow base for another repository", () => ({ args: ["-r", "other/x", "--head", "main"], env: { ...ACTIONS, GITHUB_BASE_REF: "x" } }), /--base is required/],
     ["an empty --fail-on", () => ({ args: ["--pr", "1", "--fail-on", ""] }), /--fail-on takes .*not ""/],
     ["--fail-on before remote", () => ({ args: ["scan", "--fail-on", "high", "remote", "--pr", "5"] }), /^Put --fail-on after "remote"\.$/m],
+    ["--base and --head before remote", () => ({ args: ["scan", "--base", "x", "--head", "y", "remote", "-r", "a/b", "-b", "m"] }), /^Put --base, --head after "remote"\.$/m],
     ["targets before remote", () => ({ args: ["scan", "--pr", "5", "--commit", A, "--allow-partial", "remote", "-r", "a/b", "-b", "m"] }), /^Put --pr, --commit, --allow-partial after "remote"\.$/m],
     ["a target before local", () => ({ args: ["scan", "--range", "a..b", "local"] }), /^Put --range after "local"\.$/m],
     ["two --pr", () => ({ args: ["--pr", "5", "--pr", "6"] }), /^--pr was given more than once\.$/m],
@@ -332,6 +338,8 @@ describeBoth("scan targets: refused before any request, exit 2", () => {
     ["a commit that is a branch and a tag", () => ({ args: ["--commit", `${FEATURE}~0`], cwd: dir.tagged }), /is both a branch and a tag\. Pass the full SHA, or refs\/heads\/fix/],
     ["a range end that is a branch and a tag", () => ({ args: ["--range", `origin/main..${FEATURE}`], cwd: dir.tagged }), /is both a branch and a tag/],
     ["a head that is a branch and a tag", () => ({ args: ["--base", "main", "--head", FEATURE], cwd: dir.tagged }), /is both a branch and a tag/],
+    ["a tag and a branch that exists only on the remote", () => ({ args: ["--commit", MANY_BRANCH], cwd: dir.many }), /is both a branch and a tag/],
+    ["one branch, written two ways", () => ({ args: ["--base", "refs/heads/main", "--head", "main"], cwd: dir.clone }), /so there is nothing to compare/],
     ["a base that is a tag", () => ({ args: ["--base", "v1", "--head", "main"], cwd: dir.tagged }), /pass refs\/tags\/v1\./],
     ["HEAD as --head", () => ({ args: ["-r", "acme/app", "--base", "main", "--head", "HEAD"] }), /--head takes a branch name or a full SHA, not "HEAD"/],
     ["@ as --base", () => ({ args: ["--base", "@"], cwd: dir.clone }), /--base takes a branch name or a full SHA, not "@"/],
@@ -352,6 +360,7 @@ describeBoth("scan targets: refused before any request, exit 2", () => {
     ["a head git would read as a pattern", () => ({ args: ["--base", "main", "--head", "fix/*"], cwd: dir.clone }), /"fix\/\*" is not a commit or branch/],
     ["a three-dot range", () => ({ args: ["--range", "main...x"], cwd: dir.clone }), /use --base and --head/],
     ["a range from a new branch's push", () => ({ args: ["--range", `${"0".repeat(40)}..${sha.c3}`], cwd: dir.clone }), /creates a branch\. Use --base/],
+    ["a new branch's push, SHA-256", () => ({ args: ["-r", "acme/app", "--range", `${"0".repeat(64)}..${"a".repeat(64)}`] }), /creates a branch\. Use --base/],
     ["a one-sided range", () => ({ args: ["--range", "main.."], cwd: dir.clone }), /--range takes <base>\.\.<head>/],
   ];
 
@@ -396,6 +405,7 @@ describeBoth("scan targets: what the server answers", () => {
     ["over quota", { status: 403, body: { error: "This request needs 3 Fast scans.", scan_mode: "fast" } }, 3, /^This request needs 3 Fast scans\./],
     ["over quota, by code", { status: 403, body: { error: "This request needs 3 scans.", code: "QUOTA_EXCEEDED" } }, 3, /^This request needs 3 scans\./],
     ["unknown repository", { status: 404, body: { error: "No such repository.", code: "REPO_NOT_FOUND" } }, 2, /No such repository\./],
+    ["credentials in a name", { status: 400, body: { error: "That name holds a credential.", code: "CREDENTIAL_IN_REF" } }, 2, /holds a credential\./],
     ["read-only key", { status: 403, body: { error: "Required scope: read-and-scan" } }, 4, /only has read access/],
     ["control characters", { status: 400, body: { error: "a\u001b[31mb\u202ec\u061c\u200b\ufeff\u{e0041}\nd", code: "INVALID_REF" } }, 2, /: a\[31mbc d\n$/],
   ];
@@ -423,6 +433,11 @@ const compared = (comparison: unknown = "compared") => ({ base: B, head: A, comp
 const found = (extra = {}) => ({ rule_id: "r1", severity: "warning", file_path: "a.go", line_start: 3, title: "t", introduced_in: A, ...extra });
 const unconfirmed = (extra = {}) => found({ severity: "error", unconfirmed: true, ...extra });
 const done = (extra = {}) => ({ status: "completed", partial: false, kind: "pull_request", pr_number: 5, units: [unit()], comparisons: [compared()], introduced: [], resolved: [], ...extra });
+/** The summary counts a package upgrade once; the lists name each vulnerability. */
+const upgrade = () => {
+  const introduced = ["CVE-1", "CVE-2", "CVE-3"].map((rule_id) => found({ rule_id, category: "dependency", file_path: "package-lock.json" }));
+  return done({ introduced, vulnerabilities: introduced, comparison_summary: { introduced: 1, resolved: 0, suppressed: 0, moved: 0 } });
+};
 
 describeBoth("scan targets: exit codes", () => {
   const cases: [string, any, string[], number, RegExp?][] = [
@@ -451,6 +466,7 @@ describeBoth("scan targets: exit codes", () => {
     ["partial with a failing finding", done({ partial: true, introduced: [found()] }), ["--fail-on", "medium"], 1],
     ["partial with a failing finding, allowed", done({ partial: true, introduced: [found()] }), ["--fail-on", "medium", "--allow-partial"], 1],
     ["partial in another type", done({ partial: "true" }), [], 6],
+    ["partial null", done({ partial: null }), [], 6],
     ["only the warning code says partial", done({ warning_code: "SCAN_PARTIAL" }), [], 6],
     ["only missing_scanners says partial", done({ missing_scanners: ["sast"] }), [], 6, /did not finish: sast\. Do not treat this result as clean\.\nAn incomplete scan .*Pass --allow-partial to accept it\.\n$/],
     ["missing_scanners on a unit, and repeated", done({ missing_scanners: ["sast"], units: [{ ...unit(), missing_scanners: ["sast", "s\u001b[1mca"] }] }), [], 6, /did not finish: sast, s\[1mca\. .*\n.*Pass --allow-partial/],
@@ -487,11 +503,17 @@ describeBoth("scan targets: exit codes", () => {
 
     ["no list of what was introduced", done({ introduced: undefined }), ["--fail-on", "high", "--allow-partial"], 6, /does not list every introduced finding/],
     ["a cut-off list", done({ comparison_summary: { introduced: 9 } }), ["--fail-on", "high"], 6, /does not list every introduced finding/],
+    ["one package upgrade that brings three vulnerabilities", upgrade(), [], 0, /^$/],
+    ["the same, --fail-on above them", upgrade(), ["--fail-on", "high"], 0, /^$/],
+    ["the same, --fail-on at their level", upgrade(), ["--fail-on", "medium"], 1, /3 introduced finding\(s\) at or above/],
+    ["findings the summary says are not there", done({ introduced: [found()], comparison_summary: { introduced: 0 } }), ["--fail-on", "high"], 6],
+    ["a moderate finding", done({ introduced: [found({ severity: "moderate" })] }), ["--fail-on", "high"], 0],
     ["a count that is not a number", done({ comparison_summary: { introduced: "0" } }), [], 6],
     ["vulnerabilities that disagree", done({ vulnerabilities: [found()] }), [], 6],
     ["vulnerabilities that agree", done({ vulnerabilities: [], comparison_summary: { introduced: 0 } }), ["--fail-on", "low"], 0],
 
     ["a failure with no units", { status: "failed", kind: "pull_request", units: [], error: "Boom.", retryable: true }, ["--fail-on", "high", "--allow-partial"], 1, /Scan failed: Boom\.\nThis failure is retryable/],
+    ["a failure with no units but a finding", { status: "failed", kind: "diff", introduced: [found()] }, ["--fail-on", "medium"], 1, /1 introduced finding\(s\) at or above/],
     ["nothing to scan, found while polling", { status: "failed", error_code: "NOTHING_TO_SCAN", error: "No commits." }, [], 2, /not a clean result/],
   ];
 
@@ -516,7 +538,7 @@ describeBoth("scan targets: exit codes", () => {
   }, TIMEOUT);
 
   it("get passes another format through, and says the exit code does not judge it", async () => {
-    const body = done({ partial: true, runs: [] });
+    const body = { version: "2.1.0", runs: [{ results: [], properties: { kind: "pull_request", partial: true } }] };
     const r = await both({ args: ["get", "s1", "-f", "sarif", "--quiet"], polls: [{ body }] });
     expect([r.exit, JSON.parse(r.stdout)]).toEqual([0, body]);
     expect(r.stderr).toBe("The exit code does not judge this result: use --format json or md for that.\n");

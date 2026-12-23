@@ -21,7 +21,8 @@ export interface TargetGate {
 
 /** True for the payload of a pull request, diff, commits or range scan. */
 export function isTargetScan(data: any): boolean {
-  const kind = clean(data?.kind);
+  // SARIF has no field of its own for it.
+  const kind = clean(data?.kind) || clean(data?.runs?.[0]?.properties?.kind);
   if (kind) return kind !== "branch";
   return [data?.comparisons, data?.introduced, data?.units].some(Array.isArray);
 }
@@ -71,12 +72,18 @@ function count(data: any, field: string): number | undefined {
   return said === undefined && listed === undefined ? undefined : Math.max(said ?? 0, listed ?? 0);
 }
 
-/** True when the introduced findings are missing, or other fields disagree on how many there are. */
+/**
+ * True when the introduced findings are missing or cut off. The summary counts
+ * one package upgrade once while the list names each of its vulnerabilities, so
+ * a longer list is complete.
+ */
 function introducedUnclear(data: any): boolean {
   if (!Array.isArray(data?.introduced)) return true;
+  const listed = data.introduced.length;
   const said = data.comparison_summary?.introduced;
+  const counted = whole(said);
   return (
-    (said !== undefined && whole(said) !== data.introduced.length) ||
+    (said !== undefined && (counted === undefined || counted > listed || (counted === 0 && listed > 0))) ||
     (Array.isArray(data.vulnerabilities) && data.vulnerabilities.length !== data.introduced.length)
   );
 }

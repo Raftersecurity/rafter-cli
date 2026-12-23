@@ -143,7 +143,9 @@ rafter_pr_outputs() {
         or (.comparisons | type != "array" or length == 0
             or any(.[]; type != "object" or .comparison != "compared"))
         or ($summary.introduced | whole | not)
-        or $summary.introduced != (.introduced | length)
+        # One package upgrade counts once, but each of its vulnerabilities is listed.
+        or $summary.introduced > (.introduced | length)
+        or ($summary.introduced == 0 and (.introduced | length) > 0)
         or (.introduced | length) != ($confirmed | length)
         or $unconfirmed_resolved != 0
         or (.vulnerabilities | optional("array") | not)
@@ -195,6 +197,9 @@ rafter_pr_sarif_covers() {
 rafter_pr_fails() {
   local threshold="$1" maybe_critical="$6" incomplete="$7" compared="$8" allow_partial="$9"
   local partial="The pull request scan did not finish completely.${10:+ Scanners that did not finish: ${10}.}"
+  if [ "${11}" != "same" ]; then
+    partial="This result is not for the commit this run started with."
+  fi
   if [ "$threshold" = "none" ]; then
     if [ "$incomplete" != "false" ]; then
       echo "::warning::${partial} severity-threshold is none, so the check does not fail. With any other threshold it fails unless allow-partial is true."
@@ -202,7 +207,7 @@ rafter_pr_fails() {
     return 1
   fi
   if [ "${11}" != "same" ]; then
-    echo "::error::This result is not for the commit this run started with, so allow-partial cannot accept it. If the pull request has a newer commit, the run for that commit gives the answer. Otherwise run the scan again."
+    echo "::error::${partial} allow-partial cannot accept it. If the pull request has a newer commit, the run for that commit gives the answer. Otherwise run the scan again."
     return 0
   fi
   if rafter_threshold_fails "$threshold" "$2" "$3" "$4" "$5"; then

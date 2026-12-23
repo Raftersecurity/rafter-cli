@@ -29,7 +29,9 @@ class TargetGate:
 def is_target_scan(data: Any) -> bool:
     """True for the payload of a pull request, diff, commits or range scan."""
     body = as_dict(data)
-    kind = clean(body.get("kind"))
+    # SARIF has no field of its own for it.
+    runs = as_list(body.get("runs"))
+    kind = clean(body.get("kind")) or clean(as_dict(as_dict(runs[0] if runs else None).get("properties")).get("kind"))
     if kind:
         return kind != "branch"
     return any(isinstance(body.get(field), list) for field in ("comparisons", "introduced", "units"))
@@ -87,15 +89,17 @@ def _count(data: dict, field: str) -> Optional[int]:
 
 
 def _introduced_unclear(data: dict) -> bool:
-    """True when the introduced findings are missing, or other fields disagree on
-    how many there are."""
+    """True when the introduced findings are missing or cut off. The summary counts
+    one package upgrade once while the list names each of its vulnerabilities, so
+    a longer list is complete."""
     introduced, vulnerabilities = data.get("introduced"), data.get("vulnerabilities")
     if not isinstance(introduced, list):
         return True
+    listed = len(introduced)
     summary = as_dict(data.get("comparison_summary"))
-    return ("introduced" in summary and whole(summary["introduced"]) != len(introduced)) or (
-        isinstance(vulnerabilities, list) and len(vulnerabilities) != len(introduced)
-    )
+    counted = whole(summary.get("introduced"))
+    cut_off = "introduced" in summary and (counted is None or counted > listed or (counted == 0 and listed > 0))
+    return cut_off or (isinstance(vulnerabilities, list) and len(vulnerabilities) != listed)
 
 
 def _unconfirmed_in(data: dict, field: str) -> int:

@@ -197,7 +197,7 @@ def stored_key() -> "str | None":
 def usable_key(key: "str | None") -> "str | None":
     """The API key without surrounding whitespace. Raises RuntimeError, without
     the key, when HTTP cannot carry it."""
-    key = (key or "").strip()
+    key = (key or "").strip(" \t\r\n\v\f")
     if re.search(r"[^\t\x20-\x7e\x80-\xff]", key):
         raise RuntimeError(_INVALID_KEY)
     return key or None

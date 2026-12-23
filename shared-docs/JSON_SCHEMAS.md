@@ -2470,7 +2470,7 @@ The fields `rafter run` and `rafter get` read from a scan of a change, from the 
 | `error_code`, `error`, `retryable` | string, string, boolean | Why a scan failed |
 | `units[]` | object | `{sha, role, status, partial}` for each commit scanned; may carry `missing_scanners` |
 | `comparisons[]` | object | `{base, head, comparison}`; `comparison` is `compared` when complete, `partial` when only some of it was |
-| `comparison_summary` | object | Counts: `introduced`, `resolved`, `suppressed`, `moved` |
+| `comparison_summary` | object | Counts: `introduced`, `resolved`, `suppressed`, `moved`. One package upgrade counts once, so a count can be lower than its list |
 | `introduced[]`, `resolved[]`, `suppressed[]`, `moved[]` | object | Findings, with the fields of `vulnerabilities[]` and `severity_label`, `category` |
 | `introduced[].introduced_in`, `resolved[].resolved_in`, `suppressed[].suppressed_in` | string | The commit |
 | `introduced[].resolved_in` | string | A later commit in the range that resolves the finding |

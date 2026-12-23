@@ -371,7 +371,7 @@ done <<CASES
 {"vulnerabilities":"none"}
 {"head":"$HEAD_SHA"}
 CASES
-check "incomplete: fewer introduced in the summary than listed" "$(counted incomplete "$HIGH" '{"comparison_summary":{"introduced":0}}')" true
+check "incomplete: none introduced in the summary, but one listed" "$(counted incomplete "$HIGH" '{"comparison_summary":{"introduced":0}}')" true
 while IFS='|' read -r want field extra; do
   check "$field: '$want' from $extra" "$(counted "$field" '[]' "$extra")" "$want"
 done <<'CASES'
@@ -439,11 +439,19 @@ accepted "partial" "$PARTIAL" "$MISSING"
 # What the server sends for a pull request whose only comparison is partial.
 ONE_PARTIAL='{"partial":true,"warning_code":"SCAN_PARTIAL","comparisons":[{"base":"a","head":"b","comparison":"partial","side":"base"}]}'
 accepted "its only comparison is partial" "$ONE_PARTIAL"
+# One package upgrade: the summary counts it once, the lists name each vulnerability.
+CVES='[{"severity":"note","severity_label":"low"},{"severity":"note","severity_label":"low"},{"severity":"note","severity_label":"low"}]'
+UPGRADE='{"comparison_summary":{"introduced":1,"resolved":0,"suppressed":0,"moved":0}}'
+pr '{"severity-threshold":"high"}' "$(report "$CVES" "$UPGRADE")"
+check "a package upgrade with three vulnerabilities is complete" "$(output incomplete)" false
+check "a package upgrade with three vulnerabilities passes threshold high" "$(get .exit)" 0
+pr '{"severity-threshold":"low"}' "$(report "$CVES" "$UPGRADE")"
+check "a package upgrade with three vulnerabilities fails threshold low" "$(get .exit)" 1
 # A result for another commit says nothing about this one, so it cannot be accepted.
 for other in '{"head":{"ref":"feature","sha":"cccccccccccccccccccccccccccccccccccccccc"}}' '{"head":null}'; do
   pr '{"allow-partial":"true","severity-threshold":"high"}' "$(report '[]' "$other")"
   check "allow-partial, another commit was scanned ($other): fails" "$(get .exit)" 1
-  has "allow-partial, another commit was scanned ($other): says why" "$(log)" "::error::This result is not for the commit this run started with"
+  has "allow-partial, another commit was scanned ($other): says why" "$(log)" "::error::This result is not for the commit this run started with. allow-partial cannot accept it."
   pr '{}' "$(report '[]' "$other")"
   check "threshold none, another commit was scanned ($other): passes" "$(get .exit)" 0
   lacks "threshold none, another commit was scanned ($other): no check mark" "$(get .comment)" "white_check_mark"

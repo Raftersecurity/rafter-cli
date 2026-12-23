@@ -159,7 +159,8 @@ export function storedKey(): string | undefined {
 
 /** The API key without surrounding whitespace. Throws, without the key, when HTTP cannot carry it. */
 export function usableKey(key: string | undefined): string | undefined {
-  const trimmed = key?.trim();
+  // Not trim(): it and Python's strip() disagree on what else is whitespace.
+  const trimmed = key?.replace(/^[ \t\r\n\v\f]+|[ \t\r\n\v\f]+$/g, "");
   if (trimmed && /[^\t\x20-\x7e\x80-\xff]/.test(trimmed)) throw new Error(INVALID_KEY);
   return trimmed || undefined;
 }
