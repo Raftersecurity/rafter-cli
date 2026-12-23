@@ -40,6 +40,22 @@ rafter_threshold_fails() {
   [ "$fail" -eq 1 ]
 }
 
+# rafter_partial_fails THRESHOLD PARTIAL ALLOW_PARTIAL
+#
+# Returns 0 when an incomplete scan should fail the build: the caller gates on
+# severity and set allow-partial to false.
+rafter_partial_fails() {
+  [ "$2" = "true" ] && [ "$1" != "none" ] && [ "$3" = "false" ]
+}
+
+# rafter_partial_undecided THRESHOLD PARTIAL ALLOW_PARTIAL
+#
+# Returns 0 when a gating caller got an incomplete scan and has not said what
+# to do with one. The build passes for now, so the log and comment must say so.
+rafter_partial_undecided() {
+  [ "$2" = "true" ] && [ "$1" != "none" ] && [ "$3" != "true" ] && [ "$3" != "false" ]
+}
+
 # rafter_report_only_tip FINDINGS_COUNT THRESHOLD
 #
 # Prints the report-only tip block for the PR comment iff there are findings

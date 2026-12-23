@@ -18,6 +18,10 @@ inputs:
     description: 'Fail the check if findings at this severity or above are found. Options: critical, high, medium, low, none. Default "none" so first-install never breaks a build; once you''ve triaged the baseline, set to "high" to enforce.'
     required: false
     default: 'none'
+  allow-partial:
+    description: 'What to do when severity-threshold is set and a scan did not finish completely. "false" fails the check, "true" accepts the scan. Unset: the check still passes, with an error annotation; a coming release will fail it.'
+    required: false
+    default: ''
   comment-on-pr:
     description: 'Post scan results as a PR comment'
     required: false
@@ -54,6 +58,9 @@ outputs:
   low-count:
     description: 'Number of low/note findings'
     value: ${{ steps.results.outputs.low_count }}
+  partial:
+    description: '"true" when some scanners did not finish, so findings may be missing. Empty otherwise.'
+    value: ${{ steps.results.outputs.partial }}
   status:
     description: 'Scan status: completed, skipped (a fork or Dependabot run that cannot be scanned), failed, timeout, unreadable (the scan may have finished but its report could not be read), rate-limited (the API throttled us until the retry budget ran out), or unreachable (the Rafter API could not be contacted)'
     value: ${{ steps.results.outputs.status || steps.poll.outputs.status || steps.scan.outputs.status }}
@@ -488,6 +495,14 @@ runs:
           exit 1
         fi
 
+        # The scan can still turn failed between the last poll and this read.
+        if jq -e '.status == "failed"' "$RESULTS" >/dev/null; then
+          REASON=$(jq -r '.error | strings' "$RESULTS" | tr -d '\r\n' | cut -c1-500)
+          echo "::error::Rafter scan failed${REASON:+: $REASON}"
+          echo "status=failed" >> "$GITHUB_OUTPUT"
+          exit 1
+        fi
+
         FINDINGS_COUNT=$(jq '.vulnerabilities | length' "$RESULTS")
         CRITICAL_COUNT=$(jq '[.vulnerabilities[] | select(.severity == "critical")] | length' "$RESULTS")
         HIGH_COUNT=$(jq '[.vulnerabilities[] | select(.severity == "error" or .severity == "high")] | length' "$RESULTS")
@@ -500,9 +515,11 @@ runs:
         echo "medium_count=${MEDIUM_COUNT}" >> "$GITHUB_OUTPUT"
         echo "low_count=${LOW_COUNT}" >> "$GITHUB_OUTPUT"
         echo "status=completed" >> "$GITHUB_OUTPUT"
-        if jq -e '.partial == true' "$RESULTS" >/dev/null; then
+        if jq -e '.partial == true or .warning_code == "SCAN_PARTIAL"' "$RESULTS" >/dev/null; then
           echo "partial=true" >> "$GITHUB_OUTPUT"
-          echo "::warning::PARTIAL SCAN: some scanners did not finish, so findings may be missing. Do not treat this result as clean."
+          MISSING=$(jq -r '[.missing_scanners[]? | strings] | join(", ")' "$RESULTS" | tr -d '\r\n' | cut -c1-200)
+          echo "missing_scanners=${MISSING}" >> "$GITHUB_OUTPUT"
+          echo "::warning::PARTIAL SCAN: some scanners did not finish${MISSING:+ (${MISSING})}, so findings may be missing. Do not treat this result as clean."
         fi
 
         echo "Found ${FINDINGS_COUNT} findings (critical: ${CRITICAL_COUNT}, high: ${HIGH_COUNT}, medium: ${MEDIUM_COUNT}, low: ${LOW_COUNT})"
@@ -535,6 +552,7 @@ runs:
         LOW_COUNT: ${{ steps.results.outputs.low_count }}
         SEVERITY_THRESHOLD: ${{ inputs.severity-threshold }}
         PARTIAL: ${{ steps.results.outputs.partial }}
+        ALLOW_PARTIAL: ${{ inputs.allow-partial }}
       run: |
         # Shared with the tests under tests/ — see lib/severity.sh (sable-1drb).
         source "${{ github.action_path }}/lib/severity.sh"
@@ -565,6 +583,10 @@ runs:
           echo ""
           echo "**${HEADLINE}**"
           echo ""
+          if rafter_partial_undecided "$SEVERITY_THRESHOLD" "$PARTIAL" "$ALLOW_PARTIAL"; then
+            echo "This check does not fail on an incomplete scan yet; a coming release will. To choose now, set \`allow-partial: false\` (fail) or \`allow-partial: true\` (accept) in your workflow."
+            echo ""
+          fi
           echo "| Severity | Count |"
           echo "|----------|-------|"
           echo "| Critical | ${CRITICAL_COUNT} |"
@@ -619,6 +641,9 @@ runs:
         HIGH_COUNT: ${{ steps.results.outputs.high_count }}
         MEDIUM_COUNT: ${{ steps.results.outputs.medium_count }}
         LOW_COUNT: ${{ steps.results.outputs.low_count }}
+        PARTIAL: ${{ steps.results.outputs.partial }}
+        MISSING_SCANNERS: ${{ steps.results.outputs.missing_scanners }}
+        ALLOW_PARTIAL: ${{ inputs.allow-partial }}
       run: |
         # The case statement lives in lib/severity.sh so the unit tests under
         # tests/ run the same code, not a transcription of it (sable-1drb).
@@ -627,6 +652,14 @@ runs:
         if rafter_threshold_fails "$SEVERITY_THRESHOLD" "$CRITICAL_COUNT" "$HIGH_COUNT" "$MEDIUM_COUNT" "$LOW_COUNT"; then
           echo "::error::Security findings exceed severity threshold '${SEVERITY_THRESHOLD}'"
           exit 1
+        fi
+
+        if rafter_partial_fails "$SEVERITY_THRESHOLD" "$PARTIAL" "$ALLOW_PARTIAL"; then
+          echo "::error::INCOMPLETE SCAN: some scanners did not finish${MISSING_SCANNERS:+ (${MISSING_SCANNERS})}, so findings may be missing. allow-partial is false, so this check does not pass an incomplete scan. To accept partial scans, add this under 'with:' for this action: allow-partial: true"
+          exit 1
+        fi
+        if rafter_partial_undecided "$SEVERITY_THRESHOLD" "$PARTIAL" "$ALLOW_PARTIAL"; then
+          echo "::error::INCOMPLETE SCAN: some scanners did not finish${MISSING_SCANNERS:+ (${MISSING_SCANNERS})}, so findings may be missing. This check still passes, but a coming release will fail it. Choose now under 'with:' for this action: allow-partial: false fails incomplete scans, allow-partial: true accepts them."
         fi
 
         echo "All findings are below severity threshold '${SEVERITY_THRESHOLD}'"

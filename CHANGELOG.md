@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.13.1] - Unreleased
 
+### Changed
+
+- **GitHub Action (`github-action/`): a partial scan no longer passes a gating job quietly.** With `severity-threshold` set, a scan that did not finish now gets an error annotation and a line in the PR comment. The check still passes in this release; **a coming release will fail it**. Choose now with the new `allow-partial` input: `false` fails incomplete scans today, `true` accepts them. The new `partial` output is `true` for such a scan. `rafter run` is unchanged.
+
 ### Security
 
 - Redact credentials in remote URLs in error output. Both Node and Python.
