@@ -52,6 +52,7 @@ this reference does not claim full command coverage or new stability guarantees.
 | Backend scan CLI | `run --format json`, `get --format json`, `usage`; remote aliases | One actual Python run, paired Node/Python retrieval and before/after quota; aliases share source-traced and offline-rehearsed routing |
 | Backend Sites CLI | Sites create/scan/list/get | Pending authorized captures; published endpoint definitions alone do not establish real output |
 | Backend MCP | `sites_create`, `sites_scan`, `sites_list`, `sites_get` | Pending the same backend evidence |
+| Remote scan MCP | `remote_scan`, `remote_scan_get` | Pending; both return the server's payload unchanged |
 
 ## Reading the field tables
 

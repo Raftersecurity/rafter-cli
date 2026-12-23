@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`rafter run` can scan a change instead of a branch.** `--pr <number|url|auto>` scans what a GitHub pull request introduces and resolves, `--base`/`--head` compares two branches, `--commit` (repeatable) scans what each commit changes, and `--range <base..head>` scans each commit in a range. `--fail-on <critical|high|medium|low>` exits `1` when the change introduces a finding at or above the level, and `6` when the scan is incomplete, unless `--allow-partial` is given. `rafter get` shows these scans the same way. They need a server that supports them; branch scans are unchanged. Both Node and Python.
+- **Two MCP tools, `remote_scan` and `remote_scan_get`**, start a remote scan of a branch, pull request, commits or range, and read its result. A Plus scan is refused when `scan.plus_requires_approval` is on. Both Node and Python.
+
 ### Security
 
 - The PreToolUse hook now scans Claude Code's `NotebookEdit` cells and every `mcp__*` tool's input for secrets, and `agent init --with-claude-code` registers matchers for them. A secret written to a notebook, or sent out through an MCP tool such as a GitHub file push or a Slack message, was not scanned. Rerun `rafter agent init --with-claude-code` to pick up the new matchers.

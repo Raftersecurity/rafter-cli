@@ -27,10 +27,11 @@ The CLI follows UNIX principles:
 |------|---------|
 | 0 | Success |
 | 1 | General error |
-| 2 | Scan not found (HTTP 404) |
+| 2 | Scan not found (HTTP 404), or a pull request or commit scan refused as bad input |
 | 3 | Quota exhausted (HTTP 429 **on scan submit**, or 403 scan-mode limit) |
 | 4 | Insufficient scope / forbidden (HTTP 403) |
 | 5 | Paid Plus scan refused — approval required (`scan.plus_requires_approval` on) and no `--yes`/`RAFTER_CONFIRM=1`/interactive confirmation |
+| 6 | `--fail-on` given and the pull request or commit scan is incomplete |
 
 ### Local Secret Scan (`rafter secrets`)
 
@@ -89,22 +90,61 @@ Trigger a new security scan for a repository.
 - `--repo-url TEXT` — full HTTPS clone URL for non-GitHub remotes (e.g. `https://gitlab.com/owner/repo`). Default: auto-detected and normalized from the git remote. Overrides the inferred URL when set.
 - `--skip-interactive` — fire-and-forget mode (don't poll for completion)
 - `-y, --yes` — confirm a paid Plus scan without an interactive prompt. Only consulted when the Plus-approval gate is on (`scan.plus_requires_approval`); `RAFTER_CONFIRM=1` is an equivalent env-var form. Ignored for `--mode fast`.
-- `--pr <number|url>`, `--commit <sha>`, `--commits <sha,...>`, `--range <base..head>` — scan a pull request, the tree at one commit, what each listed commit changes, or what each commit in a range changes, instead of a branch. At most one. See "Pull request and commit scans" below.
-- `--fail-on [error|warning|note|never]` — with a PR/commit target, exit `1` when the change introduced findings at this level or above (default: `error`)
-- `--allow-partial` — with a PR/commit target, exit `0` instead of `6` when some commit was not scanned completely
+- `--pr <number|url|auto>` — scan what a GitHub pull request changes. A URL also names the repository; `auto` takes the pull request of the current GitHub Actions run
+- `--base <branch|sha>`, `--head <branch|sha>` — scan what `--head` changes relative to its merge base with `--base`
+- `--commit <rev>` — scan what one commit changes relative to its first parent. Repeatable
+- `--range <base..head>` — scan what each commit in a range changes relative to its first parent
+- `--fail-on [critical|high|medium|low|never]` — with one of the targets above, exit `1` when the change introduces a finding at this level or above (default: `never`). `error`, `warning` and `note` are aliases of `high`, `medium` and `low`
+- `--allow-partial` — with `--fail-on`, accept a scan that did not cover every commit completely (exit `6` otherwise)
 - `--quiet` — suppress status messages on stderr
 - `-h, --help`
 
 #### Pull request and commit scans
 
-The request sends exactly one of `pull_request`, `commit`, `commits` or `range` in place of `branch_name` (which is sent only when `-b` is given). GitHub only; other providers exit `2`.
+`--pr`, `--base`/`--head`, `--commit` and `--range` scan a change instead of a whole branch. They need a server that supports them, and work with GitHub repositories only. At most one may be given, and none together with `--branch`. Bad input exits `2` before any request. Both runtimes.
 
-- Inside a git checkout, every SHA is expanded with `git rev-parse` and must be reachable from a remote-tracking branch, since the backend fetches by SHA from the remote. An unpushed commit exits `2` before any request, telling the user to push (or fetch). A SHA that cannot be resolved in a shallow clone exits `2` and names `git fetch --unshallow`. A range is sent as `{base, head}` with both expanded, so the server alone decides which commits it contains.
-- Outside a checkout, `--commit` and `--commits` take only full 40- or 64-hex SHAs; `--range` endpoints are sent as given.
-- `--pr` takes a number or a `https://github.com/<owner>/<repo>/pull/<n>` URL; a URL sets the repository.
-- Server rejections `TOO_MANY_COMMITS`, `PR_NOT_FOUND`, `COMMIT_NOT_FOUND`, `GITHUB_TOKEN_REQUIRED` and `INVALID_REF` exit `2` with the server's message.
-- `--format md` (when the API sends no `markdown`) prints a per-commit status table, with `PARTIAL` for partial units, and the introduced findings grouped by `introduced_in`. `--format json` passes the payload through.
-- Exit codes: `1` if any introduced finding is at or above `--fail-on`; otherwise `6` (`EXIT_INCOMPLETE`) if the scan is partial, any unit is not completed, or the scan failed with per-commit results (`UNITS_FAILED`), unless `--allow-partial`; otherwise `0`. A failure with no per-commit results is an ordinary failed scan (exit `1`, see "Failed scans").
+| Flags | Request field |
+|-------|---------------|
+| `--pr` | `pull_request: <number>` |
+| `--base`, `--head` | `diff: {base, head}` |
+| `--commit` (one or more) | `commits: [<sha>, ...]`, deduplicated, in the order given |
+| `--range` | `range: {base, head}` |
+
+The body carries exactly one of these, with `repository_name`, `scan_mode` and, when given, `github_token`. It never carries `branch_name`, `provider` or `repo_url`.
+
+**Defaults in a workflow.** `--pr auto` works only when `GITHUB_ACTIONS` is `true`: it reads `pull_request.number` from the file at `GITHUB_EVENT_PATH`, then `refs/pull/<n>/` from `GITHUB_REF`. `--head` defaults to `GITHUB_HEAD_REF`, then the current branch; `--base` defaults to `GITHUB_BASE_REF`, and is otherwise required. When `GITHUB_REPOSITORY` names a different repository from the one being scanned, these variables do not apply, and `--pr auto` is refused.
+
+**Branches and commits.** Local git state is used only in a checkout whose `origin` is the repository being scanned.
+
+- Branch names are sent as typed. In such a checkout, a leading `origin/` is dropped when that remote-tracking branch exists, a branch missing on `origin` is refused, and a local head branch that differs from the pushed one prints a note that the scan covers the pushed commit. When `origin` cannot be reached, the names go through.
+- Commits are expanded to full SHAs. One that is on no remote-tracking branch is refused as unpushed. A full SHA that the clone does not have, or that a shallow clone cannot place on a remote branch, is sent as is for the server to check. A short SHA given to `--base` or `--head` is expanded when it is not a branch.
+- Elsewhere, `--commit` takes full SHAs only, and `--base`, `--head` and `--range` endpoints are sent as given.
+- `--range a...b` is refused (use `--base a --head b`), and so is an all-zero SHA, which GitHub sends as the `before` commit of a push that creates a branch.
+
+**Replies to the request.**
+
+| Reply | Exit |
+|-------|------|
+| `TOO_MANY_COMMITS`, `PR_NOT_FOUND`, `COMMIT_NOT_FOUND`, `NOTHING_TO_SCAN`, `ORG_REQUIRED`, `INVALID_TARGET`, `INVALID_REF`, `PROVIDER_UNSUPPORTED`, `GITHUB_TOKEN_REQUIRED` (in `code` or `error_code`) | `2`, with the server's message |
+| `TARGET_SCANS_UNAVAILABLE`, or HTTP 400 `Missing required fields.` | `1`, saying the server does not support these scans and nothing was scanned |
+| HTTP 200 without a `kind` | `1`, naming the scan the server started instead; it is not polled |
+| HTTP 403 with `scan_mode`, or a 429 that names the quota or gives no reason | `3` |
+| Other 403 | `4` |
+| Any other error, including other 429s | `1`, with the server's message |
+
+**Output.** `--format json` writes the payload untouched. `--format md` writes the server's `markdown` when there is one. Otherwise it writes the target, the number of findings introduced, resolved and suppressed, a statement that the scan covers only the change, a notice when the scan is incomplete, a table of commits, and the findings: introduced (by commit), resolved, and suppressed by `.rafter.yml`. Counts come from `comparison_summary`, else from the lists. Findings suppressed by `.rafter.yml` never affect the exit code, and stderr always says how many there are. Control characters in server text are removed. `rafter get` renders these scans the same way.
+
+**Exit codes.** A scan is incomplete when it failed, is `partial`, or has a unit or comparison that is not complete.
+
+| Result | Without `--fail-on` | With `--fail-on` |
+|--------|---------------------|------------------|
+| Failed with no results | `1` | `1` |
+| Introduces a finding at or above the level | `0` (`1` if failed) | `1` |
+| Incomplete, none at or above the level | `1` if failed, else `0` with a warning | `6`, or `0` with `--allow-partial` |
+| The payload does not list every introduced finding | `0` | `6` |
+| Complete, none at or above the level | `0` | `0` |
+
+`--fail-on` reads `severity_label` before `severity`. `error` with no more precise label counts as critical, and an unknown severity always counts. A finding that a later commit in the range resolves (`resolved_in`) counts only when its `category` is `secret`, since the secret is still in the history, or when it has no `category`. `--fail-on` cannot be combined with `--skip-interactive`, except as `never`.
 
 **Plus-scan approval gate.** Plus scans spend credits, so an agent running one unprompted can burn a user's balance. Set `scan.plus_requires_approval: true` (in project `.rafter.yml` or global `~/.rafter/config.json`) to require explicit confirmation before any `--mode plus` scan. Default is **off** — existing behavior is unchanged unless enabled. When on:
 - With a TTY: rafter prompts `[y/N]` before submitting.
@@ -113,7 +153,7 @@ The request sends exactly one of `pull_request`, `commit`, `commits` or `range` 
 
 #### Scan request body (provider fields)
 
-The scan request `POST` body always contains `repository_name`, `branch_name`, and `scan_mode` (plus `github_token` when a PAT is supplied). Two **optional, additive** fields extend it for non-GitHub remotes:
+The scan request `POST` body of a branch scan always contains `repository_name`, `branch_name`, and `scan_mode` (plus `github_token` when a PAT is supplied). Two **optional, additive** fields extend it for non-GitHub remotes:
 
 | Field | Type | When sent |
 |-------|------|-----------|
@@ -1281,7 +1321,7 @@ PostToolUse hook handler. Reads tool output from stdin, redacts any secrets foun
 
 ### rafter mcp serve [OPTIONS]
 
-Start MCP server over stdio transport. Exposes 11 tools and 3 resources.
+Start MCP server over stdio transport. Exposes 13 tools and 3 resources.
 
 - `--transport <type>` — transport type (currently only `stdio`, default: `stdio`)
 
@@ -1300,6 +1340,8 @@ Start MCP server over stdio transport. Exposes 11 tools and 3 resources.
 | `sites_scan` | Trigger a re-scan of an existing Rafter Site | exactly one of `projectId` or `url` (string); optional: `sections` (string[]) |
 | `sites_list` | List Rafter Sites registered for monitoring, paginated | none (optional: `limit`, `offset`, `include_archived`) |
 | `sites_get` | Get a Rafter Site's status, latest scan run, and findings summary | `id` (string) |
+| `remote_scan` | Start a remote scan and return the server's reply without waiting | `repository` (string) and exactly one of `branch` (string), `pull_request` (integer), `base` + `head` (strings), `commits` (string[]), `range` (`<base>..<head>`); optional: `mode` (`fast` or `plus`) |
+| `remote_scan_get` | Get the status and findings of a remote scan | `scan_id` (string) |
 
 **`scan_secrets` inputs:**
 - `path` (required) — file or directory path to scan
@@ -1341,6 +1383,8 @@ The block is absent when nothing was suppressed.
 **Sites tools** (`sites_create`, `sites_scan`, `sites_list`, `sites_get`) call the same `https://rafter.so/api/static/sites*` backend as the `rafter sites` CLI commands below — see that section for request/response shapes and error semantics. Unlike CLI commands, these tools have no `--api-key` flag: the key resolves from `RAFTER_API_KEY` or the stored `backend.apiKey` config value. A missing or rejected key returns a normal tool error (`isError: true`) rather than exiting the process, so one tool call failing never takes the rest of the MCP server down.
 
 **`sites_scan` inputs:** exactly one of `projectId` or `url` is required — providing both, or neither, is a tool error. `sections` (optional, string[]) restricts the scan to a subset of `flight`, `security`, `dns`; omit to run all.
+
+**Remote scan tools** (`remote_scan`, `remote_scan_get`) use the same requests, checks and refusals as `rafter run`, and resolve the API key as the Sites tools do. Every target except `branch` needs a server that supports it (see "Pull request and commit scans"). `mode: plus` is refused when `scan.plus_requires_approval` is on, since the tool cannot ask for approval. `remote_scan_get` returns the JSON payload as the server sent it.
 
 #### MCP Resources
 

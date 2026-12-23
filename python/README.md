@@ -85,7 +85,7 @@ Add to any MCP client config:
 }
 ```
 
-**Tools:** `scan_secrets`, `evaluate_command`, `read_audit_log`, `get_config`
+**Tools:** `scan_secrets`, `evaluate_command`, `read_audit_log`, `get_config`, `remote_scan`, `remote_scan_get`
 **Resources:** `rafter://config`, `rafter://policy`
 
 ## Commands
@@ -100,6 +100,12 @@ Trigger a new security scan for your repository.
 - `-b, --branch <branch>` — branch (default: current branch; errors on a detached HEAD)
 - `-k, --api-key <key>` — API key (or `RAFTER_API_KEY` env var)
 - `-f, --format <format>` — `json` or `md` (default: `md`)
+- `--pr <number|url|auto>` — scan what a GitHub pull request changes
+- `--base <branch|sha>`, `--head <branch|sha>` — scan what one branch changes relative to another
+- `--commit <rev>` — scan what one commit changes (repeatable)
+- `--range <base..head>` — scan what each commit in a range changes
+- `--fail-on <level>` — with one of the four above, exit `1` on an introduced finding at `critical`, `high`, `medium` or `low` and above
+- `--allow-partial` — with `--fail-on`, accept an incomplete scan (exit `6` otherwise)
 - `--skip-interactive` — don't wait for scan completion
 - `--quiet` — suppress status messages
 

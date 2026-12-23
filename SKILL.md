@@ -171,6 +171,8 @@ MCP client config:
 - `evaluate_command` -- check if a shell command is allowed by policy
 - `read_audit_log` -- read security event log with filters
 - `get_config` -- read current Rafter configuration
+- `remote_scan` -- start a remote scan of a branch, pull request, commits or range
+- `remote_scan_get` -- get the status and findings of a remote scan
 
 **Resources:**
 - `rafter://config` -- current configuration

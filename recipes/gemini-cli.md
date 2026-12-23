@@ -45,6 +45,8 @@ Once the MCP server is configured, Gemini CLI can call the following tools:
 | `evaluate_command` | Check if a shell command is allowed by Rafter security policy. Returns risk level and approval requirement. |
 | `read_audit_log` | Query the Rafter audit log with optional filtering by event type, count, or timestamp. |
 | `get_config` | Read Rafter configuration — full config or a specific key via dot-path (e.g. `agent.commandPolicy`). |
+| `remote_scan` | Start a remote scan of a repository: a branch, a pull request, two branches, commits, or a commit range. Needs `RAFTER_API_KEY`. |
+| `remote_scan_get` | Get the status and findings of a remote scan by its scan id. |
 
 Two MCP resources are also exposed:
 

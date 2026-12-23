@@ -124,7 +124,7 @@ Plus `--with-betterleaks` to install the upstream Betterleaks binary (the gitlea
 
 `rafter mcp serve` speaks MCP over stdio and exposes:
 
-- Tools: `scan_secrets`, `evaluate_command`, `read_audit_log`, `get_config`.
+- Tools: `scan_secrets`, `evaluate_command`, `read_audit_log`, `get_config`, `remote_scan`, `remote_scan_get`.
 - Resources: `rafter://config`, `rafter://policy`.
 
 Compatible with any MCP client. Cursor / Windsurf / Continue / Gemini / Aider integrations all use this same server.

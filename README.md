@@ -128,10 +128,25 @@ export RAFTER_API_KEY="your-key"
 
 rafter run                                    # scan current repo (auto-detected)
 rafter scan --repo myorg/myrepo --branch main # scan specific repo
+rafter run --pr 42                            # scan what a pull request changes
+rafter run --base main --head my-branch       # scan what one branch changes relative to another
+rafter run --commit abc1234 --commit def5678  # scan what each commit changes
+rafter run --range v1.2..main                 # scan what each commit in a range changes
 rafter get SCAN_ID                            # retrieve results
 rafter get SCAN_ID --interactive              # poll until complete
 rafter usage                                  # check quota
 ```
+
+### Scanning a Change
+
+`--pr`, `--base`/`--head`, `--commit` and `--range` report what a change introduces and resolves, not the state of the whole repository. They work with GitHub repositories and need a server that supports them. Add `--fail-on` to fail a CI job on what the change introduces:
+
+```sh
+# In a pull_request workflow
+rafter run --pr auto --fail-on high
+```
+
+This exits `1` when the pull request introduces a high or critical finding, and `6` when the scan could not cover all of it (accept that with `--allow-partial`).
 
 ### Piping and Automation
 
@@ -491,6 +506,8 @@ Add to any MCP client config:
 - `evaluate_command` — check if a shell command is allowed by policy
 - `read_audit_log` — read audit log entries with filtering
 - `get_config` — read Rafter configuration
+- `remote_scan` — start a remote scan of a branch, pull request, commits or range
+- `remote_scan_get` — get the status and findings of a remote scan
 
 **Resources:**
 - `rafter://config` — current configuration
@@ -544,9 +561,11 @@ Exit codes are part of Rafter's output contract — CI pipelines and orchestrato
 |------|---------|--------|
 | 0 | Success — scan completed or results retrieved | Proceed |
 | 1 | General error | Investigate |
-| 2 | Scan not found | Check scan ID |
+| 2 | Scan not found, or bad input to a pull request or commit scan | Check scan ID or flags |
 | 3 | Quota exhausted | Back off / alert |
 | 4 | Insufficient scope / forbidden | Check API key permissions |
+| 5 | Plus scan needs approval | Confirm with `--yes` |
+| 6 | `--fail-on` given and the scan is incomplete | Rerun, or pass `--allow-partial` |
 
 ## File Locations
 
