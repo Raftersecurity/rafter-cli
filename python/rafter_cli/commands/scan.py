@@ -19,6 +19,16 @@ from ..utils.formatter import fmt
 from rich import print as rprint
 
 from ..core.usage_counters import count_scan
+from ..utils.api import EXIT_SCAN_NOT_FOUND
+from .commit_target import (
+    ALLOW_PARTIAL_OPTION,
+    BASE_OPTION,
+    COMMIT_OPTION,
+    FAIL_ON_OPTION,
+    HEAD_OPTION,
+    PR_OPTION,
+    RANGE_OPTION,
+)
 
 scan_app = typer.Typer(
     name="scan",
@@ -57,12 +67,34 @@ def scan_default(
     repo_url: Optional[str] = typer.Option(None, "--repo-url", help="full https clone URL for non-github remotes (default: auto-detected)"),
     skip_interactive: bool = typer.Option(False, "--skip-interactive", help="do not wait for scan to complete"),
     yes: bool = typer.Option(False, "--yes", "-y", help="confirm a paid Plus scan without prompting (when scan.plus_requires_approval is on)"),
+    pr: Optional[List[str]] = PR_OPTION,
+    base: Optional[List[str]] = BASE_OPTION,
+    head: Optional[List[str]] = HEAD_OPTION,
+    commit: Optional[List[str]] = COMMIT_OPTION,
+    range_: Optional[List[str]] = RANGE_OPTION,
+    fail_on: Optional[List[str]] = FAIL_ON_OPTION,
+    allow_partial: bool = ALLOW_PARTIAL_OPTION,
     quiet: bool = typer.Option(False, "--quiet", help="suppress status messages"),
 ):
     """Scan for security issues. Defaults to remote scan."""
     if ctx.invoked_subcommand is None:
         # No subcommand — run remote scan
-        _run_remote_scan(repo, branch, api_key, fmt_, skip_interactive, quiet, mode, github_token, provider, repo_url, yes)
+        _run_remote_scan(repo, branch, api_key, fmt_, skip_interactive, quiet, mode, github_token, provider, repo_url, yes, pr=pr, base=base, head=head, commit=commit, range_=range_, fail_on=fail_on, allow_partial=allow_partial)
+        return
+    # The subcommand parses its own options, so these would be dropped with no sign.
+    given = {
+        "--pr": pr,
+        "--base": base,
+        "--head": head,
+        "--commit": commit,
+        "--range": range_,
+        "--fail-on": fail_on,
+        "--allow-partial": allow_partial,
+    }
+    misplaced = [flag for flag, value in given.items() if value]
+    if misplaced:
+        print(f'Put {", ".join(misplaced)} after "{ctx.invoked_subcommand}".', file=sys.stderr)
+        raise typer.Exit(code=EXIT_SCAN_NOT_FOUND)
 
 
 # ── rafter scan remote ────────────────────────────────────────────────
@@ -79,16 +111,23 @@ def scan_remote(
     repo_url: Optional[str] = typer.Option(None, "--repo-url", help="full https clone URL for non-github remotes (default: auto-detected)"),
     skip_interactive: bool = typer.Option(False, "--skip-interactive", help="do not wait for scan to complete"),
     yes: bool = typer.Option(False, "--yes", "-y", help="confirm a paid Plus scan without prompting (when scan.plus_requires_approval is on)"),
+    pr: Optional[List[str]] = PR_OPTION,
+    base: Optional[List[str]] = BASE_OPTION,
+    head: Optional[List[str]] = HEAD_OPTION,
+    commit: Optional[List[str]] = COMMIT_OPTION,
+    range_: Optional[List[str]] = RANGE_OPTION,
+    fail_on: Optional[List[str]] = FAIL_ON_OPTION,
+    allow_partial: bool = ALLOW_PARTIAL_OPTION,
     quiet: bool = typer.Option(False, "--quiet", help="suppress status messages"),
 ):
     """Trigger a remote backend security scan (explicit alias for 'rafter run')."""
-    _run_remote_scan(repo, branch, api_key, fmt_, skip_interactive, quiet, mode, github_token, provider, repo_url, yes)
+    _run_remote_scan(repo, branch, api_key, fmt_, skip_interactive, quiet, mode, github_token, provider, repo_url, yes, pr=pr, base=base, head=head, commit=commit, range_=range_, fail_on=fail_on, allow_partial=allow_partial)
 
 
-def _run_remote_scan(repo, branch, api_key, fmt_, skip_interactive, quiet, mode="fast", github_token=None, provider=None, repo_url=None, yes=False):
+def _run_remote_scan(repo, branch, api_key, fmt_, skip_interactive, quiet, mode="fast", github_token=None, provider=None, repo_url=None, yes=False, **target):
     """Shared handler: invoke remote scan (same logic as `rafter run`)."""
     from ..commands.backend import _do_remote_scan
-    _do_remote_scan(repo, branch, api_key, fmt_, skip_interactive, quiet, mode, github_token=github_token, provider=provider, repo_url=repo_url, yes=yes)
+    _do_remote_scan(repo, branch, api_key, fmt_, skip_interactive, quiet, mode, github_token=github_token, provider=provider, repo_url=repo_url, yes=yes, **target)
 
 
 # ── rafter scan local ─────────────────────────────────────────────────

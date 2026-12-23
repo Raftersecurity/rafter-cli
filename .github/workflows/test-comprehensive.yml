@@ -434,6 +434,15 @@ jobs:
         with:
           node-version: ${{ matrix.node }}
 
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      # The suite runs the Python CLI next to the Node one, and fails in CI
+      # when it cannot.
+      - name: Install the Python CLI's dependencies
+        run: pip install -e ../python
+
       - name: Enable pnpm
         run: corepack enable && corepack prepare pnpm@10 --activate
 

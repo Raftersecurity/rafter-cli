@@ -117,6 +117,8 @@ When MCP is configured, Windsurf can access these tools:
 | `evaluate_command` | Check whether a shell command is allowed by Rafter's security policy. Returns the risk level and approval requirement. |
 | `read_audit_log` | Query Rafter's audit log, optionally filtering by event type, count, or timestamp. |
 | `get_config` | Read Rafter's configuration, either the full configuration or a specific key using a dot-path such as `agent.commandPolicy`. |
+| `remote_scan` | Start a remote scan of a repository: a branch, a pull request, two branches, commits, or a commit range. Needs `RAFTER_API_KEY`. |
+| `remote_scan_get` | Get the status and findings of a remote scan by its scan id. |
 
 ### Example MCP requests
 

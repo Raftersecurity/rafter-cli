@@ -28,7 +28,7 @@ rafter secrets .
 rafter agent init --all
 
 # Scan a remote repo (needs RAFTER_API_KEY)
-rafter run https://github.com/owner/repo
+rafter run --repo owner/repo
 ```
 
 See the [root README](https://github.com/Raftersecurity/rafter-cli/blob/main/README.md) for the full command reference, supported platforms, and integration recipes.

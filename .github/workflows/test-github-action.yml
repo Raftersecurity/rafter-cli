@@ -698,6 +698,26 @@ jobs:
           fi
           echo "PASS: the results fetch honored Retry-After and completed."
 
+  # Runs the real `run:` blocks against the mock API for every scan-target, and
+  # compares a branch scan with the action.yml from before scan-target existed.
+  test-scan-target:
+    name: "scan-target: pull request scans, and branch scans unchanged (${{ matrix.os }})"
+    # ubuntu-22.04 has jq 1.6, which rejects some programs newer versions accept.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-22.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    env:
+      BASELINE_REF: e3237a3c1b9d338fa8d2613fce17f96fff09acb2
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch the baseline commit
+        run: git fetch --depth=1 origin "$BASELINE_REF"
+      - name: Run the scan-target test
+        run: bash github-action/tests/test-scan-target.sh
+
   # sable-oubg / rf-7xv0 — a fork's branch name reached a shell holding
   # RAFTER_API_KEY. Both probes FAIL on the pre-fix file and pass after, and
   # both carry controls, so neither can pass by doing nothing.

@@ -7,7 +7,8 @@
  *                           (was `rafter agent scan` before 0.7.4).
  */
 import { Command } from "commander";
-import { runRemoteScan } from "../backend/run.js";
+import { EXIT_SCAN_NOT_FOUND } from "../../utils/api.js";
+import { addRunOptions, runRemoteScan, TARGET_FLAGS } from "../backend/run.js";
 import { createScanCommand as createLocalScanCommand } from "../agent/scan.js";
 
 export function createScanGroupCommand(): Command {
@@ -17,45 +18,35 @@ export function createScanGroupCommand(): Command {
   localCmd.description("(deprecated alias for 'rafter secrets')");
 
   // "remote" subcommand — same handler as `rafter run`
-  const remoteCmd = new Command("remote")
-    .description("Trigger a remote backend security scan (explicit alias for 'rafter run')")
-    .option("-r, --repo <repo>", "org/repo (default: current)")
-    .option("-b, --branch <branch>", "branch (default: current else main)")
-    .option("-k, --api-key <key>", "API key or RAFTER_API_KEY env var")
-    .option("-f, --format <format>", "json | md", "md")
-    .option("-m, --mode <mode>", "scan mode: fast | plus", "fast")
-    .option("--github-token <token>", "GitHub PAT for private repos (or RAFTER_GITHUB_TOKEN env var)")
-    .option("--provider <provider>", "git provider: gitlab | gitea | bitbucket (default: auto-detected; github requires nothing)")
-    .option("--repo-url <url>", "full https clone URL for non-github remotes (default: auto-detected)")
-    .option("--skip-interactive", "do not wait for scan to complete")
-    .option("-y, --yes", "confirm a paid Plus scan without prompting (when scan.plus_requires_approval is on)")
-    .option("--quiet", "suppress status messages")
-    .action(async (opts) => {
-      await runRemoteScan(opts);
-    });
+  const remoteCmd = addRunOptions(
+    new Command("remote")
+      .description("Trigger a remote backend security scan (explicit alias for 'rafter run')")
+  ).action(async (opts, command) => {
+    await runRemoteScan(opts, command.args);
+  });
 
   // Root scan group — default action is remote scan
-  const scanGroup = new Command("scan")
-    .description("Trigger a remote security scan (requires RAFTER_API_KEY).")
-    .enablePositionalOptions()
-    .option("-r, --repo <repo>", "org/repo (default: current)")
-    .option("-b, --branch <branch>", "branch (default: current else main)")
-    .option("-k, --api-key <key>", "API key or RAFTER_API_KEY env var")
-    .option("-f, --format <format>", "json | md", "md")
-    .option("-m, --mode <mode>", "scan mode: fast | plus", "fast")
-    .option("--github-token <token>", "GitHub PAT for private repos (or RAFTER_GITHUB_TOKEN env var)")
-    .option("--provider <provider>", "git provider: gitlab | gitea | bitbucket (default: auto-detected; github requires nothing)")
-    .option("--repo-url <url>", "full https clone URL for non-github remotes (default: auto-detected)")
-    .option("--skip-interactive", "do not wait for scan to complete")
-    .option("-y, --yes", "confirm a paid Plus scan without prompting (when scan.plus_requires_approval is on)")
-    .option("--quiet", "suppress status messages");
+  const scanGroup = addRunOptions(
+    new Command("scan")
+      .description("Trigger a remote security scan (requires RAFTER_API_KEY).")
+      .enablePositionalOptions()
+  );
+
+  // The subcommand parses its own options, so these would be dropped with no sign.
+  scanGroup.hook("preSubcommand", (group, subcommand) => {
+    const misplaced = Object.entries(TARGET_FLAGS).filter(([name]) => group.opts()[name] !== undefined).map(([, flag]) => flag);
+    if (misplaced.length) {
+      console.error(`Put ${misplaced.join(", ")} after "${subcommand.name()}".`);
+      process.exit(EXIT_SCAN_NOT_FOUND);
+    }
+  });
 
   scanGroup.addCommand(localCmd, { hidden: true });
   scanGroup.addCommand(remoteCmd);
 
   // When invoked with no subcommand, run remote scan
-  scanGroup.action(async (opts) => {
-    await runRemoteScan(opts);
+  scanGroup.action(async (opts, command) => {
+    await runRemoteScan(opts, command.args);
   });
 
   return scanGroup;

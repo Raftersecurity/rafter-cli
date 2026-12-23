@@ -4,11 +4,14 @@ import {
   API,
   API_TIMEOUT_SHORT_MS,
   writePayload,
+  EXIT_SUCCESS,
   EXIT_GENERAL_ERROR,
   EXIT_SCAN_NOT_FOUND,
   apiClient,
   apiUrl} from "../../utils/api.js";
 import { fmt as output } from "../../utils/formatter.js";
+import { clean, printable } from "./commit-target.js";
+import { isTargetScan, reportTargetScan, TargetGate } from "./target-report.js";
 
 /**
  * sable-l10k — the report a scan writes is not durable the instant the scan
@@ -211,6 +214,8 @@ export function backoffMs(consecutiveFailures: number): number {
  */
 export class PollGaveUpError extends Error {}
 
+const NOT_A_RESULT = "The server's answer is not a scan result: it is not a JSON object.";
+
 /**
  * A failure budget shared across every poll in one `handleScanStatus` call.
  *
@@ -227,10 +232,12 @@ class FailureBudget {
   /** True when the failure we gave up on was a throttled 429, not a bad read. */
   lastRateLimited = false;
 
+  constructor(private readonly show: (text: string) => string = (text) => text) {}
+
   record(detail: string, reachedServer: boolean, rateLimited = false): number {
     this.consecutive += 1;
     this.total += 1;
-    this.last = detail;
+    this.last = this.show(detail);
     this.lastReachedServer = reachedServer;
     this.lastRateLimited = rateLimited;
     return this.consecutive;
@@ -294,6 +301,8 @@ async function pollUntilReadable(
         // retry loop can only notice between attempts.
         timeout: API_TIMEOUT_SHORT_MS,
       });
+      // A login page or a proxy's text is not a result, whatever its status code.
+      if (!res.data || typeof res.data !== "object" || Array.isArray(res.data)) throw new PollGaveUpError(NOT_A_RESULT);
       budget.reset();
       return res;
     } catch (e: any) {
@@ -356,14 +365,29 @@ export async function fetchScanWithRetry(
 
 const IN_PROGRESS = ["queued", "pending", "processing"];
 
-export async function handleScanStatus(scan_id: string, headers: any, fmt: string, quiet?: boolean): Promise<number> {
-  const budget = new FailureBudget();
+/** Print a scan payload, with its failure or gaps, and return the exit code. */
+export function reportScan(data: any, fmt: string, quiet?: boolean, gate?: TargetGate): number {
+  if (gate || isTargetScan(data)) return reportTargetScan(data, fmt, quiet, gate);
+  if (data?.status === "failed") return reportFailedScan(data, fmt);
+  warnIfPartial(data);
+  return writePayload(data, fmt, quiet);
+}
+
+export async function handleScanStatus(
+  scan_id: string,
+  headers: any,
+  fmt: string,
+  quiet?: boolean,
+  gate?: TargetGate,
+): Promise<number> {
+  const show = gate ? printable : (text: string) => text;
+  const budget = new FailureBudget(show);
   const onRetry = makeRetryNotice(quiet);
 
   // First poll. A 404 here really does mean "no such scan" — do not retry it.
   // Transient 5xx IS retried, so that the `rafter get <id>` this command
   // recommends on failure is not itself defeated by one bad read.
-  let poll;
+  let poll: any;
   try {
     poll = await pollUntilReadable(scan_id, headers, fmt, budget, false, onRetry);
   } catch (e: any) {
@@ -372,11 +396,12 @@ export async function handleScanStatus(scan_id: string, headers: any, fmt: strin
       return EXIT_SCAN_NOT_FOUND;
     }
     console.error(
-      output.error(e instanceof PollGaveUpError ? e.message : describeHttpError(e))
+      output.error(e instanceof PollGaveUpError ? e.message : show(describeHttpError(e)))
     );
     return EXIT_GENERAL_ERROR;
   }
 
+  const showStatus = (value: unknown) => (gate || isTargetScan(poll.data) ? clean(value) : value);
   let status = poll.data.status;
   if (IN_PROGRESS.includes(status)) {
     const spinner = quiet
@@ -390,39 +415,33 @@ export async function handleScanStatus(scan_id: string, headers: any, fmt: strin
         status = poll.data.status;
         if (status === "completed") {
           spinner?.succeed("Scan completed");
-          warnIfPartial(poll.data);
-          return writePayload(poll.data, fmt, quiet);
+          return reportScan(poll.data, fmt, quiet, gate);
         } else if (status === "failed") {
           spinner?.stop();
-          return reportFailedScan(poll.data, fmt);
+          return reportScan(poll.data, fmt, quiet, gate);
         }
       }
     } catch (e: any) {
       spinner?.fail("Could not retrieve scan report");
       console.error(
-        output.error(e instanceof PollGaveUpError ? e.message : describeHttpError(e))
+        output.error(e instanceof PollGaveUpError ? e.message : show(describeHttpError(e)))
       );
       return EXIT_GENERAL_ERROR;
     }
     if (!quiet) {
-      console.error(`Scan status: ${status}`);
+      console.error(`Scan status: ${showStatus(status)}`);
     }
   } else if (status === "completed") {
     if (!quiet) {
       console.error("Scan completed");
     }
-    warnIfPartial(poll.data);
-    return writePayload(poll.data, fmt, quiet);
-  } else if (status === "failed") {
-    return reportFailedScan(poll.data, fmt);
-  } else {
+  } else if (status !== "failed") {
     if (!quiet) {
-      console.error(`Scan status: ${status}`);
+      console.error(`Scan status: ${showStatus(status)}`);
     }
   }
 
-  warnIfPartial(poll.data);
-  return writePayload(poll.data, fmt, quiet);
+  return reportScan(poll.data, fmt, quiet, gate);
 }
 
 /**

@@ -214,11 +214,13 @@ def infer_remote(url: str) -> tuple[str, str | None]:
 def detect_repo(
     repo: str | None = None,
     branch: str | None = None,
-) -> tuple[str, str, str | None, str | None]:
+    repo_only: bool = False,
+) -> tuple[str, str | None, str | None, str | None]:
     """Auto-detect repo slug and branch from git or CI env vars.
 
     Returns (repo_slug, branch, provider, repo_url). provider/repo_url are
     inferred from the git remote when the slug is auto-detected, else None.
+    With repo_only the branch is always None, whatever the environment says.
     Raises RuntimeError if detection fails.
     """
     import os
@@ -226,11 +228,11 @@ def detect_repo(
     repo_env = os.getenv("GITHUB_REPOSITORY") or os.getenv("CI_REPOSITORY")
     branch_env = branch_from_env()
     repo_slug = repo or repo_env
-    branch_name = branch or branch_env
+    branch_name = None if repo_only else branch or branch_env
     provider: str | None = None
     repo_url: str | None = None
 
-    if repo_slug and branch_name:
+    if repo_slug and (branch_name or repo_only):
         return repo_slug, branch_name, provider, repo_url
 
     if not is_inside_repo():
@@ -250,7 +252,7 @@ def detect_repo(
         repo_slug = parse_remote(remote_url)
         provider, repo_url = infer_remote(remote_url)
 
-    if not branch_name:
+    if not branch_name and not repo_only:
         branch_name = safe_branch()
 
     return repo_slug, branch_name, provider, repo_url

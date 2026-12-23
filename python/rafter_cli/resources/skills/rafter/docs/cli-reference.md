@@ -30,6 +30,16 @@ Key options: `--repo org/repo`, `--branch <name>`, `--mode fast|plus`, `--format
 
 Example: `rafter run --repo myorg/api --branch feature/auth --mode plus --format json`
 
+To scan only what a change introduces and resolves (GitHub only; needs a server that supports it), pass one of these instead of `--branch`:
+- `--pr <number|url|auto>`: a pull request (`auto` inside GitHub Actions).
+- `--base <branch|sha> --head <branch|sha>`: one branch relative to another. `--head` defaults to the current branch.
+- `--commit <rev>` (repeatable): each commit relative to its parent.
+- `--range <base..head>`: each commit in a range.
+
+With any of them, `--fail-on critical|high|medium|low` exits `1` on an introduced finding at or above the level. An incomplete scan exits `6`, with or without it, and is not a clean result (`--allow-partial` accepts gaps). The result says nothing about the rest of the repository.
+
+Example: `rafter run --pr 42 --fail-on high`
+
 ### `rafter secrets [path...]`
 
 Local secret scan. Deterministic, offline, no API key. Dual-engine: Betterleaks binary if present, built-in regex fallback (21+ patterns). Accepts one or more paths; findings merge into a single report.
@@ -179,7 +189,7 @@ Generate a CI workflow that runs `rafter scan` on PR + main, with sensible defau
 ### `rafter mcp serve`
 
 Start the Rafter MCP server over stdio. Exposes:
-- Tools: `scan_secrets`, `evaluate_command`, `read_audit_log`, `get_config`
+- Tools: `scan_secrets`, `evaluate_command`, `read_audit_log`, `get_config`, `remote_scan`, `remote_scan_get`
 - Resources: `rafter://config`, `rafter://policy`
 
 Use from any MCP-capable client (Gemini, Cursor, Windsurf, Aider, Continue.dev). See `rafter brief setup/<platform>`.

@@ -27,10 +27,11 @@ The CLI follows UNIX principles:
 |------|---------|
 | 0 | Success |
 | 1 | General error |
-| 2 | Scan not found (HTTP 404) |
+| 2 | Scan not found (HTTP 404), or a pull request or commit scan refused as bad input |
 | 3 | Quota exhausted (HTTP 429 **on scan submit**, or 403 scan-mode limit) |
 | 4 | Insufficient scope / forbidden (HTTP 403) |
 | 5 | Paid Plus scan refused — approval required (`scan.plus_requires_approval` on) and no `--yes`/`RAFTER_CONFIRM=1`/interactive confirmation |
+| 6 | A pull request or commit scan is incomplete, so it is not a clean result (`rafter run`, `rafter get`) |
 
 ### Local Secret Scan (`rafter secrets`)
 
@@ -89,8 +90,68 @@ Trigger a new security scan for a repository.
 - `--repo-url TEXT` — full HTTPS clone URL for non-GitHub remotes (e.g. `https://gitlab.com/owner/repo`). Default: auto-detected and normalized from the git remote. Overrides the inferred URL when set.
 - `--skip-interactive` — fire-and-forget mode (don't poll for completion)
 - `-y, --yes` — confirm a paid Plus scan without an interactive prompt. Only consulted when the Plus-approval gate is on (`scan.plus_requires_approval`); `RAFTER_CONFIRM=1` is an equivalent env-var form. Ignored for `--mode fast`.
+- `--pr <number|url|auto>` — scan what a GitHub pull request changes. A URL also names the repository; `auto` takes the pull request of the current GitHub Actions run
+- `--base <branch|sha>`, `--head <branch|sha>` — scan what `--head` changes relative to its merge base with `--base`
+- `--commit <rev>` — scan what one commit changes relative to its first parent. Repeatable
+- `--range <base..head>` — scan what each commit in a range changes relative to its first parent. Merge commits are not scanned on their own; use `--base`/`--head` to cover changes made in a merge
+- `--fail-on [critical|high|medium|low|never]` — with one of the targets above, exit `1` when the change introduces a finding at this level or above (default: `never`). `error`, `warning` and `note` are aliases of `high`, `medium` and `low`
+- `--allow-partial` — with one of the targets above, accept an incomplete scan: exit `0`, with a warning, instead of `6`. A scan that compared nothing still exits `6`
 - `--quiet` — suppress status messages on stderr
 - `-h, --help`
+
+#### Pull request and commit scans
+
+`--pr`, `--base`/`--head`, `--commit` and `--range` scan a change instead of a whole branch. They need a server that supports them, and work with GitHub repositories only. At most one may be given, once (only `--commit` repeats; a second `--fail-on` is refused too), and none together with `--branch` or an extra argument. With `rafter scan remote`, these flags, `--fail-on` and `--allow-partial` go after `remote`. Bad input exits `2` before any request. Both runtimes.
+
+| Flags | Request field |
+|-------|---------------|
+| `--pr` | `pull_request: <number>` |
+| `--base`, `--head` | `diff: {base, head}` |
+| `--commit` (one or more) | `commits: [<sha>, ...]`, deduplicated, in the order given |
+| `--range` | `range: {base, head}` |
+
+The body carries exactly one of these, with `repository_name`, `scan_mode` and, when given, `github_token`. It never carries `branch_name`, `provider` or `repo_url`.
+
+**Defaults in a workflow.** `--pr auto` works only when `GITHUB_ACTIONS` is `true`: it reads `pull_request.number` from the file at `GITHUB_EVENT_PATH`, then `refs/pull/<n>/` from `GITHUB_REF`. `--head` defaults to `GITHUB_HEAD_REF`, then the current branch; `--base` defaults to `GITHUB_BASE_REF`, and is otherwise required. When `GITHUB_REPOSITORY` names a different repository from the one being scanned, these variables do not apply, and `--pr auto` is refused. When `--head` comes from `GITHUB_HEAD_REF`, the event file must show that the branch is in the repository being scanned; for a pull request from a fork, use `--pr auto`. A workflow whose `GITHUB_SERVER_URL` is not `https://github.com` is refused.
+
+**Repository.** `--repo` takes `owner/repo` or a github.com URL, and the request carries `owner/repo`. When no repository is named and the checkout's `origin` is not on github.com, the scan is refused, whatever `CI_REPOSITORY` says. An empty `--provider` or `--repo-url` counts as not given.
+
+**Branches and commits.** Local git state is used only in a checkout whose `origin` is the repository being scanned.
+
+- Branch names, and `refs/heads/<name>` and `refs/tags/<name>`, are sent as typed. `HEAD` and `@` are refused for `--base` and `--head`. In such a checkout, a leading `origin/` is dropped when that remote-tracking branch exists, a branch missing on `origin` is refused, and a local head branch that differs from the pushed one prints a note that the scan covers the pushed commit. When `origin` cannot be reached, the names go through.
+- Commits are expanded to full SHAs. One that is on no remote-tracking branch is refused as unpushed. A full SHA that the clone does not have, or that a shallow clone cannot place on a remote branch, is sent as is for the server to check. A short SHA given to `--base` or `--head` is expanded when it is not a branch.
+- In such a checkout, a name that is both a branch and a tag is refused: pass the full SHA, or `refs/heads/<name>`.
+- Elsewhere, `--commit` takes full SHAs only, and `--base`, `--head` and `--range` endpoints are sent as given.
+- `--range a...b` is refused (use `--base a --head b`), and so is an all-zero SHA, which GitHub sends as the `before` commit of a push that creates a branch.
+
+**Replies to the request.**
+
+| Reply | Exit |
+|-------|------|
+| `TOO_MANY_COMMITS`, `PR_NOT_FOUND`, `COMMIT_NOT_FOUND`, `NOTHING_TO_SCAN`, `ORG_REQUIRED`, `INVALID_TARGET`, `INVALID_REF`, `PROVIDER_UNSUPPORTED`, `GITHUB_TOKEN_REQUIRED`, `GITHUB_ACCESS_FAILED`, `REPO_NOT_FOUND`, `INVALID_SCAN_MODE`, `CREDENTIAL_IN_REF`, `NO_COMMON_HISTORY` (in `code` or `error_code`) | `2`, with the server's message |
+| `TARGET_SCANS_UNAVAILABLE`, or HTTP 400 `Missing required fields.` | `1`, saying the server does not support these scans and nothing was scanned |
+| HTTP 200 without a `kind` | `1`, naming the scan the server started instead; it is not polled |
+| HTTP 403 or 429 with `scan_mode` or the code `QUOTA_EXCEEDED`, or a 429 with an empty body | `3` |
+| Other 403 | `4` |
+| Any other error, including other 429s | `1`, with the server's message |
+
+**Output.** `--format json` writes the payload untouched. `--format md` writes the server's `markdown` when there is one, under a notice when the scan is incomplete. Otherwise it writes the target, the number of findings introduced, resolved and suppressed, a statement that the scan covers only the change, a notice when the scan is incomplete, a table of commits, and the findings: introduced (by commit), resolved, and suppressed by `.rafter.yml` or a code comment. Each count is the larger of `comparison_summary` and the list. Findings suppressed by `.rafter.yml` or a code comment never affect the exit code, and stderr always says how many there are. Merge commits named in `skipped_merges` are not scanned on their own: md and stderr say how many and which, and point at `--base`/`--head`. With `--skip-interactive`, stderr says so from the reply to the request. Findings the change only moved (`moved`) are counted in md. One moved to a file that scans leave out (`no_longer_reported: true`), such as one in a tests folder, is not fixed: md lists it and stderr always says how many there are. None of these affects the exit code. An entry of `introduced` or `resolved` with `unconfirmed: true` may be an older finding, because not every check finished on the other side: md marks it and counts it in the headline, and stderr says how many there are. Control characters in server text are removed. `rafter get` renders these scans the same way.
+
+**Exit codes.** `rafter run` takes only `--format json` or `md` for these scans, since the exit code depends on fields other formats cannot carry. `rafter get` writes another format as the server sent it, exits `0` unless the scan failed, and says on stderr that the exit code does not judge the result. Otherwise the codes are the same in both formats, with `--quiet`, and from `rafter get`, which takes neither `--fail-on` nor `--allow-partial`. The first row that applies wins.
+
+| Result | Exit |
+|--------|------|
+| `rafter get` on a scan still in progress | `0` |
+| Failed with no units | `1`, or `2` for the refusals above |
+| Introduces a confirmed finding at or above `--fail-on`, complete or not | `1` |
+| `--fail-on` given, and the payload does not list every introduced finding | `6` |
+| Incomplete, and no comparison is `compared` or `partial`, or no commit other than a base completed | `6` |
+| Incomplete | `6`, or `0` with `--allow-partial` |
+| Complete | `0` |
+
+A scan is incomplete when its `status` is anything but `completed`; when it or a unit has a `partial` other than `false`; when `warning_code` is `SCAN_PARTIAL` or `missing_scanners` is not empty; when a unit is not `completed`, or none is listed; when a comparison is not `compared`, or none is listed; when `introduced` is missing, is shorter than `comparison_summary.introduced` says or has entries where that says `0`, or differs in length from `vulnerabilities` (the summary counts one package upgrade once, while the lists name each of its vulnerabilities); or when any introduced or resolved finding is `unconfirmed`. stderr always warns about it, names the scanners in `missing_scanners` (of the scan or its units), and on exit `6` names `--allow-partial`, or says that nothing was compared.
+
+`--fail-on` reads `severity_label` before `severity`. `error` with no more precise label counts as critical, `info` counts as `low`, and an unknown severity always counts. In a `range` or `commits` scan, a finding that a later commit resolves (`resolved_in`) does not count when its `category` is `code` or `dependency`. A secret still counts, since it is in the history, and so does a finding of unknown category. A finding with `unconfirmed: true` never counts; only the literal `true` marks one. `--fail-on` cannot be combined with `--skip-interactive`, except as `never`.
 
 **Plus-scan approval gate.** Plus scans spend credits, so an agent running one unprompted can burn a user's balance. Set `scan.plus_requires_approval: true` (in project `.rafter.yml` or global `~/.rafter/config.json`) to require explicit confirmation before any `--mode plus` scan. Default is **off** — existing behavior is unchanged unless enabled. When on:
 - With a TTY: rafter prompts `[y/N]` before submitting.
@@ -99,7 +160,7 @@ Trigger a new security scan for a repository.
 
 #### Scan request body (provider fields)
 
-The scan request `POST` body always contains `repository_name`, `branch_name`, and `scan_mode` (plus `github_token` when a PAT is supplied). Two **optional, additive** fields extend it for non-GitHub remotes:
+The scan request `POST` body of a branch scan always contains `repository_name`, `branch_name`, and `scan_mode` (plus `github_token` when a PAT is supplied). Two **optional, additive** fields extend it for non-GitHub remotes:
 
 | Field | Type | When sent |
 |-------|------|-----------|
@@ -140,7 +201,7 @@ A completed scan that the API marks `partial: true` or `warning_code: "SCAN_PART
 
 #### Error messages
 
-Errors that `rafter run`, `rafter get` (with or without `--interactive`) and `rafter usage` report through the shared formatter go to stderr as `[ERROR] <message>` in agent mode (`-a`) and as a red `✗ <message>` otherwise; the Python runtime escapes server-supplied text so bracketed content prints literally. An HTTP failure described by the shared HTTP helper generally reads `HTTP <status> — <detail>`, where `<detail>` is the `error` field of a JSON response body when present and otherwise the body itself, flattened to one line and truncated to 200 characters. Exit codes are those listed under [Exit Codes](#exit-codes); the formatting does not change them. Not every error path uses this format: `rafter run` handles HTTP 403 errors through the shared 403 handler, which prints `Error: …` and exits with code `4`. In contrast, `rafter get` and `rafter usage` handle HTTP 403 errors through their general error paths, using the shared formatter and exiting with code `1`. A multi-line message such as the poll give-up message carries the prefix on its first line only. Both runtimes.
+Errors that `rafter run`, `rafter get` (with or without `--interactive`) and `rafter usage` report through the shared formatter go to stderr as `[ERROR] <message>` in agent mode (`-a`) and as a red `✗ <message>` otherwise; the Python runtime escapes server-supplied text so bracketed content prints literally. An HTTP failure described by the shared HTTP helper generally reads `HTTP <status> — <detail>`, where `<detail>` is the `error` field of a JSON response body when present and otherwise the body itself, flattened to one line and truncated to 200 characters. An answer with a success status that is not a JSON object is an error, exit `1`. Exit codes are those listed under [Exit Codes](#exit-codes); the formatting does not change them. Not every error path uses this format: `rafter run` handles HTTP 403 errors through the shared 403 handler, which prints `Error: …` and exits with code `4`. In contrast, `rafter get` and `rafter usage` handle HTTP 403 errors through their general error paths, using the shared formatter and exiting with code `1`. A multi-line message such as the poll give-up message carries the prefix on its first line only. Both runtimes.
 
 #### Poll-loop retry contract
 
@@ -1267,7 +1328,7 @@ PostToolUse hook handler. Reads tool output from stdin, redacts any secrets foun
 
 ### rafter mcp serve [OPTIONS]
 
-Start MCP server over stdio transport. Exposes 11 tools and 3 resources.
+Start MCP server over stdio transport. Exposes 13 tools and 3 resources.
 
 - `--transport <type>` — transport type (currently only `stdio`, default: `stdio`)
 
@@ -1286,6 +1347,8 @@ Start MCP server over stdio transport. Exposes 11 tools and 3 resources.
 | `sites_scan` | Trigger a re-scan of an existing Rafter Site | exactly one of `projectId` or `url` (string); optional: `sections` (string[]) |
 | `sites_list` | List Rafter Sites registered for monitoring, paginated | none (optional: `limit`, `offset`, `include_archived`) |
 | `sites_get` | Get a Rafter Site's status, latest scan run, and findings summary | `id` (string) |
+| `remote_scan` | Start a remote scan and return the server's reply without waiting | `repository` (string) and exactly one of `branch` (string), `pull_request` (integer), `base` + `head` (strings), `commits` (string[]), `range` (`<base>..<head>`); optional: `mode` (`fast` or `plus`) |
+| `remote_scan_get` | Get the status and findings of a remote scan | `scan_id` (string) |
 
 **`scan_secrets` inputs:**
 - `path` (required) — file or directory path to scan
@@ -1327,6 +1390,8 @@ The block is absent when nothing was suppressed.
 **Sites tools** (`sites_create`, `sites_scan`, `sites_list`, `sites_get`) call the same `https://rafter.so/api/static/sites*` backend as the `rafter sites` CLI commands below — see that section for request/response shapes and error semantics. Unlike CLI commands, these tools have no `--api-key` flag: the key resolves from `RAFTER_API_KEY` or the stored `backend.apiKey` config value. A missing or rejected key returns a normal tool error (`isError: true`) rather than exiting the process, so one tool call failing never takes the rest of the MCP server down.
 
 **`sites_scan` inputs:** exactly one of `projectId` or `url` is required — providing both, or neither, is a tool error. `sections` (optional, string[]) restricts the scan to a subset of `flight`, `security`, `dns`; omit to run all.
+
+**Remote scan tools** (`remote_scan`, `remote_scan_get`) take arguments of exactly the types above, with `null` meaning not given. They use the same requests, checks and refusals as `rafter run`, and resolve the API key as the Sites tools do. Every target except `branch` needs a server that supports it (see "Pull request and commit scans"). `mode: plus` is refused when `scan.plus_requires_approval` is on, since the tool cannot ask for approval. `remote_scan_get` returns the JSON payload as the server sent it.
 
 #### MCP Resources
 

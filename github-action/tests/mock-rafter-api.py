@@ -51,6 +51,12 @@ Env:
                 (default COMPLETE_AFTER + 1, so the poll loop sees one healthy
                 "completed" and the RESULTS fetch gets the shaped body).
                 md/sarif fetches are never shaped.
+  POST_STATUS, POST_BODY   answer to the scan request (default 200 and a scan id)
+  JSON_BODY      JSON body of every GET once the scan is done, poll included
+  RESULTS_BODY   the same, from GET SHAPE_FROM on, so the poll sees JSON_BODY
+  MD_STATUS, MD_BODY, SARIF_STATUS, SARIF_BODY   answers to format=md and sarif
+  REQUEST_LOG    file that receives one line per request that carries an API key:
+                 method, path, body. Editors and port scanners send others.
 """
 import json
 import os
@@ -70,6 +76,9 @@ COMPLETE_AFTER = int(os.environ.get("COMPLETE_AFTER", str(FAIL_ON)))
 RESULTS_SHAPE = os.environ.get("RESULTS_SHAPE", "ok")
 SHAPE_FROM = int(os.environ.get("SHAPE_FROM", str(COMPLETE_AFTER + 1)))
 
+POST_STATUS = int(os.environ.get("POST_STATUS", "200"))
+REQUEST_LOG = os.environ.get("REQUEST_LOG")
+
 SCAN_ID = "repro-sable-l10k-0001"
 
 # Severities chosen so every count output is pinned to a distinct value:
@@ -84,6 +93,14 @@ state = {"polls": 0}
 
 
 class Handler(BaseHTTPRequestHandler):
+    def _record(self, body=""):
+        if REQUEST_LOG and self.headers.get("x-api-key"):
+            with open(REQUEST_LOG, "a", encoding="utf-8") as log:
+                log.write(f"{self.command} {self.path} {body}\n")
+
+    def _send_override(self, code, body):
+        self._send_raw(code, body.encode(), "application/json")
+
     def _send(self, code, payload, retry_after=None):
         self._send_raw(
             code, json.dumps(payload).encode(), "application/json", retry_after
@@ -117,10 +134,13 @@ class Handler(BaseHTTPRequestHandler):
         if urlparse(self.path).path != "/api/static/scan":
             return self._send(404, {"error": "not found"})
         length = int(self.headers.get("Content-Length") or 0)
-        self.rfile.read(length)
+        self._record(self.rfile.read(length).decode())
+        if "POST_BODY" in os.environ:
+            return self._send_override(POST_STATUS, os.environ["POST_BODY"])
         self._send(200, {"scan_id": SCAN_ID})
 
     def do_GET(self):
+        self._record()
         parsed = urlparse(self.path)
         if parsed.path != "/api/static/scan":
             return self._send(404, {"error": "not found"})
@@ -157,6 +177,15 @@ class Handler(BaseHTTPRequestHandler):
 
         if n < COMPLETE_AFTER:
             return self._send(200, {"scan_id": SCAN_ID, "status": "processing"})
+
+        prefix = fmt.upper()
+        if fmt != "json" and f"{prefix}_BODY" in os.environ:
+            return self._send_override(int(os.environ.get(f"{prefix}_STATUS", "200")),
+                                       os.environ[f"{prefix}_BODY"])
+        if fmt == "json" and "RESULTS_BODY" in os.environ and n >= SHAPE_FROM:
+            return self._send_override(200, os.environ["RESULTS_BODY"])
+        if fmt == "json" and "JSON_BODY" in os.environ:
+            return self._send_override(200, os.environ["JSON_BODY"])
 
         if fmt == "json" and RESULTS_SHAPE != "ok" and n >= SHAPE_FROM:
             return self._send_shaped_results()

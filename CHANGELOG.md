@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`rafter run` can scan a change instead of a branch.** `--pr <number|url|auto>` scans what a GitHub pull request introduces and resolves, `--base`/`--head` compares two branches, `--commit` (repeatable) scans what each commit changes, and `--range <base..head>` scans each commit in a range. `--fail-on <critical|high|medium|low>` exits `1` when the change introduces a finding at or above the level. An incomplete scan of a change exits `6`, unless `--allow-partial` is given. `rafter get` shows these scans the same way. They need a server that supports them; branch scans are unchanged. Both Node and Python.
+- **Two MCP tools, `remote_scan` and `remote_scan_get`**, start a remote scan of a branch, pull request, commits or range, and read its result. A Plus scan is refused when `scan.plus_requires_approval` is on. Both Node and Python.
+- The cloud GitHub Action (`github-action/`) can scan only what a pull request changes: set `scan-target` to `pull-request` or `auto`. Counts and `severity-threshold` then cover introduced findings, and the new outputs are `introduced-count`, `resolved-count`, `suppressed-count`, `unconfirmed-count` and `incomplete`. An incomplete pull request scan fails the check when `severity-threshold` is set, unless `allow-partial` is `true`. The default, `branch`, works as before.
+
+### Fixed
+
+- **An API key with a trailing newline or space works in Python, as it did in Node.** The request used to crash with a traceback that contained the key. A key with characters HTTP cannot carry is now a plain error in both runtimes, and the key is never printed.
+- `rafter run` and `rafter get` report an error when the server answers a status request with something other than a JSON object, such as a login page. Node printed the page and exited `0`; Python crashed.
+
 ### Security
 
 - The PreToolUse hook now scans Claude Code's `NotebookEdit` cells and every `mcp__*` tool's input for secrets, and `agent init --with-claude-code` registers matchers for them. A secret written to a notebook, or sent out through an MCP tool such as a GitHub file push or a Slack message, was not scanned. Rerun `rafter agent init --with-claude-code` to pick up the new matchers.

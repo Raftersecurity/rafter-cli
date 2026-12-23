@@ -133,7 +133,7 @@ describe("MCP Server — tool registration and schema", () => {
 
   it("should register exactly 7 tools", async () => {
     const { tools } = await client.listTools();
-    expect(tools).toHaveLength(11);
+    expect(tools).toHaveLength(13);
   });
 
   it("should expose suppress_finding with correct schema", async () => {
@@ -189,6 +189,8 @@ describe("MCP Server — tool registration and schema", () => {
       "get_doc",
       "list_docs",
       "read_audit_log",
+      "remote_scan",
+      "remote_scan_get",
       "scan_secrets",
       "sites_create",
       "sites_get",
@@ -472,7 +474,7 @@ describe("MCP Server — lifecycle", () => {
 
       // Quick sanity — tools are still listed
       const { tools } = await c.listTools();
-      expect(tools).toHaveLength(11);
+      expect(tools).toHaveLength(13);
 
       await c.close();
       await s.close();

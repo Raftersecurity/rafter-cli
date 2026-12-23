@@ -181,6 +181,32 @@ describe("action.yml — scan script logic", () => {
   });
 });
 
+// ── github-action/action.yml (cloud) ───────────────────────────────────
+
+describe("github-action/action.yml — scan-target", () => {
+  const action: any = yaml.load(fs.readFileSync(path.join(ROOT, "github-action/action.yml"), "utf-8"));
+
+  it("scans the branch unless told otherwise", () => {
+    expect(action.inputs["scan-target"]).toMatchObject({ required: false, default: "branch" });
+  });
+
+  it("keeps event values out of script text", () => {
+    // The runner pastes ${{ }} into the script before bash parses it, so an
+    // event value there is code. runner.temp, action_path and repository are safe.
+    const safe = new Set(["runner.temp", "github.action_path", "github.repository"]);
+    const used = action.runs.steps.flatMap((s: any) =>
+      [...String(s.run ?? "").matchAll(/\$\{\{\s*(.*?)\s*\}\}/g)].map((m) => m[1]),
+    );
+    expect(used).toContain("runner.temp");
+    expect(used.filter((e: string) => !safe.has(e))).toEqual([]);
+  });
+
+  it("uploads pull request SARIF under a category no branch scan uses", () => {
+    const uploads = action.runs.steps.filter((s: any) => String(s.uses).includes("upload-sarif"));
+    expect(uploads.map((s: any) => s.with.category)).toEqual(["rafter-security-scan", "rafter-pull-request-scan"]);
+  });
+});
+
 // ── Workflow file validation ───────────────────────────────────────────
 
 describe("workflow files — YAML validity", () => {

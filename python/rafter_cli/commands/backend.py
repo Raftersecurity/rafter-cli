@@ -5,6 +5,7 @@ import json
 import re
 import sys
 import time
+from typing import List
 
 import requests
 import typer
@@ -21,13 +22,34 @@ from ..utils.api import (
     EXIT_GENERAL_ERROR,
     EXIT_QUOTA_EXHAUSTED,
     EXIT_SCAN_NOT_FOUND,
-    EXIT_SUCCESS,
     handle_403,
+    request_error_text,
     resolve_key,
     write_payload,
 )
 from ..utils.formatter import fmt as output_fmt, is_agent_mode, print_stderr
 from ..utils.git import _run, branch_from_env, detect_repo, remote_branch_sha
+from .commit_target import (
+    ALLOW_PARTIAL_OPTION,
+    BASE_OPTION,
+    COMMIT_OPTION,
+    FAIL_ON_OPTION,
+    HEAD_OPTION,
+    PR_OPTION,
+    RANGE_OPTION,
+    TargetError,
+    TargetOpts,
+    clean,
+    describe_submit_failure,
+    has_target,
+    printable,
+    resolve_target,
+    response_body,
+    single,
+    target_ignored,
+    whole,
+)
+from .target_report import TargetGate, is_fail_on, is_judged_format, is_target_scan, report_target_scan, skipped_merges
 
 
 def _plus_approval_gate_enabled() -> bool:
@@ -286,7 +308,8 @@ class _FailureBudget:
     wall-clock deadline, so that loop would never end.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, show=str) -> None:
+        self._show = show
         self.consecutive = 0
         self.total = 0
         self.last = ""
@@ -300,7 +323,7 @@ class _FailureBudget:
     ) -> int:
         self.consecutive += 1
         self.total += 1
-        self.last = detail
+        self.last = self._show(detail)
         self.last_reached_server = reached_server
         self.last_rate_limited = rate_limited
         return self.consecutive
@@ -340,6 +363,9 @@ def _poll_until_readable(
             )
             # Any 2xx is a success, matching the Node runtime's axios default.
             if 200 <= resp.status_code < 300:
+                # A login page or a proxy's text is not a result, whatever its status code.
+                if not isinstance(response_body(resp), dict):
+                    raise PollFatalError("The server's answer is not a scan result: it is not a JSON object.")
                 budget.reset()
                 return resp
             # Non-None only for a 429 that carried a usable Retry-After — the
@@ -358,7 +384,7 @@ def _poll_until_readable(
             reached_server = True
         except requests.RequestException as e:
             # Transport error (DNS, reset, timeout) — as retryable as a 5xx.
-            detail = _truncate(str(e))
+            detail = _truncate(request_error_text(e))
             reached_server = False
             retry_after = None
 
@@ -416,9 +442,10 @@ def _print_error(message: str) -> None:
 
 
 def _handle_scan_status_interactive(
-    scan_id: str, headers: dict, fmt: str, quiet: bool
+    scan_id: str, headers: dict, fmt: str, quiet: bool, gate: "TargetGate | None" = None
 ) -> int:
-    budget = _FailureBudget()
+    show = str if gate is None else printable
+    budget = _FailureBudget(show)
 
     # First poll. A 404 here really does mean "no such scan" — do not retry it.
     # Transient 5xx IS retried, so that the `rafter get <id>` this command
@@ -431,14 +458,17 @@ def _handle_scan_status_interactive(
         if e.status_code == 404:
             _print_error(f"Scan '{scan_id}' not found")
             raise typer.Exit(code=EXIT_SCAN_NOT_FOUND)
-        _print_error(str(e))
+        _print_error(show(str(e)))
         raise typer.Exit(code=EXIT_GENERAL_ERROR)
     except PollGaveUpError as e:
-        _print_error(str(e))
+        _print_error(show(str(e)))
         raise typer.Exit(code=EXIT_GENERAL_ERROR)
 
     data = poll.json()
     status = data.get("status")
+
+    def show_status() -> str:
+        return clean(status) if gate is not None or is_target_scan(data) else str(status)
 
     if status in IN_PROGRESS:
         if not quiet:
@@ -453,30 +483,35 @@ def _handle_scan_status_interactive(
                     scan_id, headers, fmt, quiet, budget, scan_exists=True
                 )
             except (PollGaveUpError, PollFatalError) as e:
-                _print_error(str(e))
+                _print_error(show(str(e)))
                 raise typer.Exit(code=EXIT_GENERAL_ERROR)
             data = poll.json()
             status = data.get("status")
             if status == "completed":
                 if not quiet:
                     print("Scan completed!", file=sys.stderr)
-                _warn_if_partial(data)
-                return write_payload(data, fmt, quiet)
+                return _report_scan(data, fmt, quiet, gate)
             elif status == "failed":
-                _report_failed_scan(data, fmt)
+                return _report_scan(data, fmt, quiet, gate)
         if not quiet:
-            print(f"Scan status: {status}", file=sys.stderr)
+            print(f"Scan status: {show_status()}", file=sys.stderr)
     elif status == "completed":
         if not quiet:
             print("Scan completed!", file=sys.stderr)
-        _warn_if_partial(data)
-        return write_payload(data, fmt, quiet)
-    elif status == "failed":
-        _report_failed_scan(data, fmt)
-    else:
+    elif status != "failed":
         if not quiet:
-            print(f"Scan status: {status}", file=sys.stderr)
+            print(f"Scan status: {show_status()}", file=sys.stderr)
 
+    return _report_scan(data, fmt, quiet, gate)
+
+
+def _report_scan(data: dict, fmt: str, quiet: bool, gate: "TargetGate | None" = None) -> int:
+    """Print a scan payload, with its failure or gaps. Exits when the scan failed
+    or is a pull request or commit scan, whose result decides the exit code."""
+    if gate is not None or is_target_scan(data):
+        raise typer.Exit(code=report_target_scan(data, fmt, quiet, gate))
+    if data.get("status") == "failed":
+        _report_failed_scan(data, fmt)
     _warn_if_partial(data)
     return write_payload(data, fmt, quiet)
 
@@ -521,9 +556,27 @@ def _do_remote_scan(
     provider: "str | None" = None,
     repo_url: "str | None" = None,
     yes: bool = False,
+    pr: "list[str] | str | None" = None,
+    base: "list[str] | str | None" = None,
+    head: "list[str] | str | None" = None,
+    commit: "list[str] | None" = None,
+    range_: "list[str] | str | None" = None,
+    fail_on: "list[str] | str | None" = None,
+    allow_partial: bool = False,
 ) -> None:
     """Shared implementation for remote backend scan — used by both `rafter run` and `rafter scan`."""
     import os as _os
+
+    try:
+        # sable-aytn — a pull request, diff, commit list or range instead of a branch.
+        target_opts = TargetOpts(
+            repo, branch, provider, repo_url, quiet,
+            single("--pr", pr), single("--base", base), single("--head", head), commit or None, single("--range", range_),
+        )
+        fail_on = single("--fail-on", fail_on)
+    except TargetError as e:
+        print(str(e), file=sys.stderr)
+        raise typer.Exit(code=EXIT_SCAN_NOT_FOUND)
 
     # sable-9ddf — gate paid Plus scans before doing any work (key resolution,
     # repo detection, or the billable API call).
@@ -531,6 +584,11 @@ def _do_remote_scan(
 
     key = resolve_key(api_key)
     gh_token = github_token or _os.environ.get("RAFTER_GITHUB_TOKEN")
+
+    if has_target(target_opts) or fail_on is not None or allow_partial:
+        _do_target_scan(target_opts, key, gh_token, mode, fmt, skip_interactive, "never" if fail_on is None else fail_on, allow_partial)
+        return
+
     try:
         repo_slug, branch_name, detected_provider, detected_repo_url = detect_repo(repo, branch)
     except RuntimeError as e:
@@ -607,6 +665,63 @@ def _do_remote_scan(
     _handle_scan_status_interactive(scan_id, headers, fmt, quiet)
 
 
+def _do_target_scan(
+    opts: TargetOpts,
+    key: str,
+    gh_token: "str | None",
+    mode: str,
+    fmt: str,
+    skip_interactive: bool,
+    fail_on: str,
+    allow_partial: bool,
+) -> None:
+    """A pull request, diff, commit list or commit range scan (sable-aytn)."""
+    try:
+        if not has_target(opts):
+            raise TargetError("--fail-on and --allow-partial need --pr, --base/--head, --commit or --range.")
+        if not is_fail_on(fail_on):
+            raise TargetError(f'--fail-on takes critical, high, medium, low or never, not "{fail_on}".')
+        if fail_on != "never" and skip_interactive:
+            raise TargetError("--fail-on needs the finished scan, so it cannot be used with --skip-interactive.")
+        if not is_judged_format(fmt):
+            raise TargetError(f'--format takes json or md with a pull request or commit scan, not "{fmt}".')
+        repo, target = resolve_target(opts)
+    except TargetError as e:
+        print(str(e), file=sys.stderr)
+        raise typer.Exit(code=EXIT_SCAN_NOT_FOUND)
+
+    headers = {"x-api-key": key, "Content-Type": "application/json"}
+    body = {"repository_name": repo, "scan_mode": mode, **target}
+    if gh_token:
+        body["github_token"] = gh_token
+    try:
+        resp = api_post(api_url("static/scan"), headers=headers, json=body, timeout=API_TIMEOUT)
+    except requests.RequestException as e:
+        _print_error(_truncate(request_error_text(e)))
+        raise typer.Exit(code=EXIT_GENERAL_ERROR)
+
+    data = response_body(resp)
+    if not 200 <= resp.status_code < 300:
+        message, exit_code = describe_submit_failure(resp.status_code, data, True)
+        print(message, file=sys.stderr)
+        raise typer.Exit(code=exit_code)
+    ignored = target_ignored(data)
+    if ignored:
+        print(ignored, file=sys.stderr)
+        raise typer.Exit(code=EXIT_GENERAL_ERROR)
+
+    if not opts.quiet:
+        print(f"Scan ID: {clean(data['scan_id'])}", file=sys.stderr)
+        if whole(data.get("scans_charged")) is not None:
+            print(f"Scans charged: {whole(data['scans_charged'])}", file=sys.stderr)
+    if skip_interactive:
+        merges = skipped_merges(data)
+        if merges:
+            print(merges, file=sys.stderr)
+        return
+    _handle_scan_status_interactive(data["scan_id"], headers, fmt, opts.quiet, TargetGate(fail_on, allow_partial))
+
+
 def register_backend_commands(app: typer.Typer) -> None:
     """Register run/get/usage on the root typer app."""
 
@@ -622,10 +737,18 @@ def register_backend_commands(app: typer.Typer) -> None:
         repo_url: str = typer.Option(None, "--repo-url", help="full https clone URL for non-github remotes (default: auto-detected)"),
         skip_interactive: bool = typer.Option(False, "--skip-interactive", help="do not wait for scan to complete"),
         yes: bool = typer.Option(False, "--yes", "-y", help="confirm a paid Plus scan without prompting (when scan.plus_requires_approval is on)"),
+        pr: List[str] = PR_OPTION,
+        base: List[str] = BASE_OPTION,
+        head: List[str] = HEAD_OPTION,
+        commit: List[str] = COMMIT_OPTION,
+        range_: List[str] = RANGE_OPTION,
+        fail_on: List[str] = FAIL_ON_OPTION,
+        allow_partial: bool = ALLOW_PARTIAL_OPTION,
         quiet: bool = typer.Option(False, "--quiet", help="suppress status messages"),
     ):
         """Trigger a security scan."""
-        _do_remote_scan(repo, branch, api_key, fmt, skip_interactive, quiet, mode, github_token=github_token, provider=provider, repo_url=repo_url, yes=yes)
+        _do_remote_scan(repo, branch, api_key, fmt, skip_interactive, quiet, mode, github_token=github_token, provider=provider, repo_url=repo_url, yes=yes,
+                        pr=pr, base=base, head=head, commit=commit, range_=range_, fail_on=fail_on, allow_partial=allow_partial)
 
     @app.command()
     def get(
@@ -655,10 +778,7 @@ def register_backend_commands(app: typer.Typer) -> None:
                 _print_error(str(e))
                 raise typer.Exit(code=EXIT_GENERAL_ERROR)
             data = resp.json()
-            if data.get("status") == "failed":
-                _report_failed_scan(data, fmt)
-            _warn_if_partial(data)
-            return write_payload(data, fmt, quiet)
+            return _report_scan(data, fmt, quiet)
 
         _handle_scan_status_interactive(scan_id, headers, fmt, quiet)
 

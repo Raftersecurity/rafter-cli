@@ -188,18 +188,18 @@ export interface DetectedRepo {
 const AUTO_DETECT_FAILURE =
   "Could not auto-detect Git repository. Please pass --repo and --branch explicitly.";
 
-export function detectRepo(opts: { repo?: string; branch?: string; quiet?: boolean }): DetectedRepo {
+export function detectRepo(opts: { repo?: string; branch?: string; quiet?: boolean; repoOnly?: boolean }): DetectedRepo {
   // Both explicit — return them as-is. No provider/repo_url is inferred here;
   // the caller's --provider/--repo-url flags fill that in when needed.
   if (opts.repo && opts.branch) return { repo: opts.repo, branch: opts.branch };
   const repoEnv = process.env.GITHUB_REPOSITORY || process.env.CI_REPOSITORY;
   const branchEnv = process.env.GITHUB_REF_NAME || process.env.CI_COMMIT_BRANCH || process.env.CI_BRANCH;
   let repoSlug = opts.repo || repoEnv;
-  let branch = opts.branch || branchEnv;
+  let branch = opts.repoOnly ? undefined : opts.branch || branchEnv;
   let provider: Provider | undefined;
   let repoUrl: string | undefined;
 
-  if (repoSlug && branch) {
+  if (repoSlug && (branch || opts.repoOnly)) {
     return { repo: repoSlug, branch, provider, repo_url: repoUrl };
   }
 
@@ -233,13 +233,13 @@ export function detectRepo(opts: { repo?: string; branch?: string; quiet?: boole
     repoUrl = inferred.repoUrl;
   }
 
-  const localBranch = repoFromOrigin && !branch;
-  if (!branch) {
+  const localBranch = repoFromOrigin && !branch && !opts.repoOnly;
+  if (!branch && !opts.repoOnly) {
     branch = safeBranch(git);
   }
 
   if ((!opts.repo || !opts.branch) && !opts.quiet) {
-    console.error(`Repo auto-detected: ${repoSlug} @ ${branch} (note: scanning remote)`);
+    console.error(`Repo auto-detected: ${repoSlug}${branch ? ` @ ${branch}` : ""} (note: scanning remote)`);
   }
   return { repo: repoSlug, branch, provider, repo_url: repoUrl, local_branch: localBranch };
 }
