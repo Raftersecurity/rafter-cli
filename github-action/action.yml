@@ -8,7 +8,7 @@ branding:
 
 inputs:
   api-key:
-    description: 'Your Rafter API key (from rafter.so/dashboard/settings)'
+    description: 'Your Rafter API key (from rafter.so/account)'
     required: true
   scan-mode:
     description: 'Scan mode: "fast" for quick scans, "plus" for comprehensive analysis'
@@ -55,8 +55,8 @@ outputs:
     description: 'Number of low/note findings'
     value: ${{ steps.results.outputs.low_count }}
   status:
-    description: 'Scan status: completed, failed, timeout, unreadable (the scan may have finished but its report could not be read), rate-limited (the API throttled us until the retry budget ran out), or unreachable (the Rafter API could not be contacted)'
-    value: ${{ steps.results.outputs.status || steps.poll.outputs.status }}
+    description: 'Scan status: completed, skipped (a fork or Dependabot run that cannot be scanned), failed, timeout, unreadable (the scan may have finished but its report could not be read), rate-limited (the API throttled us until the retry budget ran out), or unreachable (the Rafter API could not be contacted)'
+    value: ${{ steps.results.outputs.status || steps.poll.outputs.status || steps.scan.outputs.status }}
 
 runs:
   using: 'composite'
@@ -77,7 +77,44 @@ runs:
         # in a shell that could read the key.
         GH_REPOSITORY: ${{ github.repository }}
         GH_BRANCH: ${{ github.head_ref || github.ref_name }}
+        PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        SEVERITY_THRESHOLD: ${{ inputs.severity-threshold }}
       run: |
+        if ! command -v jq >/dev/null 2>&1; then
+          echo "::error::This runner has no 'jq'. Install it (for example: apt-get install -y jq) and re-run."
+          exit 1
+        fi
+
+        SERVER="${GITHUB_SERVER_URL:-https://github.com}"
+        if [ "$SERVER" != "https://github.com" ]; then
+          echo "::error::This action scans github.com repositories, and this job runs on ${SERVER}. Use 'rafter run' for GitLab, Gitea or Bitbucket, or 'uses: Raftersecurity/rafter-cli@v1' to scan on the runner."
+          exit 1
+        fi
+
+        # A run that cannot be scanned must say so. A gating run fails, so that
+        # opening a fork is not a way past the check.
+        CANNOT=""
+        if [ -n "$PR_HEAD_REPO" ] && [ "$PR_HEAD_REPO" != "$GH_REPOSITORY" ]; then
+          CANNOT="This pull request comes from a fork. Rafter scans branches of ${GH_REPOSITORY} and cannot see the fork's code."
+        elif [ -z "$RAFTER_API_KEY" ] && [ "${GITHUB_ACTOR:-}" = "dependabot[bot]" ]; then
+          CANNOT="Dependabot runs get no Actions secrets. Add RAFTER_API_KEY as a Dependabot secret."
+        fi
+        if [ -n "$CANNOT" ]; then
+          if [ "$SEVERITY_THRESHOLD" = "none" ]; then
+            echo "::warning::NOT SCANNED. ${CANNOT}"
+            echo "status=skipped" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "::error::NOT SCANNED. ${CANNOT}"
+          echo "::error::severity-threshold is set, so this check does not pass unscanned code. To skip the job instead, give it an 'if:' condition."
+          exit 1
+        fi
+
+        if [ -z "$RAFTER_API_KEY" ]; then
+          echo "::error::No Rafter API key. Create one at https://rafter.so/account, add it as a repository secret named RAFTER_API_KEY, and pass it as 'api-key: \${{ secrets.RAFTER_API_KEY }}'."
+          exit 1
+        fi
+
         # --fail-with-body: non-2xx → body printed to stdout AND exit nonzero.
         # We capture body+status separately so future failures self-explain
         # (instead of just "curl exit 22"). API key never echoed.
@@ -115,10 +152,15 @@ runs:
           else
             echo "Server response: $(printf '%s' "$RESPONSE" | tr -d '\r\n' | cut -c1-500)"
           fi
+          case "$HTTP_CODE" in
+            401) echo "::error::Check the RAFTER_API_KEY secret; keys are managed at https://rafter.so/account." ;;
+            403) echo "::error::Check your plan's remaining scans and that the key has 'Read & Scan' scope: https://rafter.so/account" ;;
+            429|5??) echo "::error::Nothing was scanned. Re-run the job in a few minutes." ;;
+          esac
           exit 1
         fi
 
-        SCAN_ID=$(echo "$RESPONSE" | jq -r '.scan_id // empty')
+        SCAN_ID=$(echo "$RESPONSE" | jq -r '.scan_id // empty' 2>/dev/null || true)
         # $GITHUB_OUTPUT is a key=value file: a newline in a server-controlled
         # scan_id forges arbitrary step outputs, including status=completed.
         # It also reaches ::error:: annotations and a request URL.
@@ -129,7 +171,7 @@ runs:
             ;;
         esac
         if [ -z "$SCAN_ID" ]; then
-          ERROR=$(echo "$RESPONSE" | jq -r '.error // "Unknown error triggering scan"' | tr -d '\r\n' | cut -c1-200)
+          ERROR=$(echo "$RESPONSE" | jq -r '.error // "the response was not from the Rafter API"' 2>/dev/null | tr -d '\r\n' | cut -c1-200 || echo "the response was not from the Rafter API")
           echo "::error::Failed to trigger scan (HTTP ${HTTP_CODE}): ${ERROR}"
           exit 1
         fi
@@ -139,6 +181,7 @@ runs:
 
     - name: Wait for scan completion
       id: poll
+      if: steps.scan.outputs.status != 'skipped'
       shell: bash
       env:
         RAFTER_API_KEY: ${{ inputs.api-key }}
@@ -235,6 +278,11 @@ runs:
             esac
           fi
           rm -f "$BODY_FILE" "$HDR_FILE"
+          if [ "$HTTP_CODE" -ge 200 ] && [ "$HTTP_CODE" -lt 300 ] \
+             && ! printf '%s' "$RESPONSE" | jq -e 'type == "object"' >/dev/null 2>&1; then
+            RESPONSE='{"error":"the response was not from the Rafter API"}'
+            HTTP_CODE=502
+          fi
 
           if [ "$HTTP_CODE" -ge 500 ] || [ "$HTTP_CODE" -eq 408 ] || [ "$HTTP_CODE" -eq 404 ] \
              || { [ "$HTTP_CODE" -eq 429 ] && [ -n "$RETRY_AFTER" ]; }; then
@@ -302,7 +350,8 @@ runs:
         done
 
         if [ "$STATUS" = "failed" ]; then
-          echo "::error::Rafter scan failed"
+          REASON=$(printf '%s' "$RESPONSE" | jq -r '[.error, .action_url] | map(select(type == "string")) | join(" ")' | tr -d '\r\n' | cut -c1-500)
+          echo "::error::Rafter scan failed${REASON:+: $REASON}"
           echo "status=failed" >> "$GITHUB_OUTPUT"
           exit 1
         elif [ "$STATUS" != "completed" ]; then
@@ -316,6 +365,7 @@ runs:
 
     - name: Fetch results
       id: results
+      if: steps.scan.outputs.status != 'skipped'
       shell: bash
       env:
         RAFTER_API_KEY: ${{ inputs.api-key }}
@@ -450,16 +500,27 @@ runs:
         echo "medium_count=${MEDIUM_COUNT}" >> "$GITHUB_OUTPUT"
         echo "low_count=${LOW_COUNT}" >> "$GITHUB_OUTPUT"
         echo "status=completed" >> "$GITHUB_OUTPUT"
+        if jq -e '.partial == true' "$RESULTS" >/dev/null; then
+          echo "partial=true" >> "$GITHUB_OUTPUT"
+          echo "::warning::PARTIAL SCAN: some scanners did not finish, so findings may be missing. Do not treat this result as clean."
+        fi
 
         echo "Found ${FINDINGS_COUNT} findings (critical: ${CRITICAL_COUNT}, high: ${HIGH_COUNT}, medium: ${MEDIUM_COUNT}, low: ${LOW_COUNT})"
 
     - name: Upload SARIF to GitHub Code Scanning
+      id: sarif
       if: inputs.upload-sarif == 'true' && steps.poll.outputs.status == 'completed'
-      uses: github/codeql-action/upload-sarif@v3
+      uses: github/codeql-action/upload-sarif@v4
       with:
         sarif_file: ${{ runner.temp }}/rafter-results.sarif
         category: rafter-security-scan
       continue-on-error: true
+
+    - name: Explain a failed SARIF upload
+      if: steps.sarif.outcome == 'failure'
+      shell: bash
+      run: |
+        echo "::warning::The scan ran, but its results did not reach the Security tab. The job needs 'security-events: write' (and 'actions: read' in a private repository), and private repositories need GitHub code scanning enabled. Set 'upload-sarif: false' to turn this off."
 
     - name: Comment on PR
       if: inputs.comment-on-pr == 'true' && github.event_name == 'pull_request' && steps.poll.outputs.status == 'completed'
@@ -473,6 +534,7 @@ runs:
         MEDIUM_COUNT: ${{ steps.results.outputs.medium_count }}
         LOW_COUNT: ${{ steps.results.outputs.low_count }}
         SEVERITY_THRESHOLD: ${{ inputs.severity-threshold }}
+        PARTIAL: ${{ steps.results.outputs.partial }}
       run: |
         # Shared with the tests under tests/ — see lib/severity.sh (sable-1drb).
         source "${{ github.action_path }}/lib/severity.sh"
@@ -488,6 +550,11 @@ runs:
         else
           ICON="warning"
           HEADLINE="${FINDINGS_COUNT} security findings detected"
+        fi
+
+        if [ "$PARTIAL" = "true" ]; then
+          ICON="warning"
+          HEADLINE="Partial scan: some scanners did not finish. ${FINDINGS_COUNT} findings so far"
         fi
 
         # Build comment in a file. Using echo/printf (not a heredoc) because
@@ -527,7 +594,10 @@ runs:
           gh api -X DELETE "repos/${{ github.repository }}/issues/comments/${COMMENT_ID}" 2>/dev/null || true
         done
 
-        gh pr comment "${{ github.event.pull_request.number }}" --body-file "$COMMENT_FILE"
+        # Fork, Dependabot and read-only tokens cannot comment; that is not a finding.
+        if ! gh pr comment "${{ github.event.pull_request.number }}" --body-file "$COMMENT_FILE"; then
+          echo "::warning::The scan ran, but the PR comment could not be posted. Give the job 'pull-requests: write', or set 'comment-on-pr: false'."
+        fi
 
     - name: Upload artifacts
       if: steps.results.outputs.status == 'completed'

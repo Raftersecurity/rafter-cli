@@ -23,6 +23,7 @@ on:
 
 permissions:
   contents: read
+  actions: read           # Required for SARIF upload in private repositories
   security-events: write  # Required for SARIF upload
   pull-requests: write    # Required for PR comments
 
@@ -58,7 +59,7 @@ jobs:
 | `high-count` | High severity findings |
 | `medium-count` | Medium severity findings |
 | `low-count` | Low severity findings |
-| `status` | `completed`, `failed`, `timeout`, `unreadable` (the scan may have finished but its report could not be read or parsed), or `unreachable` (the API could not be contacted). Count outputs are only written when `completed` |
+| `status` | `completed`, `skipped`, `failed`, `timeout`, `unreadable` (the scan may have finished but its report could not be read or parsed), or `unreachable` (the API could not be contacted). Count outputs are only written when `completed` |
 
 ## Examples
 
@@ -105,9 +106,17 @@ The default install is report-only — findings show up in PR comments and the S
 
 ## Setup
 
-1. Get your API key from [rafter.so/dashboard/settings](https://rafter.so/dashboard/settings)
+1. Get your API key from [rafter.so/account](https://rafter.so/account)
 2. Add it as a repository secret named `RAFTER_API_KEY`
 3. Add the workflow file to `.github/workflows/`
+
+## Fork and Dependabot pull requests
+
+GitHub gives these runs no secrets, and Rafter cannot read a fork's branches. With `severity-threshold: none` (the default) the action passes with a `NOT SCANNED` warning and `status: skipped`. With a threshold set it fails, so a fork is not a way past the check. To skip the job instead:
+
+```yaml
+if: github.actor != 'dependabot[bot]' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+```
 
 ## Permissions
 
