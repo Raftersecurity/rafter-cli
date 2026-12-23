@@ -122,6 +122,11 @@ function knownProviderForHost(host: string): Provider | null {
   return null;
 }
 
+/** A remote URL fit to print: CI checkouts carry their token in it. */
+function withoutCredential(url: string): string {
+  return url.replace(/^([a-z][a-z0-9+.-]*:\/\/)?[^/]*@/i, "$1");
+}
+
 /**
  * Parse a git remote URL into "owner/repo" format.
  *
@@ -137,13 +142,13 @@ export function parseRemote(url: string): string {
   const parts = splitRemote(url);
   if (!parts) {
     throw new Error(
-      `Could not determine owner/repo from git remote "${url}". ` +
+      `Could not determine owner/repo from git remote "${withoutCredential(url)}". ` +
         "Please pass --repo and --branch explicitly."
     );
   }
   if (!knownProviderForHost(parts.host)) {
     throw new Error(
-      `Unsupported git remote host "${parts.host}" (from "${url}"). ` +
+      `Unsupported git remote host "${parts.host}" (from "${withoutCredential(url)}"). ` +
         "Only GitHub, GitLab, Bitbucket, and Gitea remotes are auto-detected. " +
         "Please pass --repo and --branch explicitly."
     );

@@ -159,6 +159,11 @@ def _known_provider_for_host(host: str) -> str | None:
     return None
 
 
+def _without_credential(url: str) -> str:
+    """A remote URL fit to print: CI checkouts carry their token in it."""
+    return re.sub(r"^([a-z][a-z0-9+.-]*://)?[^/]*@", r"\1", url, flags=re.IGNORECASE)
+
+
 def parse_remote(url: str) -> str:
     """Parse a git remote URL into 'owner/repo' format.
 
@@ -173,13 +178,13 @@ def parse_remote(url: str) -> str:
     parts = _split_remote(url)
     if parts is None:
         raise RuntimeError(
-            f"Could not determine owner/repo from git remote {url!r}. "
+            f"Could not determine owner/repo from git remote {_without_credential(url)!r}. "
             "Please pass --repo and --branch explicitly."
         )
     host, slug = parts
     if _known_provider_for_host(host) is None:
         raise RuntimeError(
-            f"Unsupported git remote host {host!r} (from {url!r}). "
+            f"Unsupported git remote host {host!r} (from {_without_credential(url)!r}). "
             "Only GitHub, GitLab, Bitbucket, and Gitea remotes are "
             "auto-detected. Please pass --repo and --branch explicitly."
         )
