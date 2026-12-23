@@ -184,7 +184,7 @@ export function renderTargetScan(data: any): string {
     return `${count(data, field) ?? "unknown"} ${field}${unconfirmed ? ` (${unconfirmed} unconfirmed)` : ""}`;
   };
   out.push(
-    `${said("introduced")}, ${said("resolved")}, ${count(data, "suppressed") ?? 0} suppressed by .rafter.yml` +
+    `${said("introduced")}, ${said("resolved")}, ${count(data, "suppressed") ?? 0} suppressed by .rafter.yml or a code comment` +
       `${incomplete ? " (INCOMPLETE)" : ""}.`,
     "",
     "This covers only the change. It is not a scan of the whole repository.",
@@ -232,7 +232,7 @@ export function renderTargetScan(data: any): string {
   }
   const suppressed = list(data?.suppressed);
   if (suppressed.length) {
-    out.push("## Suppressed by .rafter.yml", "");
+    out.push("## Suppressed by .rafter.yml or a code comment", "");
     for (const f of suppressed) {
       const sha = short(f?.suppressed_in);
       out.push(findingLine(f, sha ? ` (in ${sha})` : ""));
@@ -277,7 +277,7 @@ export function reportTargetScan(data: any, fmt: string, quiet?: boolean, gate?:
   }
 
   const suppressed = count(data, "suppressed") ?? 0;
-  if (suppressed > 0) console.error(`${suppressed} finding(s) in this change are suppressed by .rafter.yml.`);
+  if (suppressed > 0) console.error(`${suppressed} finding(s) in this change are suppressed by .rafter.yml or a code comment.`);
   const merges = skippedMerges(data);
   if (merges) console.error(merges);
   const unconfirmed = unconfirmedCount(data);

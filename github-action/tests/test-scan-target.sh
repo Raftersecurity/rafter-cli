@@ -269,8 +269,8 @@ pr '{"severity-threshold":"low"}' "$(report '[]' "{\"resolved\":$HIGH,\"comparis
 check "a finding the pull request did not introduce passes" "$(get .exit)" 0
 check "a finding the pull request did not introduce is not counted" "$(output findings-count)" 0
 check "suppressed findings pass, and are counted" "$(output suppressed-count)" 3
-has "suppressed findings are in the comment" "$(get .comment)" 'hides through `.rafter.yml`: 3'
-has "suppressed findings lead the comment" "$(get .comment)" '**No new security findings in this pull request; it hides 3 through `.rafter.yml`**'
+has "suppressed findings are in the comment" "$(get .comment)" 'hides through `.rafter.yml` or a code comment: 3'
+has "suppressed findings lead the comment" "$(get .comment)" '**No new security findings in this pull request; it hides 3 through `.rafter.yml` or a code comment**'
 has "suppressed findings do not get a check mark" "$(get .comment)" ":warning:"
 
 EACH='[{"severity":"error","severity_label":"critical"},{"severity":"error"},{"severity":"HIGH"},{"severity":"error","severity_label":"medium"},{"severity":"warning"},{"severity":"note"},{"severity":"low"},{"severity":"odd"},{}]'
@@ -288,7 +288,7 @@ check "an unknown severity passes threshold none" "$(get .exit)" 0
 has "an unknown severity gets the alarm icon" "$(get .comment)" ":rotating_light:"
 pr '{}' "$(report '[]' '{"comparison_summary":{"introduced":0,"resolved":"2","suppressed":"3","moved":4}}')"
 has "moved findings are in the comment" "$(get .comment)" "moves to another place: 4"
-has "unusable suppressed count is unknown" "$(get .comment)" 'hides through `.rafter.yml`: unknown'
+has "unusable suppressed count is unknown" "$(get .comment)" 'hides through `.rafter.yml` or a code comment: unknown'
 lacks "unusable suppressed count gets no check mark" "$(get .comment)" "white_check_mark"
 has "unusable suppressed count gets a warning icon" "$(get .comment)" "## :warning:"
 check "unusable suppressed count: empty outputs, passes" "$(output suppressed-count)$(output resolved-count)$(get .exit)" 0

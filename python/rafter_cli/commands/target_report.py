@@ -218,7 +218,7 @@ def render_target_scan(data: dict) -> str:
         return f"{'unknown' if n is None else n} {field}{f' ({unconfirmed} unconfirmed)' if unconfirmed else ''}"
 
     out += [
-        f"{said('introduced')}, {said('resolved')}, {_count(data, 'suppressed') or 0} suppressed by .rafter.yml"
+        f"{said('introduced')}, {said('resolved')}, {_count(data, 'suppressed') or 0} suppressed by .rafter.yml or a code comment"
         f"{' (INCOMPLETE)' if incomplete else ''}.",
         "",
         "This covers only the change. It is not a scan of the whole repository.",
@@ -260,7 +260,7 @@ def render_target_scan(data: dict) -> str:
         out.append("")
     suppressed = _entries(data, "suppressed")
     if suppressed:
-        out += ["## Suppressed by .rafter.yml", ""]
+        out += ["## Suppressed by .rafter.yml or a code comment", ""]
         for f in suppressed:
             sha = _short(f.get("suppressed_in"))
             out.append(_finding_line(f, f" (in {sha})" if sha else ""))
@@ -305,7 +305,7 @@ def report_target_scan(data: dict, fmt: str, quiet: bool = False, gate: Optional
 
     suppressed = _count(data, "suppressed") or 0
     if suppressed > 0:
-        print(f"{suppressed} finding(s) in this change are suppressed by .rafter.yml.", file=sys.stderr)
+        print(f"{suppressed} finding(s) in this change are suppressed by .rafter.yml or a code comment.", file=sys.stderr)
     merges = skipped_merges(data)
     if merges:
         print(merges, file=sys.stderr)

@@ -598,7 +598,7 @@ describeBoth("scan targets: markdown", () => {
     expect(r.exit).toBe(0);
     expect(r.stdout).toBe(`# Rafter scan: main (bbbbbbbbbbbb)..aaaaaaaaaaaa
 
-2 introduced, 1 resolved, 1 suppressed by .rafter.yml.
+2 introduced, 1 resolved, 1 suppressed by .rafter.yml or a code comment.
 
 This covers only the change. It is not a scan of the whole repository.
 
@@ -622,7 +622,7 @@ This covers only the change. It is not a scan of the whole repository.
 
 - **warning** r1 a.go:3: t (in aaaaaaaaaaaa)
 
-## Suppressed by .rafter.yml
+## Suppressed by .rafter.yml or a code comment
 
 - **warning** r1 a.go: t (in aaaaaaaaaaaa)
 `);
@@ -631,7 +631,7 @@ This covers only the change. It is not a scan of the whole repository.
 
   it("never shows an incomplete scan as clean", async () => {
     const r = await md(done({ units: [unit("completed", true), { ...unit("failed"), sha: B }] }));
-    expect(r.stdout).toContain("# Rafter scan: pull request #5\n\n0 introduced, 0 resolved, 0 suppressed by .rafter.yml (INCOMPLETE).");
+    expect(r.stdout).toContain("# Rafter scan: pull request #5\n\n0 introduced, 0 resolved, 0 suppressed by .rafter.yml or a code comment (INCOMPLETE).");
     expect(r.stdout).toContain("do not treat this result as clean");
     expect(r.stdout).toContain("| aaaaaaaaaaaa | head | PARTIAL |\n| bbbbbbbbbbbb | head | FAILED |");
     expect((await md({ status: "completed", kind: "diff" })).stdout).toContain("unknown introduced, unknown resolved");
@@ -647,7 +647,7 @@ This covers only the change. It is not a scan of the whole repository.
   it("marks unconfirmed findings and counts them in the headline", async () => {
     const r = await md(done({ kind: "range", introduced: [unconfirmed(), unconfirmed({ resolved_in: B }), found()], resolved: [unconfirmed({ resolved_in: A })] }));
     expect(r.exit).toBe(6);
-    expect(r.stdout).toContain("\n3 introduced (2 unconfirmed), 1 resolved (1 unconfirmed), 0 suppressed by .rafter.yml (INCOMPLETE).\n");
+    expect(r.stdout).toContain("\n3 introduced (2 unconfirmed), 1 resolved (1 unconfirmed), 0 suppressed by .rafter.yml or a code comment (INCOMPLETE).\n");
     expect(r.stdout).toContain(`
 - **error** r1 a.go:3: t (unconfirmed: may be an older finding)
 - **error** r1 a.go:3: t (resolved later in bbbbbbbbbbbb) (unconfirmed: may be an older finding)
@@ -669,14 +669,14 @@ This covers only the change. It is not a scan of the whole repository.
   it("shows the larger of a count and its list", async () => {
     const body = done({ introduced: [found()], suppressed: [found()], comparison_summary: { introduced: 0, resolved: 4, suppressed: 0 } });
     const r = await md(body);
-    expect(r.stdout).toContain("1 introduced, 4 resolved, 1 suppressed by .rafter.yml (INCOMPLETE).");
+    expect(r.stdout).toContain("1 introduced, 4 resolved, 1 suppressed by .rafter.yml or a code comment (INCOMPLETE).");
     expect(r.stderr).toContain("1 finding(s) in this change are suppressed");
   }, TIMEOUT);
 
   it("prints the server's markdown, and says when there are no results yet", async () => {
     const r = await md(done({ markdown: "# From\tthe server\u001b[0m\nok", suppressed: [found()], skipped_merges: [A] }));
     expect(r.stdout).toBe("# From\tthe server[0m\nok\n");
-    expect(r.stderr).toContain("1 finding(s) in this change are suppressed by .rafter.yml.\n1 merge commit(s) were not scanned on their own: aaaaaaaaaaaa.");
+    expect(r.stderr).toContain("1 finding(s) in this change are suppressed by .rafter.yml or a code comment.\n1 merge commit(s) were not scanned on their own: aaaaaaaaaaaa.");
     expect((await md({ status: "processing", kind: "commits", label: "3 commits" })).stdout).toBe("# Rafter scan: 3 commits\n\nStatus: processing. There are no results yet.\n");
   }, TIMEOUT);
 });

@@ -62,7 +62,7 @@ jobs:
 | `low-count` | Low severity findings |
 | `introduced-count` | Pull request scans only: findings the pull request introduces |
 | `resolved-count` | Pull request scans only: findings the pull request resolves |
-| `suppressed-count` | Pull request scans only: findings the pull request hides through `.rafter.yml`. Empty when the server's count is unusable. Never changes whether the check passes |
+| `suppressed-count` | Pull request scans only: findings the pull request hides through `.rafter.yml` or a code comment. Empty when the server's count is unusable. Never changes whether the check passes |
 | `unconfirmed-count` | Pull request scans only: findings that may be older than the pull request, because part of the scan did not finish. No other count includes them |
 | `incomplete` | Pull request scans only: `true` when the scan does not cover the whole pull request, otherwise `false` |
 | `status` | `completed`, `failed`, `timeout`, `unreadable` (the scan may have finished but its report could not be read or parsed), or `unreachable` (the API could not be contacted). Count outputs are only written when `completed` |

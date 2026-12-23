@@ -69,7 +69,7 @@ outputs:
     description: 'Pull request scans only: number of findings the pull request resolves'
     value: ${{ steps.results.outputs.resolved_count }}
   suppressed-count:
-    description: 'Pull request scans only: number of findings the pull request hides through .rafter.yml. Never changes whether the check passes.'
+    description: 'Pull request scans only: number of findings the pull request hides through .rafter.yml or a code comment. Never changes whether the check passes.'
     value: ${{ steps.results.outputs.suppressed_count }}
   unconfirmed-count:
     description: 'Pull request scans only: number of findings that may be older than the pull request, because part of the scan did not finish. No other count includes them, and any of them makes the scan incomplete.'
@@ -707,10 +707,10 @@ runs:
           fi
           if [ -z "$SUPPRESSED_COUNT" ]; then
             if [ "$FINDINGS_COUNT" -eq 0 ]; then ICON="warning"; fi
-            HEADLINE="${HEADLINE}; how many it hides through \`.rafter.yml\` is unknown"
+            HEADLINE="${HEADLINE}; how many it hides through \`.rafter.yml\` or a code comment is unknown"
           elif [ "$SUPPRESSED_COUNT" -gt 0 ]; then
             if [ "$FINDINGS_COUNT" -eq 0 ]; then ICON="warning"; fi
-            HEADLINE="${HEADLINE}; it hides ${SUPPRESSED_COUNT} through \`.rafter.yml\`"
+            HEADLINE="${HEADLINE}; it hides ${SUPPRESSED_COUNT} through \`.rafter.yml\` or a code comment"
           fi
           if [ "$INCOMPLETE" != "false" ]; then
             if [ "$FINDINGS_COUNT" -eq 0 ]; then ICON="warning"; fi
@@ -742,7 +742,7 @@ runs:
             if [ "$UNCONFIRMED_RESOLVED_COUNT" != "0" ]; then UNCONFIRMED_RESOLVED=" (unconfirmed: ${UNCONFIRMED_RESOLVED_COUNT})"; fi
             echo "Findings this pull request resolves: ${RESOLVED_COUNT:-unknown}${UNCONFIRMED_RESOLVED}"
             echo ""
-            echo "Findings this pull request hides through \`.rafter.yml\`: ${SUPPRESSED_COUNT:-unknown}"
+            echo "Findings this pull request hides through \`.rafter.yml\` or a code comment: ${SUPPRESSED_COUNT:-unknown}"
             echo ""
             if [ "$MOVED_COUNT" != "0" ]; then
               echo "Findings this pull request moves to another place: ${MOVED_COUNT:-unknown}"
