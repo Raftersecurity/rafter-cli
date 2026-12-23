@@ -411,6 +411,21 @@ describe("E2E: git --staged scanning", () => {
     expect(r.exitCode).toBe(1);
   });
 
+  // The same driver hid a staged secret from `agent exec`'s commit scan, and
+  // ran its command (sable-5p3z).
+  it("agent exec blocks a staged secret despite a repo diff.external, without running it", () => {
+    const marker = path.join(tmpDir, "driver-ran");
+    fs.writeFileSync(path.join(tmpDir, "driver.sh"), `#!/bin/sh\ntouch '${marker}'\n`, { mode: 0o755 });
+    git(`config diff.external ${path.join(tmpDir, "driver.sh")}`);
+    fs.writeFileSync(path.join(tmpDir, "config.ts"), "const key = 'AKIAIOSFODNN7ABCDEFG';\n");
+    git("add config.ts");
+
+    const r = rafter(["agent", "exec", "git commit -qm c"], { cwd: tmpDir });
+    expect(r.exitCode).not.toBe(0);
+    expect(git("rev-list --all --count")).toBe("1");
+    expect(fs.existsSync(marker)).toBe(false);
+  });
+
   it("exits 0 when staged files are clean", () => {
     fs.writeFileSync(path.join(tmpDir, "clean.ts"), "const x = 42;\n");
     git("add clean.ts");

@@ -2902,7 +2902,8 @@ def exec_cmd(
 
             # surrogateescape: a non-UTF-8 diff is still scanned, not a crash.
             diff = subprocess.run(
-                ["git", "diff", "-U0", "--no-color", "--cached", "--diff-filter=ACMRT"],
+                ["git", "-c", "core.fsmonitor=false", "diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv",
+                 "--cached", "--diff-filter=ACMRT"],
                 capture_output=True, text=True, encoding="utf-8", errors="surrogateescape",
             )
             if diff.returncode != 0:
