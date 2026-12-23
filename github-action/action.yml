@@ -111,7 +111,7 @@ runs:
         fi
 
         if [ -z "$RAFTER_API_KEY" ]; then
-          echo "::error::No Rafter API key. Create one at https://rafter.so/account, add it as a repository secret named RAFTER_API_KEY, and pass it as 'api-key: \${{ secrets.RAFTER_API_KEY }}'."
+          echo "::error::No Rafter API key. Create one at https://rafter.so/account, add it as a repository secret named RAFTER_API_KEY, and pass it to this action as the 'api-key' input."
           exit 1
         fi
 

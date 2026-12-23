@@ -6,6 +6,7 @@ Drives github-action/action.yml against a localhost stand-in for the API.
 """
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -71,6 +72,13 @@ def main():
         if not ok:
             failures.append(label)
             print("     " + log.strip()[-300:].replace("\n", "\n     "))
+
+    # The runner expands every ${{ }} when it loads the action, even inside a
+    # message, and refuses the whole file for a context composites do not have.
+    text = (ROOT / "action.yml").read_text()
+    contexts = set(re.findall(r"\$\{\{[^}]*?\b([a-z]+)\.[A-Za-z_]", text))
+    check("the runner can load the action",
+          contexts <= {"inputs", "github", "steps", "runner", "env", "job"}, str(sorted(contexts)))
 
     trigger = dict(RAFTER_URL=url, SCAN_MODE="fast", GH_REPOSITORY="o/r", GH_BRANCH="main",
                    RAFTER_API_KEY="k", PR_HEAD_REPO="", SEVERITY_THRESHOLD="none")
