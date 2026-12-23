@@ -26,6 +26,9 @@ command_policy:
     - "git push --force"
     - "curl.*\\|.*sh"
 
+  # Require approval when a program is not written out ($CC, $(which x))
+  strict: false
+
 scan:
   # Paths to skip during secret scanning (glob patterns)
   exclude_paths:

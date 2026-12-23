@@ -562,6 +562,7 @@ Node:
       "allowedPatterns": [
         "^DOC_SAFE$"
       ],
+      "strict": false,
       "allowProjectOverride": false
     },
     "outputFiltering": {
@@ -653,7 +654,8 @@ Python:
       "allow_project_override": false,
       "allowed_patterns": [
         "^DOC_SAFE$"
-      ]
+      ],
+      "strict": false
     },
     "output_filtering": {
       "redact_secrets": true,
@@ -725,6 +727,7 @@ additional configured keys; neither table defines a closed JSON Schema.
 | `agent.commandPolicy.blockedPatterns` | `agent.command_policy.blocked_patterns` | array of strings | D/D; blocked-command regexes | U; config schemas |
 | `agent.commandPolicy.requireApproval` | `agent.command_policy.require_approval` | array of strings | D/D; approval-triggering regexes | U; config schemas |
 | `agent.commandPolicy.allowedPatterns` | `agent.command_policy.allowed_patterns` | array of strings | D/D; opt-in allowlist, subject to runtime safety rules | U; config schemas |
+| `agent.commandPolicy.strict` | `agent.command_policy.strict` | boolean | D/D; approval for a program that is not written out | U; config schemas |
 | `agent.commandPolicy.allowProjectOverride` | `agent.command_policy.allow_project_override` | boolean | O/D; owner permission for project policy to loosen command rules | U; config schemas |
 | `agent.outputFiltering` | `agent.output_filtering` | object | D/D; output-filter preferences | U; config schemas |
 | `agent.outputFiltering.redactSecrets` | `agent.output_filtering.redact_secrets` | boolean | D/D; redaction preference | U; config schemas |
@@ -930,6 +933,7 @@ fresh-profile shape:
     "hook_enabled": true,
     "secret_scan_enabled": true,
     "command_policy_enabled": true,
+    "command_policy_strict": false,
     "source": {
       "hook": "default",
       "secret_scan": "default",
@@ -955,6 +959,7 @@ fresh-profile shape:
 | `hook_control.hook_enabled` | boolean | Always | Master hook switch. | U |
 | `hook_control.secret_scan_enabled` | boolean | Always | Effective secret-scanning switch. | U |
 | `hook_control.command_policy_enabled` | boolean | Always | Effective command-policy switch. | U |
+| `hook_control.command_policy_strict` | boolean | Always | Whether strict command mode is on, after the project policy is merged. | U |
 | `hook_control.source` | object | Always | Where each effective switch came from. | U |
 | `hook_control.source.hook` | string | Always | Master switch source: default, global-config, or env. | U |
 | `hook_control.source.secret_scan` | string | Always | Secret-scan switch source. | U |

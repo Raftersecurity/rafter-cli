@@ -394,6 +394,7 @@ command_policy:
   mode: approve-dangerous
   blocked_patterns: ["rm -rf /"]
   require_approval: ["npm publish"]
+  strict: false                 # true: approval for any program not written out
 scan:
   exclude_paths: ["vendor/", "third_party/"]
   custom_patterns:
@@ -406,6 +407,18 @@ audit:
 ```
 
 Policy file values override `~/.rafter/config.json`. Arrays replace (not append).
+
+#### What the command gate does, and strict mode
+
+The command gate (the PreToolUse hook and `rafter agent exec`) recognizes dangerous commands and catches mistakes. It is defense in depth, not containment: a determined or manipulated agent can write a command it does not recognize. For a boundary, run agents in an OS sandbox or a container.
+
+By default the gate judges the command as written, so a program named by a variable or a command substitution (`$CC -o app app.c`, `$(npm bin)/eslint`) runs without a prompt. **Strict mode** asks for approval instead, whenever the program in any part of a command is not written out literally. Dynamic arguments (`ls "$dir"`) still pass. It is off by default, because agents write such commands often: `source "$VENV/bin/activate"` and `eval "$(ssh-agent)"` need approval too.
+
+```sh
+rafter agent config set agent.commandPolicy.strict true   # this machine
+```
+
+or `command_policy.strict: true` in a project's `.rafter.yml`. A project can turn strict mode on, never off. The full rule is in [CLI_SPEC](shared-docs/CLI_SPEC.md#strict-mode).
 
 ### CI/CD Setup
 

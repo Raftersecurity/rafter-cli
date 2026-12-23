@@ -13,6 +13,8 @@ For platforms without hooks, the same classifier is reachable as:
 - `rafter agent exec --dry-run -- <command>` (prints the risk tier and runs nothing; exits 0 allowed, 1 blocked, 2 needs a person's approval)
 - `rafter mcp serve` → MCP tool `evaluate_command`
 
+The gate recognizes dangerous commands and catches mistakes. It is defense in depth, not containment: a determined or manipulated agent can write a command it does not recognize. For a boundary, run the agent in an OS sandbox or a container.
+
 ## Risk Tiers
 
 Every command (Bash-like tool call) gets classified into one of four tiers by `src/core/risk-rules.ts`:
@@ -62,6 +64,8 @@ Three properties keep an allowlist from becoming a hole in the guard rail:
 3. **Chain operators disqualify a match.** Patterns are unanchored, so without
    this `"git push"` would wave through `rm -rf / && git push`. A chained
    command is classified exactly as it would be with no allowlist configured.
+
+**Strict mode.** `command_policy.strict: true` (off by default) requires approval for any command whose program is not written out literally: `$CC -o x x.c`, `$(npm bin)/eslint`, `source "$VENV/bin/activate"`. Dynamic arguments (`ls "$dir"`) pass. When the reason says `Strict mode`, write the program's name or path out and run the command again, or have the user approve it. `allowed_patterns` does not bypass it, and a project can turn it on, never off.
 
 Merge order: project `.rafter.yml` > global config > built-in defaults for most keys — but NOT for `command_policy`, which is a floor. A project policy may tighten command policy and never loosen it: `mode` is accepted only if at least as strict, `blocked_patterns` and `require_approval` are unioned, and `allowed_patterns` — being a grant rather than a restriction — is refused outright unless the machine owner sets `agent.commandPolicy.allowProjectOverride: true` in their global config. Dump the effective merged policy with `rafter policy export`.
 

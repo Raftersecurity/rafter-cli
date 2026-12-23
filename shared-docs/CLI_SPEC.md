@@ -646,6 +646,8 @@ Execute shell command with risk assessment and approval workflow.
 
 Risk tiers: critical (blocked), high (approval required), medium (approval on moderate+), low (allowed).
 
+**What the gate is for.** The command gate (the PreToolUse hook and `rafter agent exec`) recognizes dangerous commands and catches mistakes. It is defense in depth, not containment: a determined or manipulated agent can write a command it does not recognize. For a boundary, run agents in an OS sandbox or a container. `commandPolicy.strict` narrows what it lets through unread; see *Strict mode* under [Policy File](#strict-mode).
+
 **Approval model.** A command that requires approval is approved only by a person at an interactive terminal: the prompt is offered only when stdin is a TTY, and otherwise the command is denied with exit `1` and a message saying so. A piped `yes` is not an approval and no flag stands in for one, because anything an agent can pass, the agent can pass on its own. The machine owner widens policy in `~/.rafter/config.json` (`commandPolicy`), not per call. Both runtimes.
 
 **Rafter's own configuration is protected (rf-vnxs).** These are classified critical, so no policy, mode or allowlist can approve them, and the hook's deny message names rf-vnxs:
@@ -1031,7 +1033,7 @@ Manage agent configuration (dot-notation paths).
 - `rafter agent config get <key>` — read value
 - `rafter agent config set <key> <value>` — write value
 
-Config keys: `agent.riskLevel`, `agent.skills.autoUpdate`, `agent.skills.installOnInit`, `agent.skills.backupBeforeUpdate`, `agent.commandPolicy.mode`, `agent.commandPolicy.blockedPatterns`, `agent.commandPolicy.requireApproval`, `agent.outputFiltering.redactSecrets`, `agent.audit.logAllActions`, `agent.audit.retentionDays`, `agent.audit.logLevel`, `agent.notifications.webhook`, `agent.notifications.minRiskLevel`, `backend.apiKey` (Python: `backend.api_key`).
+Config keys: `agent.riskLevel`, `agent.skills.autoUpdate`, `agent.skills.installOnInit`, `agent.skills.backupBeforeUpdate`, `agent.commandPolicy.mode`, `agent.commandPolicy.blockedPatterns`, `agent.commandPolicy.requireApproval`, `agent.commandPolicy.strict`, `agent.outputFiltering.redactSecrets`, `agent.audit.logAllActions`, `agent.audit.retentionDays`, `agent.audit.logLevel`, `agent.notifications.webhook`, `agent.notifications.minRiskLevel`, `backend.apiKey` (Python: `backend.api_key`).
 
 **Credential handling.** The global config (`~/.rafter/config.json`) is written with `0600` perms (owner-only; the directory is `0700`), and an existing looser-perm file is tightened on the next write. Values under credential-named keys (matching `api_?key`/`token`/`secret`/`password`/`credential`) are **masked** (`abcd****`) anywhere the config is rendered — `config show`, `config get`, the `config set` confirmation echo, and the MCP `get_config` tool + `rafter://config` / `rafter://policy` resources — so a stored key is never printed in cleartext or handed to an MCP client. The value is still stored verbatim on disk (it is a bearer token); the protection is file perms + display redaction.
 
@@ -1128,6 +1130,7 @@ Show agent security status dashboard. Displays config summary, installed integra
     "hook_enabled": true,
     "secret_scan_enabled": true,
     "command_policy_enabled": true,
+    "command_policy_strict": false,
     "source": { "hook": "default", "secret_scan": "default", "command_policy": "default" }
   }
 }
@@ -1138,6 +1141,7 @@ Show agent security status dashboard. Displays config summary, installed integra
 
 `hook_control` reports the runtime hook off-switch (see the *hook off-switch* note
 under `rafter hook pretool`). Each `source` is `default`, `global-config`, or `env`.
+`command_policy_strict` is `commandPolicy.strict` after the project policy is merged; without `--json`, a `Strict mode:  on` line appears only when it is on.
 
 ### rafter agent update [OPTIONS]
 
@@ -1639,6 +1643,10 @@ command_policy:
   # statement separator (`&&`, `||`, `;`, `|`, `&`, or a NEWLINE), so "git push" cannot wave through
   # `rm -rf / && git push`.
   allowed_patterns: ["git push --force-with-lease"]
+  # Default: false. Set true to require approval for any command whose program
+  # is not written out literally. A project file can turn this ON but never OFF.
+  # See Strict mode below.
+  strict: false
 scan:
   exclude_paths: ["vendor/", "third_party/"]
   custom_patterns:
@@ -1679,6 +1687,23 @@ docs:
 ```
 
 Precedence: policy file overrides `~/.rafter/config.json`. Arrays replace, not append.
+
+### Strict mode
+
+`command_policy.strict: true` (`agent.commandPolicy.strict` in `~/.rafter/config.json`) requires approval for a command when a program it runs is not written out literally. It applies in every `mode`, to the PreToolUse hook, `rafter agent exec` and the MCP `evaluate_command` tool alike. Both runtimes.
+
+*Held for approval:*
+- A variable, parameter expansion, command or process substitution, arithmetic, glob, brace list or `$'\…'` escape anywhere in the program word, even when only part of the word is dynamic (`$(npm bin)/eslint`, `./$tool`).
+- The same behind assignments, redirects, compound commands (`if`, loops, `case`, functions, groups, subshells), command and process substitutions, and the commands that run another: `sudo`, `doas`, `env`, `command`, `builtin`, `exec`, `nohup`, `time`, `timeout`, `nice`, `ionice`, `chrt`, `stdbuf`, `setsid`, `strace`, `unbuffer`, `sshpass`, `watch`, `xargs`, `find -exec`, `ssh host …`, a shell's `-c`, `su -c`, `eval`, `trap`, `alias`, `npx`/`bunx`/`pnpx`, `npm|pnpm|yarn|bun exec|dlx|x`, `rafter agent exec`, and a here-document or here-string read by a shell.
+- `eval` with any dynamic argument, `source` or `.` of a dynamic path, and `-c`/`-e` (Python, Perl, Ruby, Node, PHP `-r`) whose whole code is an expansion.
+- A program or script that `xargs` or `find` fills in at run time (`xargs -I{} {}`, `xargs sh -c`).
+- A command that does not parse: an unbalanced quote, parenthesis or here-document.
+
+*Not held:* a literal program with dynamic arguments (`ls "$dir"`, `git log $rev`, `npm run "$task"`), and `command -v "$tool"`, which runs nothing.
+
+*Outcome:* the ordinary approval path. The hook asks or denies with the approval message, `agent exec` prompts at a terminal, and `--dry-run` exits `2`. The risk is reported as `high`, the rule is `commandPolicy.strict`, and the reason names the dynamic word. A command that is critical or matches `blocked_patterns` is still blocked. `allowed_patterns` does not bypass strict mode: a pattern vouches for the text it matched, and here the text does not say what will run. `rafter policy export --format codex` can only note the setting in a comment, because Codex rules are patterns.
+
+*Merging:* a project policy can turn strict mode on, never off; a project's `false` over a global `true` is ignored with a warning, unless the global config sets `agent.commandPolicy.allowProjectOverride: true`, in which case the project's value replaces it. A value that is not a boolean is refused with a warning: `null`, `0`, `""`, `"false"`, `"off"` and `"no"` count as not set, and anything else (`"true"`, `"yes"`, `1`, a typo) turns strict mode on.
 
 **Docs validation rules:**
 - Each entry must have exactly one of `path` or `url` — both or neither is skipped with a warning.
