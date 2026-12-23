@@ -89,8 +89,22 @@ Trigger a new security scan for a repository.
 - `--repo-url TEXT` — full HTTPS clone URL for non-GitHub remotes (e.g. `https://gitlab.com/owner/repo`). Default: auto-detected and normalized from the git remote. Overrides the inferred URL when set.
 - `--skip-interactive` — fire-and-forget mode (don't poll for completion)
 - `-y, --yes` — confirm a paid Plus scan without an interactive prompt. Only consulted when the Plus-approval gate is on (`scan.plus_requires_approval`); `RAFTER_CONFIRM=1` is an equivalent env-var form. Ignored for `--mode fast`.
+- `--pr <number|url>`, `--commit <sha>`, `--commits <sha,...>`, `--range <base..head>` — scan a pull request, the tree at one commit, what each listed commit changes, or what each commit in a range changes, instead of a branch. At most one. See "Pull request and commit scans" below.
+- `--fail-on [error|warning|note|never]` — with a PR/commit target, exit `1` when the change introduced findings at this level or above (default: `error`)
+- `--allow-partial` — with a PR/commit target, exit `0` instead of `6` when some commit was not scanned completely
 - `--quiet` — suppress status messages on stderr
 - `-h, --help`
+
+#### Pull request and commit scans
+
+The request sends exactly one of `pull_request`, `commit`, `commits` or `range` in place of `branch_name` (which is sent only when `-b` is given). GitHub only; other providers exit `2`.
+
+- Inside a git checkout, every SHA is expanded with `git rev-parse` and must be reachable from a remote-tracking branch, since the backend fetches by SHA from the remote. An unpushed commit exits `2` before any request, telling the user to push (or fetch). A SHA that cannot be resolved in a shallow clone exits `2` and names `git fetch --unshallow`. A range is sent as `{base, head}` with both expanded, so the server alone decides which commits it contains.
+- Outside a checkout, `--commit` and `--commits` take only full 40- or 64-hex SHAs; `--range` endpoints are sent as given.
+- `--pr` takes a number or a `https://github.com/<owner>/<repo>/pull/<n>` URL; a URL sets the repository.
+- Server rejections `TOO_MANY_COMMITS`, `PR_NOT_FOUND`, `COMMIT_NOT_FOUND`, `GITHUB_TOKEN_REQUIRED` and `INVALID_REF` exit `2` with the server's message.
+- `--format md` (when the API sends no `markdown`) prints a per-commit status table, with `PARTIAL` for partial units, and the introduced findings grouped by `introduced_in`. `--format json` passes the payload through.
+- Exit codes: `1` if any introduced finding is at or above `--fail-on`; otherwise `6` (`EXIT_INCOMPLETE`) if the scan is partial, any unit is not completed, or the scan failed with per-commit results (`UNITS_FAILED`), unless `--allow-partial`; otherwise `0`. A failure with no per-commit results is an ordinary failed scan (exit `1`, see "Failed scans").
 
 **Plus-scan approval gate.** Plus scans spend credits, so an agent running one unprompted can burn a user's balance. Set `scan.plus_requires_approval: true` (in project `.rafter.yml` or global `~/.rafter/config.json`) to require explicit confirmation before any `--mode plus` scan. Default is **off** — existing behavior is unchanged unless enabled. When on:
 - With a TTY: rafter prompts `[y/N]` before submitting.

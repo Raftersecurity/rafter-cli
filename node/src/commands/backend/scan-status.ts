@@ -4,11 +4,14 @@ import {
   API,
   API_TIMEOUT_SHORT_MS,
   writePayload,
+  EXIT_SUCCESS,
   EXIT_GENERAL_ERROR,
   EXIT_SCAN_NOT_FOUND,
+  EXIT_INCOMPLETE,
   apiClient,
   apiUrl} from "../../utils/api.js";
 import { fmt as output } from "../../utils/formatter.js";
+import { commitScanVerdict, renderCommitScanMd } from "./commit-target.js";
 
 /**
  * sable-l10k — the report a scan writes is not durable the instant the scan
@@ -356,7 +359,19 @@ export async function fetchScanWithRetry(
 
 const IN_PROGRESS = ["queued", "pending", "processing"];
 
-export async function handleScanStatus(scan_id: string, headers: any, fmt: string, quiet?: boolean): Promise<number> {
+/** Set for PR/commit/range scans (sable-aytn): decides the exit code. */
+export interface CommitScanOpts {
+  failOn: string;
+  allowPartial: boolean;
+}
+
+export async function handleScanStatus(
+  scan_id: string,
+  headers: any,
+  fmt: string,
+  quiet?: boolean,
+  commit?: CommitScanOpts,
+): Promise<number> {
   const budget = new FailureBudget();
   const onRetry = makeRetryNotice(quiet);
 
@@ -390,10 +405,12 @@ export async function handleScanStatus(scan_id: string, headers: any, fmt: strin
         status = poll.data.status;
         if (status === "completed") {
           spinner?.succeed("Scan completed");
+          if (commit) return finishCommitScan(poll.data, fmt, quiet, commit);
           warnIfPartial(poll.data);
           return writePayload(poll.data, fmt, quiet);
         } else if (status === "failed") {
           spinner?.stop();
+          if (commit) return finishCommitScan(poll.data, fmt, quiet, commit);
           return reportFailedScan(poll.data, fmt);
         }
       }
@@ -411,9 +428,11 @@ export async function handleScanStatus(scan_id: string, headers: any, fmt: strin
     if (!quiet) {
       console.error("Scan completed");
     }
+    if (commit) return finishCommitScan(poll.data, fmt, quiet, commit);
     warnIfPartial(poll.data);
     return writePayload(poll.data, fmt, quiet);
   } else if (status === "failed") {
+    if (commit) return finishCommitScan(poll.data, fmt, quiet, commit);
     return reportFailedScan(poll.data, fmt);
   } else {
     if (!quiet) {
@@ -430,14 +449,45 @@ export async function handleScanStatus(scan_id: string, headers: any, fmt: strin
  * hand the payload to stdout so an agent can read `error_code`/`retryable`.
  */
 export function reportFailedScan(data: any, fmt?: string): number {
+  printFailure(data);
+  if (fmt === "json") writePayload(data, fmt);
+  return EXIT_GENERAL_ERROR;
+}
+
+function printFailure(data: any): void {
   const code = typeof data?.error_code === "string" ? ` (${data.error_code})` : "";
   const reason = typeof data?.error === "string" && data.error ? `: ${data.error}` : "";
   console.error(output.error(`Scan failed${code}${reason}`));
   if (data?.retryable === true) {
     console.error("This failure is retryable: start a new scan with `rafter run`.");
   }
-  if (fmt === "json") writePayload(data, fmt);
-  return EXIT_GENERAL_ERROR;
+}
+
+/**
+ * A finished PR/commit/range scan. A failure with no per-commit results is an
+ * ordinary failed scan; otherwise whatever arrived is shown. Exit 1 when the
+ * change introduced findings at or above --fail-on; EXIT_INCOMPLETE when some
+ * commit was not scanned completely, unless --allow-partial; else 0.
+ */
+function finishCommitScan(data: any, fmt: string, quiet: boolean | undefined, opts: CommitScanOpts): number {
+  if (data?.status === "failed" && !Array.isArray(data?.units)) return reportFailedScan(data, fmt);
+  if (data?.status === "failed") printFailure(data);
+  else warnIfPartial(data);
+  if (fmt === "md" && !data?.markdown) process.stdout.write(renderCommitScanMd(data));
+  else writePayload(data, fmt, quiet);
+
+  const { failing, incomplete } = commitScanVerdict(data, opts.failOn);
+  if (failing > 0) {
+    console.error(output.error(`${failing} introduced finding(s) at or above --fail-on ${opts.failOn}.`));
+    return EXIT_GENERAL_ERROR;
+  }
+  if (incomplete && !opts.allowPartial) {
+    console.error(output.warning(
+      "Not every commit was scanned completely, so this is not a clean result (exit 6). Pass --allow-partial to accept it."
+    ));
+    return EXIT_INCOMPLETE;
+  }
+  return EXIT_SUCCESS;
 }
 
 /**
