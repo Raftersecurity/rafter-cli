@@ -105,7 +105,7 @@ Trigger a new security scan for your repository.
 - `--commit <rev>` — scan what one commit changes (repeatable)
 - `--range <base..head>` — scan what each commit in a range changes
 - `--fail-on <level>` — with one of the four above, exit `1` on an introduced finding at `critical`, `high`, `medium` or `low` and above
-- `--allow-partial` — with `--fail-on`, accept an incomplete scan (exit `6` otherwise)
+- `--allow-partial` — with one of the four above, accept an incomplete scan (exit `6` otherwise)
 - `--skip-interactive` — don't wait for scan completion
 - `--quiet` — suppress status messages
 

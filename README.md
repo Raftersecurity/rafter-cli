@@ -146,7 +146,7 @@ rafter usage                                  # check quota
 rafter run --pr auto --fail-on high
 ```
 
-This exits `1` when the pull request introduces a high or critical finding, and `6` when the scan could not cover all of it (accept that with `--allow-partial`).
+This exits `1` when the pull request introduces a high or critical finding. With or without `--fail-on`, it exits `6` when the scan could not cover all of the change: `--allow-partial` accepts that, unless nothing was compared at all.
 
 ### Piping and Automation
 
@@ -565,7 +565,7 @@ Exit codes are part of Rafter's output contract — CI pipelines and orchestrato
 | 3 | Quota exhausted | Back off / alert |
 | 4 | Insufficient scope / forbidden | Check API key permissions |
 | 5 | Plus scan needs approval | Confirm with `--yes` |
-| 6 | `--fail-on` given and the scan is incomplete | Rerun, or pass `--allow-partial` |
+| 6 | A pull request or commit scan is incomplete | Rerun, or pass `--allow-partial` |
 
 ## File Locations
 

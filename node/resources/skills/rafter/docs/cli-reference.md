@@ -36,7 +36,7 @@ To scan only what a change introduces and resolves (GitHub only; needs a server 
 - `--commit <rev>` (repeatable): each commit relative to its parent.
 - `--range <base..head>`: each commit in a range.
 
-With any of them, `--fail-on critical|high|medium|low` exits `1` on an introduced finding at or above the level and `6` when the scan is incomplete (`--allow-partial` accepts that). The result says nothing about the rest of the repository.
+With any of them, `--fail-on critical|high|medium|low` exits `1` on an introduced finding at or above the level. An incomplete scan exits `6`, with or without it, and is not a clean result (`--allow-partial` accepts gaps). The result says nothing about the rest of the repository.
 
 Example: `rafter run --pr 42 --fail-on high`
 
