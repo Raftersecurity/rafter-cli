@@ -228,7 +228,7 @@ Explain: The quick scan catches: (1) the embedded AWS key, (2) the `curl | bash`
 rafter run --repo raftersecurity/rafter-cli --mode fast
 ```
 
-Explain: This triggers a remote security scan against the GitHub repo. The Rafter API clones the repo, runs SAST (static analysis), secret detection, and dependency vulnerability checks (SCA), then returns structured results. The code is deleted immediately after analysis. This is the enterprise feature — everything before this was free/local.
+Explain: This triggers a remote security scan against the GitHub repo. The Rafter API clones the repo, runs SAST (static analysis), secret detection, and dependency vulnerability checks (SCA), then returns structured results. The clone is deleted when the scan ends; the report keeps code snippets. This is the enterprise feature — everything before this was free/local.
 
 ```bash
 rafter usage

@@ -17,7 +17,7 @@ The CLI follows UNIX principles:
 - **Exit codes** are a **stable contract** — documented semantics across versions
 - **Deterministic** — same inputs produce the same findings for a given CLI version
 - **Side effects are explicit** — config and audit logs write to `~/.rafter/`; some commands (e.g. `ci init`, `policy export`) accept `--output` to write files
-- **No exfiltration** — no code leaves your machine unless you explicitly use the remote API, and is deleted immediately after analysis completes
+- **No exfiltration** — no code leaves your machine unless you explicitly use the remote API. For a remote scan, the clone is deleted when the scan ends and the report keeps code snippets
 
 ## Exit Codes
 
