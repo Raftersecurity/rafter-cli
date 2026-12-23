@@ -22,7 +22,21 @@ from ..core.docs_loader import fetch_doc, list_docs, resolve_doc_selector
 from ..scanners.betterleaks import BetterleaksScanner
 from ..scanners.regex_scanner import RegexScanner, ScanResult
 from ..scanners.union import union_scan_results
-from ..utils.api import API_TIMEOUT, api_get, api_post
+from ..utils.api import API_TIMEOUT, api_get, api_post, api_url
+from .backend import (
+    PollFatalError,
+    _plus_approval_gate_enabled,
+    fetch_scan_with_retry,
+)
+from .commit_target import (
+    TargetError,
+    TargetOpts,
+    describe_submit_failure,
+    printable,
+    resolve_target,
+    response_body,
+    target_ignored,
+)
 from .sites import describe_sites_error, sites_api_url, resolve_mcp_api_key
 
 mcp_app = typer.Typer(
@@ -315,6 +329,97 @@ def handle_sites_get(id: str) -> dict:
     return resp.json()
 
 
+def _remote_scan_body(
+    repository: str,
+    mode: str,
+    branch: "str | None",
+    pull_request: "int | None",
+    base: "str | None",
+    head: "str | None",
+    commits: "list[str] | None",
+    range_: "str | None",
+) -> dict:
+    """The scan request for the remote_scan arguments, checked as `rafter run`
+    checks its flags."""
+    import os
+
+    if not repository.strip():
+        raise TargetError('repository must be "owner/repo".')
+    if mode not in ("fast", "plus"):
+        raise TargetError("mode must be fast or plus.")
+    given = [
+        name
+        for name, value in (
+            ("branch", branch),
+            ("pull_request", pull_request),
+            ("base+head", base if base is not None else head),
+            ("commits", commits),
+            ("range", range_),
+        )
+        if value is not None
+    ]
+    if len(given) != 1:
+        raise TargetError(
+            f"Pass exactly one of branch, pull_request, base+head, commits or range (got {', '.join(given) or 'none'})."
+        )
+    if given[0] == "base+head" and (base is None or head is None):
+        raise TargetError("Pass both base and head.")
+    if commits is not None and not commits:
+        raise TargetError("commits must be a non-empty list of commits.")
+
+    if branch is not None:
+        target: dict = {"branch_name": branch}
+    else:
+        pr = None if pull_request is None else str(pull_request)
+        repository, target = resolve_target(
+            TargetOpts(repo=repository, quiet=True, pr=pr, base=base, head=head, commit=commits, range=range_)
+        )
+    if mode == "plus" and _plus_approval_gate_enabled():
+        raise TargetError(
+            "Refusing to start a paid Plus scan: approval is required (scan.plus_requires_approval is enabled), "
+            "and this tool cannot ask for it. Ask the user to run `rafter run --mode plus`, or use mode fast."
+        )
+    body = {"repository_name": repository, "scan_mode": mode, **target}
+    if os.environ.get("RAFTER_GITHUB_TOKEN"):
+        body["github_token"] = os.environ["RAFTER_GITHUB_TOKEN"]
+    return body
+
+
+def handle_remote_scan(
+    repository: str,
+    mode: str = "fast",
+    branch: "str | None" = None,
+    pull_request: "int | None" = None,
+    base: "str | None" = None,
+    head: "str | None" = None,
+    commits: "list[str] | None" = None,
+    range: "str | None" = None,
+) -> dict:
+    """Start a remote scan and return the server's reply without waiting."""
+    key = _require_mcp_api_key()
+    body = _remote_scan_body(repository, mode, branch, pull_request, base, head, commits, range)
+    try:
+        resp = api_post(api_url("static/scan"), headers={"x-api-key": key}, json=body, timeout=API_TIMEOUT)
+    except requests.RequestException as e:
+        raise RuntimeError(f"Could not reach the Rafter API: {printable(str(e))}")
+    data = response_body(resp)
+    if not 200 <= resp.status_code < 300:
+        raise RuntimeError(describe_submit_failure(resp.status_code, data, branch is None)[0])
+    ignored = target_ignored(data) if branch is None else None
+    if ignored:
+        raise RuntimeError(ignored)
+    return data
+
+
+def handle_remote_scan_get(scan_id: str) -> dict:
+    """Read a remote scan's status and findings."""
+    key = _require_mcp_api_key()
+    try:
+        return fetch_scan_with_retry(scan_id, {"x-api-key": key}, "json", True).json()
+    except PollFatalError as e:
+        raise RuntimeError(f"Scan '{scan_id}' not found" if e.status_code == 404 else printable(str(e)))
+
+
 # ── MCP server factory ────────────────────────────────────────────────
 
 
@@ -488,6 +593,48 @@ def create_mcp_server():
             id: The site's project id.
         """
         return json.dumps(handle_sites_get(id))
+
+    @mcp.tool()
+    def remote_scan(
+        repository: str,
+        mode: str = "fast",
+        branch: str | None = None,
+        pull_request: int | None = None,
+        base: str | None = None,
+        head: str | None = None,
+        commits: list[str] | None = None,
+        range: str | None = None,
+    ) -> str:
+        """Start a remote Rafter code analysis scan (SAST, SCA and secrets) of a
+        repository and return at once with its scan_id; read the result with
+        remote_scan_get. Pass exactly one of branch (the whole branch),
+        pull_request, base+head, commits or range (only what that change
+        introduces and resolves, GitHub only). Uses the account's scan quota.
+        Mode plus is paid, and is refused when the user requires approval for it.
+
+        Args:
+            repository: Repository to scan, as owner/repo.
+            mode: Scan mode: fast (default) or plus.
+            branch: Scan this whole branch.
+            pull_request: Scan what this pull request changes.
+            base: With head: the branch or full commit SHA to compare with.
+            head: With base: the branch or full commit SHA whose changes to scan.
+            commits: Scan what each of these commits changes (full SHAs).
+            range: Scan what each commit in <base>..<head> changes.
+        """
+        return json.dumps(handle_remote_scan(repository, mode, branch, pull_request, base, head, commits, range))
+
+    @mcp.tool()
+    def remote_scan_get(scan_id: str) -> str:
+        """Get the status and findings of a remote scan by scan_id. While status
+        is queued, pending or processing, wait and call it again. For a pull
+        request or commit scan, introduced[] is what the change adds; a result
+        that is failed, or has partial true, is not a clean result.
+
+        Args:
+            scan_id: The scan_id remote_scan returned.
+        """
+        return json.dumps(handle_remote_scan_get(scan_id))
 
     @mcp.resource("rafter://config")
     def config_resource() -> str:

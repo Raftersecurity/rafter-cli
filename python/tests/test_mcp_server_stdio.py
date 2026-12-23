@@ -125,9 +125,9 @@ class TestToolListing:
         await cleanup(self.session, self.cm)
 
     @pytest.mark.asyncio
-    async def test_registers_exactly_11_tools(self):
+    async def test_registers_exactly_13_tools(self):
         result = await self.session.list_tools()
-        assert len(result.tools) == 11
+        assert len(result.tools) == 13
 
     @pytest.mark.asyncio
     async def test_tool_names_match_expected_set(self):
@@ -139,6 +139,8 @@ class TestToolListing:
             "get_doc",
             "list_docs",
             "read_audit_log",
+            "remote_scan",
+            "remote_scan_get",
             "scan_secrets",
             "sites_create",
             "sites_get",
@@ -417,5 +419,5 @@ class TestLifecycle:
         for _ in range(3):
             session, cm = await create_connected_session()
             result = await session.list_tools()
-            assert len(result.tools) == 11
+            assert len(result.tools) == 13
             await cleanup(session, cm)

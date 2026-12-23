@@ -21,6 +21,9 @@ import { applySuppressions } from "../../core/custom-patterns.js";
 import { collectSuppressions } from "../agent/scan.js";
 import { apiUrl, apiClient} from "../../utils/api.js";
 import { describeSitesError, resolveMcpApiKey } from "../sites/errors.js";
+import { plusApprovalGateEnabled } from "../backend/run.js";
+import { fetchScanWithRetry, describeHttpError } from "../backend/scan-status.js";
+import { describeSubmitFailure, printable, resolveTarget, targetIgnored, TargetError } from "../backend/commit-target.js";
 import { createRequire } from "module";
 
 const _require = createRequire(import.meta.url);
@@ -57,6 +60,51 @@ function textResult(data: unknown) {
 
 function errorResult(message: string) {
   return { content: [{ type: "text" as const, text: JSON.stringify({ error: message }) }], isError: true as const };
+}
+
+/** The scan request for the remote_scan arguments, checked as `rafter run` checks its flags. */
+function remoteScanBody(args: Record<string, any>): { body: Record<string, unknown>; isTarget: boolean } {
+  const repo = args.repository;
+  const mode = args.mode ?? "fast";
+  if (typeof repo !== "string" || !repo.trim()) throw new TargetError('repository must be "owner/repo".');
+  if (mode !== "fast" && mode !== "plus") throw new TargetError("mode must be fast or plus.");
+  const given = [
+    args.branch != null && "branch",
+    args.pull_request != null && "pull_request",
+    (args.base != null || args.head != null) && "base+head",
+    args.commits != null && "commits",
+    args.range != null && "range",
+  ].filter(Boolean);
+  if (given.length !== 1) {
+    throw new TargetError(`Pass exactly one of branch, pull_request, base+head, commits or range (got ${given.join(", ") || "none"}).`);
+  }
+  if (given[0] === "base+head" && (args.base == null || args.head == null)) throw new TargetError("Pass both base and head.");
+  if (args.pull_request != null && !Number.isInteger(args.pull_request)) throw new TargetError("pull_request must be a number.");
+  if (args.commits != null && !(Array.isArray(args.commits) && args.commits.length && args.commits.every((c: unknown) => typeof c === "string"))) {
+    throw new TargetError("commits must be a non-empty list of commits.");
+  }
+
+  const isTarget = args.branch == null;
+  const { repo: repository_name, target } = isTarget
+    ? resolveTarget({
+        repo,
+        quiet: true,
+        pr: args.pull_request != null ? String(args.pull_request) : undefined,
+        base: args.base != null ? String(args.base) : undefined,
+        head: args.head != null ? String(args.head) : undefined,
+        commit: args.commits ?? undefined,
+        range: args.range != null ? String(args.range) : undefined,
+      })
+    : { repo, target: { branch_name: String(args.branch) } };
+  if (mode === "plus" && plusApprovalGateEnabled()) {
+    throw new TargetError(
+      "Refusing to start a paid Plus scan: approval is required (scan.plus_requires_approval is enabled), " +
+        "and this tool cannot ask for it. Ask the user to run `rafter run --mode plus`, or use mode fast."
+    );
+  }
+  const body: Record<string, unknown> = { repository_name, scan_mode: mode, ...target };
+  if (process.env.RAFTER_GITHUB_TOKEN) body.github_token = process.env.RAFTER_GITHUB_TOKEN;
+  return { body, isTarget };
 }
 
 export function createServer(): Server {
@@ -210,6 +258,35 @@ export function createServer(): Server {
             id: { type: "string", description: "The site's project id" },
           },
           required: ["id"],
+        },
+      },
+      {
+        name: "remote_scan",
+        description: "Start a remote Rafter code analysis scan (SAST, SCA and secrets) of a repository and return at once with its scan_id; read the result with remote_scan_get. Pass exactly one of branch (the whole branch), pull_request, base+head, commits or range (only what that change introduces and resolves, GitHub only). Uses the account's scan quota. Mode plus is paid, and is refused when the user requires approval for it.",
+        inputSchema: {
+          type: "object" as const,
+          properties: {
+            repository: { type: "string", description: "Repository to scan, as owner/repo" },
+            mode: { type: "string", enum: ["fast", "plus"], description: "Scan mode: fast (default) or plus." },
+            branch: { type: "string", description: "Scan this whole branch" },
+            pull_request: { type: "integer", description: "Scan what this pull request changes" },
+            base: { type: "string", description: "With head: the branch or full commit SHA to compare with" },
+            head: { type: "string", description: "With base: the branch or full commit SHA whose changes to scan" },
+            commits: { type: "array", items: { type: "string" }, description: "Scan what each of these commits changes (full SHAs)" },
+            range: { type: "string", description: "Scan what each commit in <base>..<head> changes" },
+          },
+          required: ["repository"],
+        },
+      },
+      {
+        name: "remote_scan_get",
+        description: "Get the status and findings of a remote scan by scan_id. While status is queued, pending or processing, wait and call it again. For a pull request or commit scan, introduced[] is what the change adds; a result that is failed, or has partial true, is not a clean result.",
+        inputSchema: {
+          type: "object" as const,
+          properties: {
+            scan_id: { type: "string", description: "The scan_id remote_scan returned" },
+          },
+          required: ["scan_id"],
         },
       },
   ];
@@ -470,6 +547,34 @@ export function createServer(): Server {
           return textResult(data);
         } catch (e: any) {
           return errorResult(describeSitesError(e).message);
+        }
+      }
+
+      case "remote_scan": {
+        const key = resolveMcpApiKey();
+        if (!key) return errorResult("No API key configured. Set RAFTER_API_KEY or run 'rafter agent config set backend.apiKey <key>'.");
+        try {
+          const { body, isTarget } = remoteScanBody(args ?? {});
+          const { data } = await apiClient.post(apiUrl("static/scan"), body, { headers: { "x-api-key": key } });
+          const ignored = isTarget && targetIgnored(data);
+          return ignored ? errorResult(ignored) : textResult(data);
+        } catch (e: any) {
+          if (e instanceof TargetError) return errorResult(e.message);
+          if (e.response) return errorResult(describeSubmitFailure(e.response.status, e.response.data, args?.branch == null).message);
+          return errorResult(`Could not reach the Rafter API: ${printable(describeHttpError(e))}`);
+        }
+      }
+
+      case "remote_scan_get": {
+        const scanId = String(args?.scan_id);
+        const key = resolveMcpApiKey();
+        if (!key) return errorResult("No API key configured. Set RAFTER_API_KEY or run 'rafter agent config set backend.apiKey <key>'.");
+        try {
+          const { data } = await fetchScanWithRetry(scanId, { "x-api-key": key }, "json", true);
+          return textResult(data);
+        } catch (e: any) {
+          if (e.response?.status === 404) return errorResult(`Scan '${scanId}' not found`);
+          return errorResult(printable(e.response ? describeHttpError(e) : e.message));
         }
       }
 
