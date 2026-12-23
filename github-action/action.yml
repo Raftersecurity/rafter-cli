@@ -651,6 +651,10 @@ runs:
           elif [ "$MAYBE_CRITICAL_COUNT" -gt 0 ]; then
             ICON="rotating_light"
           fi
+          if [ "${SUPPRESSED_COUNT:-0}" -gt 0 ]; then
+            if [ "$FINDINGS_COUNT" -eq 0 ]; then ICON="warning"; fi
+            HEADLINE="${HEADLINE}; it hides ${SUPPRESSED_COUNT} through \`.rafter.yml\`"
+          fi
           if [ "$INCOMPLETE" != "false" ]; then
             if [ "$FINDINGS_COUNT" -eq 0 ]; then ICON="warning"; fi
             HEADLINE="This scan is incomplete, so it is not a clean result. New security findings so far: ${FINDINGS_COUNT}"

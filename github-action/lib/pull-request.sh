@@ -66,7 +66,8 @@ rafter_pr_readable() {
 # "error", which can mean critical, and findings with an unknown severity.
 rafter_pr_outputs() {
   jq -r "$RAFTER_PR_JQ"'
-    ([.introduced[] | severity_bucket]) as $buckets
+    . as $report
+    | ([.introduced[] | severity_bucket]) as $buckets
     | (if (.comparison_summary | type) == "object" then .comparison_summary else {} end) as $summary
     | def tally($name): [$buckets[] | select(. == $name)] | length;
       "findings_count=\($buckets | length)",
@@ -77,8 +78,8 @@ rafter_pr_outputs() {
       "unknown_count=\(tally("unknown"))",
       "maybe_critical_count=\([.introduced[] | rating | select(. == "error" or . == "unknown")] | length)",
       "introduced_count=\($buckets | length)",
-      "resolved_count=\($summary.resolved | count_or(""))",
-      "suppressed_count=\($summary.suppressed | count_or(""))",
+      "resolved_count=\($summary.resolved | count_or($report.resolved | if type == "array" then length else "" end))",
+      "suppressed_count=\($summary.suppressed | count_or($report.suppressed | if type == "array" then length else "" end))",
       "incomplete=\(
         (.partial != null and .partial != false)
         or .warning_code == "SCAN_PARTIAL"

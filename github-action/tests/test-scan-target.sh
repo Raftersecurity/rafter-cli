@@ -211,6 +211,8 @@ check "a finding the pull request did not introduce passes" "$(get .exit)" 0
 check "a finding the pull request did not introduce is not counted" "$(output findings-count)" 0
 check "suppressed findings pass, and are counted" "$(output suppressed-count)" 3
 has "suppressed findings are in the comment" "$(get .comment)" 'hides through `.rafter.yml`: 3'
+has "suppressed findings lead the comment" "$(get .comment)" '**No new security findings in this pull request; it hides 3 through `.rafter.yml`**'
+has "suppressed findings do not get a check mark" "$(get .comment)" ":warning:"
 
 EACH='[{"severity":"error","severity_label":"critical"},{"severity":"error"},{"severity":"HIGH"},{"severity":"error","severity_label":"medium"},{"severity":"warning"},{"severity":"note"},{"severity":"low"},{"severity":"odd"},{}]'
 pr '{}' "$(report "$EACH")"
