@@ -23,7 +23,7 @@ import { apiUrl, apiClient} from "../../utils/api.js";
 import { describeSitesError, resolveMcpApiKey } from "../sites/errors.js";
 import { plusApprovalGateEnabled } from "../backend/run.js";
 import { fetchScanWithRetry, describeHttpError } from "../backend/scan-status.js";
-import { describeSubmitFailure, printable, resolveTarget, targetIgnored, TargetError } from "../backend/commit-target.js";
+import { describeSubmitFailure, printable, resolveTarget, targetIgnored, TargetError, whole } from "../backend/commit-target.js";
 import { createRequire } from "module";
 
 const _require = createRequire(import.meta.url);
@@ -62,12 +62,21 @@ function errorResult(message: string) {
   return { content: [{ type: "text" as const, text: JSON.stringify({ error: message }) }], isError: true as const };
 }
 
-/** The scan request for the remote_scan arguments, checked as `rafter run` checks its flags. */
+/** The scan request for the remote_scan arguments, checked as `rafter run` checks its flags. null means not given. */
 function remoteScanBody(args: Record<string, any>): { body: Record<string, unknown>; isTarget: boolean } {
   const repo = args.repository;
   const mode = args.mode ?? "fast";
   if (typeof repo !== "string" || !repo.trim()) throw new TargetError('repository must be "owner/repo".');
   if (mode !== "fast" && mode !== "plus") throw new TargetError("mode must be fast or plus.");
+  for (const name of ["branch", "base", "head", "range"]) {
+    if (args[name] != null && (typeof args[name] !== "string" || !args[name].trim())) {
+      throw new TargetError(`${name} must be a non-empty string.`);
+    }
+  }
+  if (args.pull_request != null && whole(args.pull_request) === undefined) throw new TargetError("pull_request must be a number.");
+  if (args.commits != null && !(Array.isArray(args.commits) && args.commits.length && args.commits.every((c: unknown) => typeof c === "string"))) {
+    throw new TargetError("commits must be a non-empty list of commits.");
+  }
   const given = [
     args.branch != null && "branch",
     args.pull_request != null && "pull_request",
@@ -79,10 +88,6 @@ function remoteScanBody(args: Record<string, any>): { body: Record<string, unkno
     throw new TargetError(`Pass exactly one of branch, pull_request, base+head, commits or range (got ${given.join(", ") || "none"}).`);
   }
   if (given[0] === "base+head" && (args.base == null || args.head == null)) throw new TargetError("Pass both base and head.");
-  if (args.pull_request != null && !Number.isInteger(args.pull_request)) throw new TargetError("pull_request must be a number.");
-  if (args.commits != null && !(Array.isArray(args.commits) && args.commits.length && args.commits.every((c: unknown) => typeof c === "string"))) {
-    throw new TargetError("commits must be a non-empty list of commits.");
-  }
 
   const isTarget = args.branch == null;
   const { repo: repository_name, target } = isTarget
@@ -90,12 +95,12 @@ function remoteScanBody(args: Record<string, any>): { body: Record<string, unkno
         repo,
         quiet: true,
         pr: args.pull_request != null ? String(args.pull_request) : undefined,
-        base: args.base != null ? String(args.base) : undefined,
-        head: args.head != null ? String(args.head) : undefined,
+        base: args.base ?? undefined,
+        head: args.head ?? undefined,
         commit: args.commits ?? undefined,
-        range: args.range != null ? String(args.range) : undefined,
+        range: args.range ?? undefined,
       })
-    : { repo, target: { branch_name: String(args.branch) } };
+    : { repo, target: { branch_name: args.branch } };
   if (mode === "plus" && plusApprovalGateEnabled()) {
     throw new TargetError(
       "Refusing to start a paid Plus scan: approval is required (scan.plus_requires_approval is enabled), " +
@@ -308,6 +313,14 @@ export function createServer(): Server {
       const value = args?.[field];
       if (value === undefined || value === null) {
         return errorResult(`Invalid arguments for "${name}": missing required field "${field}"`);
+      }
+    }
+
+    if (/^(sites|remote)_/.test(name)) {
+      try {
+        resolveMcpApiKey();
+      } catch (e: any) {
+        return errorResult(e.message);
       }
     }
 
@@ -556,17 +569,20 @@ export function createServer(): Server {
         try {
           const { body, isTarget } = remoteScanBody(args ?? {});
           const { data } = await apiClient.post(apiUrl("static/scan"), body, { headers: { "x-api-key": key } });
+          if (!data || typeof data !== "object") return errorResult("The server's answer is not JSON.");
           const ignored = isTarget && targetIgnored(data);
           return ignored ? errorResult(ignored) : textResult(data);
         } catch (e: any) {
           if (e instanceof TargetError) return errorResult(e.message);
+          if (e.response?.status >= 300 && e.response?.status < 400) return errorResult(e.message);
           if (e.response) return errorResult(describeSubmitFailure(e.response.status, e.response.data, args?.branch == null).message);
           return errorResult(`Could not reach the Rafter API: ${printable(describeHttpError(e))}`);
         }
       }
 
       case "remote_scan_get": {
-        const scanId = String(args?.scan_id);
+        const scanId = args?.scan_id;
+        if (typeof scanId !== "string" || !scanId.trim()) return errorResult("scan_id must be a non-empty string.");
         const key = resolveMcpApiKey();
         if (!key) return errorResult("No API key configured. Set RAFTER_API_KEY or run 'rafter agent config set backend.apiKey <key>'.");
         try {
