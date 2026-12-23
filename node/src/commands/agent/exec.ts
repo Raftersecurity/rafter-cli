@@ -174,7 +174,7 @@ async function scanStagedFiles(): Promise<{ secretsFound: boolean; count: number
     return { secretsFound: false, count: 0, files: 0 };
   }
   try {
-    const patch = execSync("git diff -U0 --no-color --cached --diff-filter=ACM", {
+    const patch = execSync("git diff -U0 --no-color --cached --diff-filter=ACMRT", {
       encoding: "utf-8",
       stdio: ["pipe", "pipe", "ignore"],
       // At the default 1 MiB buffer a large commit skipped the scan silently (#274).

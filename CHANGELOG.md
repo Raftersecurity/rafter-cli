@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - On `git push`, the PreToolUse hook now also scans the commits not yet on any remote, not only the staged files. A secret committed earlier was pushed unscanned.
 - The PreToolUse hook's commit and push scans now run in the repo the command runs git in: after `cd dir &&`, under `git -C dir`, with `--git-dir`/`--work-tree`, and in the agent's working directory when the platform sends one. `git -C ../other push` scanned the hook's own directory and let a secret in `../other` go out. A `cd` the hook cannot resolve, such as `cd "$DIR"`, leaves the scan where it was.
 - The hook's staged-diff scan and `rafter secrets --staged`, `--diff` and `--range` no longer run a repo's `diff.external` or textconv drivers. Either could replace the diff the scan reads, so `git config diff.external true` hid a staged secret, and `diff.external` ran a command.
+- A secret added to a renamed file, or to a symlink replaced by a regular file, is now caught by `rafter secrets --staged`, `--diff` and `--range`, the pre-commit hook, the PreToolUse hook and `rafter agent exec`. Every one of them skipped those files, so renaming a file while adding a key committed it unscanned. Both Node and Python. (sable-2tpo)
 
 ## [0.13.0] - 2026-11-28
 

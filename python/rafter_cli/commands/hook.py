@@ -361,7 +361,7 @@ def _scan_staged_files(cwd: str | None = None, git_opts: list[str] | None = None
     """
     opts = git_opts or []
     return _scan_git_patch(
-        "staged", ["git", *opts, "-c", "core.fsmonitor=false", "diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--cached", "--diff-filter=ACM"], cwd or os.getcwd(), opts,
+        "staged", ["git", *opts, "-c", "core.fsmonitor=false", "diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--cached", "--diff-filter=ACMRT"], cwd or os.getcwd(), opts,
     )
 
 

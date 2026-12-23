@@ -17,7 +17,7 @@ if ! command -v rafter &> /dev/null; then
 fi
 
 # Get list of staged files
-STAGED_FILES=$(git diff --cached --name-only --diff-filter=ACM)
+STAGED_FILES=$(git diff --cached --name-only --diff-filter=ACMRT)
 
 if [ -z "$STAGED_FILES" ]; then
     # No files staged

@@ -2547,7 +2547,7 @@ def scan(
     if diff:
         _reject_option_like_ref(diff)
         _run_git_added_line_scan(
-            ["--diff-filter=ACM", diff],
+            ["--diff-filter=ACMRT", diff],
             git_cwd,
             custom_patterns,
             scan_cfg,
@@ -2567,7 +2567,7 @@ def scan(
     if range_:
         _reject_option_like_ref(range_)
         _run_git_added_line_scan(
-            ["--diff-filter=ACM", range_],
+            ["--diff-filter=ACMRT", range_],
             git_cwd,
             custom_patterns,
             scan_cfg,
@@ -2585,7 +2585,7 @@ def scan(
     # --staged
     if staged:
         _run_git_added_line_scan(
-            ["--cached", "--diff-filter=ACM"],
+            ["--cached", "--diff-filter=ACMRT"],
             git_cwd,
             custom_patterns,
             scan_cfg,
@@ -2902,7 +2902,7 @@ def exec_cmd(
 
             # surrogateescape: a non-UTF-8 diff is still scanned, not a crash.
             diff = subprocess.run(
-                ["git", "diff", "-U0", "--no-color", "--cached", "--diff-filter=ACM"],
+                ["git", "diff", "-U0", "--no-color", "--cached", "--diff-filter=ACMRT"],
                 capture_output=True, text=True, encoding="utf-8", errors="surrogateescape",
             )
             if diff.returncode != 0:
