@@ -53,6 +53,7 @@ this reference does not claim full command coverage or new stability guarantees.
 | Backend Sites CLI | Sites create/scan/list/get | Pending authorized captures; published endpoint definitions alone do not establish real output |
 | Backend MCP | `sites_create`, `sites_scan`, `sites_list`, `sites_get` | Pending the same backend evidence |
 | Remote scan MCP | `remote_scan`, `remote_scan_get` | Pending; both return the server's payload unchanged |
+| Pull request and commit scans | `run` with `--pr`, `--base`/`--head`, `--commit` or `--range`, and `get` | Pending an authorized capture; the fields the CLI reads are listed under [Pull request and commit scan payloads](#pull-request-and-commit-scan-payloads) |
 
 ## Reading the field tables
 
@@ -2454,6 +2455,29 @@ no captured finding had that property. Legacy compatibility and future field
 guarantees still need maintainer guidance. `scanned_commit` was observed but is
 absent from the published result-field table, so its presence is not asserted
 as guaranteed.
+
+### Pull request and commit scan payloads
+
+The fields `rafter run` and `rafter get` read from a scan of a change, from the API contract; no authorized capture exists yet. `--format json` writes the payload as the server sent it. Any field but `status` may be missing, and CLI_SPEC says what the CLI makes of that. All are `U`.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `status` | string | `completed`, `failed`, or `queued`, `pending`, `processing` |
+| `kind` | string | `pull_request`, `diff`, `commits` or `range` |
+| `pr_number`, `label` | integer, string | What was scanned |
+| `base`, `head` | object | `{ref, sha}` of each side |
+| `partial`, `warning_code`, `missing_scanners` | boolean, string, array of strings | Set when some checks did not finish |
+| `error_code`, `error`, `retryable` | string, string, boolean | Why a scan failed |
+| `units[]` | object | `{sha, role, status, partial}` for each commit scanned; may carry `missing_scanners` |
+| `comparisons[]` | object | `{base, head, comparison}`; `comparison` is `compared` when complete, `partial` when only some of it was |
+| `comparison_summary` | object | Counts: `introduced`, `resolved`, `suppressed`, `moved` |
+| `introduced[]`, `resolved[]`, `suppressed[]`, `moved[]` | object | Findings, with the fields of `vulnerabilities[]` and `severity_label`, `category` |
+| `introduced[].introduced_in`, `resolved[].resolved_in`, `suppressed[].suppressed_in` | string | The commit |
+| `introduced[].resolved_in` | string | A later commit in the range that resolves the finding |
+| `introduced[].unconfirmed`, `resolved[].unconfirmed` | boolean | `true` when not every check finished on the other side, so the finding may be an older one |
+| `skipped_merges` | array of strings | Merge commits that were not scanned on their own |
+| `vulnerabilities` | array of objects | The same findings as `introduced` |
+| `markdown` | string | The server's report, with `format=md` |
 
 ### Account quota
 

@@ -95,13 +95,13 @@ Trigger a new security scan for a repository.
 - `--commit <rev>` — scan what one commit changes relative to its first parent. Repeatable
 - `--range <base..head>` — scan what each commit in a range changes relative to its first parent. Merge commits are not scanned on their own; use `--base`/`--head` to cover changes made in a merge
 - `--fail-on [critical|high|medium|low|never]` — with one of the targets above, exit `1` when the change introduces a finding at this level or above (default: `never`). `error`, `warning` and `note` are aliases of `high`, `medium` and `low`
-- `--allow-partial` — with one of the targets above, accept an incomplete scan: exit `0`, with a warning, instead of `6`. A scan that compared nothing completely still exits `6`
+- `--allow-partial` — with one of the targets above, accept an incomplete scan: exit `0`, with a warning, instead of `6`. A scan that compared nothing still exits `6`
 - `--quiet` — suppress status messages on stderr
 - `-h, --help`
 
 #### Pull request and commit scans
 
-`--pr`, `--base`/`--head`, `--commit` and `--range` scan a change instead of a whole branch. They need a server that supports them, and work with GitHub repositories only. At most one may be given, once (only `--commit` repeats), and none together with `--branch` or an extra argument. With `rafter scan remote`, these flags, `--fail-on` and `--allow-partial` go after `remote`. Bad input exits `2` before any request. Both runtimes.
+`--pr`, `--base`/`--head`, `--commit` and `--range` scan a change instead of a whole branch. They need a server that supports them, and work with GitHub repositories only. At most one may be given, once (only `--commit` repeats; a second `--fail-on` is refused too), and none together with `--branch` or an extra argument. With `rafter scan remote`, these flags, `--fail-on` and `--allow-partial` go after `remote`. Bad input exits `2` before any request. Both runtimes.
 
 | Flags | Request field |
 |-------|---------------|
@@ -135,23 +135,23 @@ The body carries exactly one of these, with `repository_name`, `scan_mode` and, 
 | Other 403 | `4` |
 | Any other error, including other 429s | `1`, with the server's message |
 
-**Output.** `--format json` writes the payload untouched. `--format md` writes the server's `markdown` when there is one, under a notice when the scan is incomplete. Otherwise it writes the target, the number of findings introduced, resolved and suppressed, a statement that the scan covers only the change, a notice when the scan is incomplete, a table of commits, and the findings: introduced (by commit), resolved, and suppressed by `.rafter.yml`. Each count is the larger of `comparison_summary` and the list. Findings suppressed by `.rafter.yml` never affect the exit code, and stderr always says how many there are. Merge commits named in `skipped_merges` are not scanned on their own: md and stderr say how many and which, and point at `--base`/`--head`. With `--skip-interactive`, stderr says so from the reply to the request. Findings the change only moved (`moved`) are counted in md. Neither affects the exit code. Control characters in server text are removed. `rafter get` renders these scans the same way.
+**Output.** `--format json` writes the payload untouched. `--format md` writes the server's `markdown` when there is one, under a notice when the scan is incomplete. Otherwise it writes the target, the number of findings introduced, resolved and suppressed, a statement that the scan covers only the change, a notice when the scan is incomplete, a table of commits, and the findings: introduced (by commit), resolved, and suppressed by `.rafter.yml`. Each count is the larger of `comparison_summary` and the list. Findings suppressed by `.rafter.yml` never affect the exit code, and stderr always says how many there are. Merge commits named in `skipped_merges` are not scanned on their own: md and stderr say how many and which, and point at `--base`/`--head`. With `--skip-interactive`, stderr says so from the reply to the request. Findings the change only moved (`moved`) are counted in md. Neither affects the exit code. An entry of `introduced` or `resolved` with `unconfirmed: true` may be an older finding, because not every check finished on the other side: md marks it and counts it in the headline, and stderr says how many there are. Control characters in server text are removed. `rafter get` renders these scans the same way.
 
-**Exit codes.** They are the same in every format, with `--quiet`, and from `rafter get`, which takes neither `--fail-on` nor `--allow-partial`. The first row that applies wins.
+**Exit codes.** `rafter run` takes only `--format json` or `md` for these scans, since the exit code depends on fields other formats cannot carry. `rafter get` writes another format as the server sent it, exits `0` unless the scan failed, and says on stderr that the exit code does not judge the result. Otherwise the codes are the same in both formats, with `--quiet`, and from `rafter get`, which takes neither `--fail-on` nor `--allow-partial`. The first row that applies wins.
 
 | Result | Exit |
 |--------|------|
 | `rafter get` on a scan still in progress | `0` |
 | Failed with no units | `1`, or `2` for the refusals above |
-| Introduces a finding at or above `--fail-on`, complete or not | `1` |
+| Introduces a confirmed finding at or above `--fail-on`, complete or not | `1` |
 | `--fail-on` given, and the payload does not list every introduced finding | `6` |
-| Incomplete, and no comparison is `compared` or no commit other than a base completed | `6` |
+| Incomplete, and no comparison is `compared` or `partial`, or no commit other than a base completed | `6` |
 | Incomplete | `6`, or `0` with `--allow-partial` |
 | Complete | `0` |
 
-A scan is incomplete when its `status` is anything but `completed`; when it or a unit has a `partial` other than `false`; when `warning_code` is `SCAN_PARTIAL` or `missing_scanners` is not empty; when a unit is not `completed`, or none is listed; when a comparison is not `compared`, or none is listed; or when `introduced` is missing or its length differs from `comparison_summary.introduced` or `vulnerabilities`. stderr always warns about it, names the scanners in `missing_scanners` (of the scan or its units), and on exit `6` names `--allow-partial`, or says that nothing was compared.
+A scan is incomplete when its `status` is anything but `completed`; when it or a unit has a `partial` other than `false`; when `warning_code` is `SCAN_PARTIAL` or `missing_scanners` is not empty; when a unit is not `completed`, or none is listed; when a comparison is not `compared`, or none is listed; when `introduced` is missing or its length differs from `comparison_summary.introduced` or `vulnerabilities`; or when any introduced or resolved finding is `unconfirmed`. stderr always warns about it, names the scanners in `missing_scanners` (of the scan or its units), and on exit `6` names `--allow-partial`, or says that nothing was compared.
 
-`--fail-on` reads `severity_label` before `severity`. `error` with no more precise label counts as critical, `info` counts as `low`, and an unknown severity always counts. In a `range` or `commits` scan, a finding that a later commit resolves (`resolved_in`) does not count when its `category` is `code` or `dependency`. A secret still counts, since it is in the history, and so does a finding of unknown category. `--fail-on` cannot be combined with `--skip-interactive`, except as `never`.
+`--fail-on` reads `severity_label` before `severity`. `error` with no more precise label counts as critical, `info` counts as `low`, and an unknown severity always counts. In a `range` or `commits` scan, a finding that a later commit resolves (`resolved_in`) does not count when its `category` is `code` or `dependency`. A secret still counts, since it is in the history, and so does a finding of unknown category. A finding with `unconfirmed: true` never counts; only the literal `true` marks one. `--fail-on` cannot be combined with `--skip-interactive`, except as `never`.
 
 **Plus-scan approval gate.** Plus scans spend credits, so an agent running one unprompted can burn a user's balance. Set `scan.plus_requires_approval: true` (in project `.rafter.yml` or global `~/.rafter/config.json`) to require explicit confirmation before any `--mode plus` scan. Default is **off** — existing behavior is unchanged unless enabled. When on:
 - With a TTY: rafter prompts `[y/N]` before submitting.
