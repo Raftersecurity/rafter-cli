@@ -45,7 +45,7 @@ jobs:
 | `severity-threshold` | Fail if findings at this level or above: `critical`, `high`, `medium`, `low`, `none`. Default `none` so first installs don't break builds — set to `high` once the baseline is triaged. | `none` |
 | `comment-on-pr` | Post results as PR comment | `true` |
 | `upload-sarif` | Upload SARIF to GitHub Code Scanning | `true` |
-| `timeout-minutes` | Max wait time for scan completion | `10` |
+| `timeout-minutes` | How many minutes to wait for the scan. If it takes longer the step fails, but the scan goes on: see the result in your dashboard, or raise this | `10` |
 | `rafter-url` | API base URL (for self-hosted) | `https://rafter.so` |
 
 ## Outputs

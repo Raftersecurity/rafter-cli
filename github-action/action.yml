@@ -177,7 +177,7 @@ runs:
         # documented timeout-minutes budget.
         DEADLINE=$(( $(date +%s) + TIMEOUT_MINUTES * 60 ))
         POLL_COUNT=0
-        STATUS="pending"
+        STATUS=""
 
         while [ "$(date +%s)" -lt "$DEADLINE" ]; do
           BODY_FILE="$(mktemp)"
@@ -307,6 +307,10 @@ runs:
           exit 1
         elif [ "$STATUS" != "completed" ]; then
           echo "::error::Scan did not complete within ${TIMEOUT_MINUTES} minutes"
+          # Only the last answer from the API can say that it is running.
+          if [ -n "$STATUS" ] && [ "$TRANSIENT_FAILURES" -eq 0 ]; then STILL="is still running"; else STILL="may still be running"; fi
+          echo "::error::Scan ${SCAN_ID} ${STILL}, and it goes on without this job. See the result in your dashboard at ${RAFTER_URL}/dashboard"
+          echo "::error::To wait longer, raise the timeout-minutes input of this action (now ${TIMEOUT_MINUTES})."
           echo "status=timeout" >> "$GITHUB_OUTPUT"
           exit 1
         fi

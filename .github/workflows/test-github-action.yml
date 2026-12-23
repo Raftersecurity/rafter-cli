@@ -54,6 +54,9 @@ jobs:
       - name: Run action.yml defaults / drift check
         run: bash github-action/tests/test-action-yml-defaults.sh
 
+      - name: Run the poll timeout message test
+        run: bash github-action/tests/test-poll-timeout-message.sh
+
   # sable-l10k — a paying customer's run died on a single transient 500 during
   # polling ("Failed to fetch report from storage: Object not found"). The
   # report is not durable the instant a scan flips to completed, so that 500 is
