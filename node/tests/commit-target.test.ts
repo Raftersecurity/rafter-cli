@@ -78,5 +78,6 @@ describe("resolveCommitTarget", () => {
     expect(resolveCommitTarget({ pr: "https://github.com/acme/app/pull/42" }, inDir(clone)))
       .toEqual({ target: { pull_request: 42 }, repo: "acme/app" });
     expect(() => resolveCommitTarget({ pr: "7", commit: pushed[0] }, inDir(clone))).toThrow(/only one of/);
+    expect(() => resolveCommitTarget({ range: "--output=x..HEAD" }, inDir(clone))).toThrow(/is not a commit/);
   });
 });

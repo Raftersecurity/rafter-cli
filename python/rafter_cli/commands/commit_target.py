@@ -76,6 +76,9 @@ def resolve_commit_target(
     def expand(rev: str) -> str:
         if not rev:
             raise TargetError("Empty commit in the target.")
+        # A rev is handed to git as an argument; one starting with "-" would be read as an option.
+        if rev.startswith("-"):
+            raise TargetError(f'"{rev}" is not a commit.')
         if not in_checkout:
             if FULL_SHA.match(rev):
                 return rev

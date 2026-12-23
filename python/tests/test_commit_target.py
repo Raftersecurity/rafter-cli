@@ -76,3 +76,5 @@ def test_reads_repo_from_pr_url_and_rejects_two_targets(repos):
     assert resolve_commit_target(pr="https://github.com/acme/app/pull/42", g=g) == ({"pull_request": 42}, "acme/app")
     with pytest.raises(TargetError, match="only one of"):
         resolve_commit_target(pr="7", commit=repos["pushed"][0], g=g)
+    with pytest.raises(TargetError, match="is not a commit"):
+        resolve_commit_target(range_="--output=x..HEAD", g=g)

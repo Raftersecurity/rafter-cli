@@ -75,6 +75,8 @@ export function resolveCommitTarget(
 
   const expand = (rev: string): string => {
     if (!rev) throw new TargetError("Empty commit in the target.");
+    // A rev is handed to git as an argument; one starting with "-" would be read as an option.
+    if (rev.startsWith("-")) throw new TargetError(`"${rev}" is not a commit.`);
     if (!inCheckout) {
       if (FULL_SHA.test(rev)) return rev;
       throw new TargetError(`"${rev}" is not a full commit SHA. Outside a git checkout, pass full 40-character SHAs.`);
