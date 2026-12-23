@@ -19,6 +19,15 @@ from ..utils.formatter import fmt
 from rich import print as rprint
 
 from ..core.usage_counters import count_scan
+from .commit_target import (
+    ALLOW_PARTIAL_OPTION,
+    BASE_OPTION,
+    COMMIT_OPTION,
+    FAIL_ON_OPTION,
+    HEAD_OPTION,
+    PR_OPTION,
+    RANGE_OPTION,
+)
 
 scan_app = typer.Typer(
     name="scan",
@@ -57,18 +66,19 @@ def scan_default(
     repo_url: Optional[str] = typer.Option(None, "--repo-url", help="full https clone URL for non-github remotes (default: auto-detected)"),
     skip_interactive: bool = typer.Option(False, "--skip-interactive", help="do not wait for scan to complete"),
     yes: bool = typer.Option(False, "--yes", "-y", help="confirm a paid Plus scan without prompting (when scan.plus_requires_approval is on)"),
-    pr: Optional[str] = typer.Option(None, "--pr", help="scan what a GitHub pull request changes (number or URL)"),
-    commit: Optional[str] = typer.Option(None, "--commit", help="scan the tree at one commit"),
-    commits: Optional[str] = typer.Option(None, "--commits", help="scan what each listed commit changes (sha,sha,...)"),
-    range_: Optional[str] = typer.Option(None, "--range", help="scan what each commit in a range changes (base..head)"),
-    fail_on: str = typer.Option("error", "--fail-on", help="with --pr/--commit/--commits/--range: exit 1 on introduced findings at this level or above: error | warning | note | never"),
-    allow_partial: bool = typer.Option(False, "--allow-partial", help="with --pr/--commit/--commits/--range: exit 0 even if some commit was not scanned completely"),
+    pr: Optional[str] = PR_OPTION,
+    base: Optional[str] = BASE_OPTION,
+    head: Optional[str] = HEAD_OPTION,
+    commit: Optional[List[str]] = COMMIT_OPTION,
+    range_: Optional[str] = RANGE_OPTION,
+    fail_on: Optional[str] = FAIL_ON_OPTION,
+    allow_partial: bool = ALLOW_PARTIAL_OPTION,
     quiet: bool = typer.Option(False, "--quiet", help="suppress status messages"),
 ):
     """Scan for security issues. Defaults to remote scan."""
     if ctx.invoked_subcommand is None:
         # No subcommand — run remote scan
-        _run_remote_scan(repo, branch, api_key, fmt_, skip_interactive, quiet, mode, github_token, provider, repo_url, yes, pr=pr, commit=commit, commits=commits, range_=range_, fail_on=fail_on, allow_partial=allow_partial)
+        _run_remote_scan(repo, branch, api_key, fmt_, skip_interactive, quiet, mode, github_token, provider, repo_url, yes, pr=pr, base=base, head=head, commit=commit, range_=range_, fail_on=fail_on, allow_partial=allow_partial)
 
 
 # ── rafter scan remote ────────────────────────────────────────────────
@@ -85,22 +95,23 @@ def scan_remote(
     repo_url: Optional[str] = typer.Option(None, "--repo-url", help="full https clone URL for non-github remotes (default: auto-detected)"),
     skip_interactive: bool = typer.Option(False, "--skip-interactive", help="do not wait for scan to complete"),
     yes: bool = typer.Option(False, "--yes", "-y", help="confirm a paid Plus scan without prompting (when scan.plus_requires_approval is on)"),
-    pr: Optional[str] = typer.Option(None, "--pr", help="scan what a GitHub pull request changes (number or URL)"),
-    commit: Optional[str] = typer.Option(None, "--commit", help="scan the tree at one commit"),
-    commits: Optional[str] = typer.Option(None, "--commits", help="scan what each listed commit changes (sha,sha,...)"),
-    range_: Optional[str] = typer.Option(None, "--range", help="scan what each commit in a range changes (base..head)"),
-    fail_on: str = typer.Option("error", "--fail-on", help="with --pr/--commit/--commits/--range: exit 1 on introduced findings at this level or above: error | warning | note | never"),
-    allow_partial: bool = typer.Option(False, "--allow-partial", help="with --pr/--commit/--commits/--range: exit 0 even if some commit was not scanned completely"),
+    pr: Optional[str] = PR_OPTION,
+    base: Optional[str] = BASE_OPTION,
+    head: Optional[str] = HEAD_OPTION,
+    commit: Optional[List[str]] = COMMIT_OPTION,
+    range_: Optional[str] = RANGE_OPTION,
+    fail_on: Optional[str] = FAIL_ON_OPTION,
+    allow_partial: bool = ALLOW_PARTIAL_OPTION,
     quiet: bool = typer.Option(False, "--quiet", help="suppress status messages"),
 ):
     """Trigger a remote backend security scan (explicit alias for 'rafter run')."""
-    _run_remote_scan(repo, branch, api_key, fmt_, skip_interactive, quiet, mode, github_token, provider, repo_url, yes, pr=pr, commit=commit, commits=commits, range_=range_, fail_on=fail_on, allow_partial=allow_partial)
+    _run_remote_scan(repo, branch, api_key, fmt_, skip_interactive, quiet, mode, github_token, provider, repo_url, yes, pr=pr, base=base, head=head, commit=commit, range_=range_, fail_on=fail_on, allow_partial=allow_partial)
 
 
-def _run_remote_scan(repo, branch, api_key, fmt_, skip_interactive, quiet, mode="fast", github_token=None, provider=None, repo_url=None, yes=False, **commit_target):
+def _run_remote_scan(repo, branch, api_key, fmt_, skip_interactive, quiet, mode="fast", github_token=None, provider=None, repo_url=None, yes=False, **target):
     """Shared handler: invoke remote scan (same logic as `rafter run`)."""
     from ..commands.backend import _do_remote_scan
-    _do_remote_scan(repo, branch, api_key, fmt_, skip_interactive, quiet, mode, github_token=github_token, provider=provider, repo_url=repo_url, yes=yes, **commit_target)
+    _do_remote_scan(repo, branch, api_key, fmt_, skip_interactive, quiet, mode, github_token=github_token, provider=provider, repo_url=repo_url, yes=yes, **target)
 
 
 # ── rafter scan local ─────────────────────────────────────────────────
