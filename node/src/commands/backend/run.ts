@@ -15,8 +15,17 @@ import { ConfigManager } from "../../core/config-manager.js";
 import { loadPolicy } from "../../core/policy-loader.js";
 import { askYesNo } from "../../utils/prompt.js";
 import { fmt } from "../../utils/formatter.js";
-import { handleScanStatus, describeHttpError, CommitScanOpts } from "./scan-status.js";
-import { hasCommitTarget, resolveCommitTarget, TargetError } from "./commit-target.js";
+import { handleScanStatus, describeHttpError } from "./scan-status.js";
+import {
+  clean,
+  describeSubmitFailure,
+  hasTarget,
+  isFailOn,
+  resolveTarget,
+  targetIgnored,
+  TargetError,
+  TargetGate,
+} from "./commit-target.js";
 
 export interface RunOpts {
   repo?: string;
@@ -31,25 +40,12 @@ export interface RunOpts {
   repoUrl?: string;
   yes?: boolean;
   pr?: string;
-  commit?: string;
-  commits?: string;
+  base?: string;
+  head?: string;
+  commit?: string[];
   range?: string;
   failOn?: string;
   allowPartial?: boolean;
-}
-
-// Server-side rejections of a commit target are bad input, like a bad flag.
-const TARGET_ERROR_CODES = new Set(["TOO_MANY_COMMITS", "PR_NOT_FOUND", "COMMIT_NOT_FOUND", "GITHUB_TOKEN_REQUIRED", "INVALID_REF"]);
-
-function targetRejection(e: any): number | undefined {
-  const data = e?.response?.data;
-  if (!data || !TARGET_ERROR_CODES.has(data.error_code)) return undefined;
-  const msg = typeof data.error === "string" ? data.error : data.message ?? data.error_code;
-  console.error(`Scan refused (${data.error_code}): ${msg}`);
-  if (data.error_code === "GITHUB_TOKEN_REQUIRED") {
-    console.error("Pass --github-token (or set RAFTER_GITHUB_TOKEN) with read access to the repository.");
-  }
-  return EXIT_SCAN_NOT_FOUND;
 }
 
 /**
@@ -118,24 +114,8 @@ export async function runRemoteScan(opts: RunOpts): Promise<void> {
   const key = resolveKey(opts.apiKey);
   const ghToken = opts.githubToken || process.env.RAFTER_GITHUB_TOKEN;
 
-  // sable-aytn — a PR, commit, commit list or range instead of a branch.
-  const commitScan = hasCommitTarget(opts);
-  let target: Record<string, unknown> | undefined;
-  let targetRepo: string | undefined;
-  if (commitScan) {
-    if (!["error", "warning", "note", "never"].includes(opts.failOn ?? "error")) {
-      console.error(`--fail-on takes error, warning, note or never, not "${opts.failOn}".`);
-      process.exit(EXIT_SCAN_NOT_FOUND);
-    }
-    try {
-      const resolved = resolveCommitTarget(opts);
-      target = resolved.target;
-      targetRepo = resolved.repo;
-    } catch (e) {
-      if (!(e instanceof TargetError)) throw e;
-      console.error(e.message);
-      process.exit(EXIT_SCAN_NOT_FOUND);
-    }
+  if (hasTarget(opts) || opts.failOn !== undefined || opts.allowPartial) {
+    return runTargetScan(opts, key, ghToken);
   }
 
   let repo: string | undefined, branch: string | undefined;
@@ -143,10 +123,9 @@ export async function runRemoteScan(opts: RunOpts): Promise<void> {
   let localBranch: boolean | undefined;
   try {
     ({ repo, branch, provider: detectedProvider, repo_url: detectedRepoUrl, local_branch: localBranch } = detectRepo({
-      repo: targetRepo ?? opts.repo,
+      repo: opts.repo,
       branch: opts.branch,
       quiet: opts.quiet,
-      branchOptional: commitScan,
     }));
   } catch (e) {
     if (e instanceof Error) {
@@ -183,21 +162,12 @@ export async function runRemoteScan(opts: RunOpts): Promise<void> {
   const provider = opts.provider ?? detectedProvider;
   const repoUrl = opts.repoUrl ?? detectedRepoUrl;
 
-  if (commitScan && provider && provider !== "github") {
-    console.error(`--pr/--commit/--commits/--range work with GitHub repositories only, not ${provider}.`);
-    process.exit(EXIT_SCAN_NOT_FOUND);
-  }
-
   const body: Record<string, unknown> = {
     repository_name: repo!,
+    branch_name: branch!,
     scan_mode: opts.mode ?? "fast",
-    ...target,
   };
-  if (branch) body.branch_name = branch;
   if (ghToken) body.github_token = ghToken;
-  const commitOpts: CommitScanOpts | undefined = commitScan
-    ? { failOn: opts.failOn ?? "error", allowPartial: opts.allowPartial === true }
-    : undefined;
 
   // Additive, backward-compatible: only send provider + repo_url for non-github
   // remotes. For github (or an unknown host that defaulted to github), omit both
@@ -207,61 +177,75 @@ export async function runRemoteScan(opts: RunOpts): Promise<void> {
     body.repo_url = repoUrl;
   }
 
-  if (!opts.quiet) {
-    const spinner = ora("Submitting scan").start();
-    try {
-      const { data } = await apiClient.post(
-        apiUrl("static/scan"),
-        body,
-        { headers: { "x-api-key": key } }
-      );
-      spinner.succeed(`Scan ID: ${data.scan_id}`);
-      if (opts.skipInteractive) return;
-      const exitCode = await handleScanStatus(data.scan_id, { "x-api-key": key }, opts.format ?? "md", opts.quiet, commitOpts);
-      process.exit(exitCode);
-    } catch (e: any) {
-      spinner.fail("Request failed");
-      const rejected = targetRejection(e);
-      if (rejected !== undefined) process.exit(rejected);
-      const forbiddenCode = handle403(e);
-      if (forbiddenCode >= 0) {
-        process.exit(forbiddenCode);
-      } else if (e.response?.status === 429) {
-        console.error(fmt.error("Quota exhausted"));
-        process.exit(EXIT_QUOTA_EXHAUSTED);
-      } else {
-        console.error(fmt.error(describeHttpError(e)));
-      }
-      process.exit(EXIT_GENERAL_ERROR);
+  await submitScan(opts, key, body);
+}
+
+/** A pull request, diff, commit list or commit range scan (sable-aytn). */
+async function runTargetScan(opts: RunOpts, key: string, ghToken?: string): Promise<void> {
+  try {
+    if (!hasTarget(opts)) {
+      throw new TargetError("--fail-on and --allow-partial need --pr, --base/--head, --commit or --range.");
     }
-  } else {
-    try {
-      const { data } = await apiClient.post(
-        apiUrl("static/scan"),
-        body,
-        { headers: { "x-api-key": key } }
-      );
-      if (opts.skipInteractive) return;
-      const exitCode = await handleScanStatus(data.scan_id, { "x-api-key": key }, opts.format ?? "md", opts.quiet, commitOpts);
-      process.exit(exitCode);
-    } catch (e: any) {
-      const rejected = targetRejection(e);
-      if (rejected !== undefined) process.exit(rejected);
-      const forbiddenCode = handle403(e);
-      if (forbiddenCode >= 0) {
-        process.exit(forbiddenCode);
-      } else if (e.response?.status === 429) {
-        console.error(fmt.error("Quota exhausted"));
-        process.exit(EXIT_QUOTA_EXHAUSTED);
-      } else {
-        console.error(fmt.error(describeHttpError(e)));
-      }
-      process.exit(EXIT_GENERAL_ERROR);
+    const failOn = opts.failOn ?? "never";
+    if (!isFailOn(failOn)) {
+      throw new TargetError(`--fail-on takes critical, high, medium, low or never, not "${failOn}".`);
     }
+    if (failOn !== "never" && opts.skipInteractive) {
+      throw new TargetError("--fail-on needs the finished scan, so it cannot be used with --skip-interactive.");
+    }
+    const { repo, target } = resolveTarget(opts);
+    const body: Record<string, unknown> = { repository_name: repo, scan_mode: opts.mode ?? "fast", ...target };
+    if (ghToken) body.github_token = ghToken;
+    await submitScan(opts, key, body, { failOn, allowPartial: opts.allowPartial === true });
+  } catch (e) {
+    if (!(e instanceof TargetError)) throw e;
+    console.error(e.message);
+    process.exit(EXIT_SCAN_NOT_FOUND);
   }
 }
 
-function addRunOptions(cmd: Command): Command {
+/** Submit the scan, wait for it unless told not to, and exit. `gate` is set for a target scan. */
+async function submitScan(opts: RunOpts, key: string, body: Record<string, unknown>, gate?: TargetGate): Promise<void> {
+  const spinner = opts.quiet ? undefined : ora("Submitting scan").start();
+  try {
+    const { data } = await apiClient.post(
+      apiUrl("static/scan"),
+      body,
+      { headers: { "x-api-key": key } }
+    );
+    const ignored = gate && targetIgnored(data);
+    if (ignored) {
+      spinner?.fail("Request failed");
+      console.error(ignored);
+      process.exit(EXIT_GENERAL_ERROR);
+    }
+    spinner?.succeed(`Scan ID: ${gate ? clean(data.scan_id) : data.scan_id}`);
+    if (gate && !opts.quiet && Number.isInteger(data.scans_charged)) console.error(`Scans charged: ${data.scans_charged}`);
+    if (opts.skipInteractive) return;
+    const exitCode = await handleScanStatus(data.scan_id, { "x-api-key": key }, opts.format ?? "md", opts.quiet, gate);
+    process.exit(exitCode);
+  } catch (e: any) {
+    spinner?.fail("Request failed");
+    if (gate && e.response) {
+      const failure = describeSubmitFailure(e.response.status, e.response.data, true);
+      console.error(failure.message);
+      process.exit(failure.exitCode);
+    }
+    const forbiddenCode = handle403(e);
+    if (forbiddenCode >= 0) {
+      process.exit(forbiddenCode);
+    } else if (e.response?.status === 429) {
+      console.error(fmt.error("Quota exhausted"));
+      process.exit(EXIT_QUOTA_EXHAUSTED);
+    } else {
+      console.error(fmt.error(describeHttpError(e)));
+    }
+    process.exit(EXIT_GENERAL_ERROR);
+  }
+}
+
+/** The options `rafter run`, `rafter scan` and `rafter scan remote` share. */
+export function addRunOptions(cmd: Command): Command {
   return cmd
     .option("-r, --repo <repo>", "org/repo (default: current)")
     .option("-b, --branch <branch>", "branch (default: current else main)")
@@ -273,12 +257,13 @@ function addRunOptions(cmd: Command): Command {
     .option("--repo-url <url>", "full https clone URL for non-github remotes (default: auto-detected)")
     .option("--skip-interactive", "do not wait for scan to complete")
     .option("-y, --yes", "confirm a paid Plus scan without prompting (when scan.plus_requires_approval is on)")
-    .option("--pr <number|url>", "scan what a GitHub pull request changes")
-    .option("--commit <sha>", "scan the tree at one commit")
-    .option("--commits <sha,...>", "scan what each listed commit changes")
+    .option("--pr <number|url|auto>", "scan what a GitHub pull request changes (auto: the pull request of this GitHub Actions run)")
+    .option("--base <branch|sha>", "scan what --head changes relative to this branch or commit")
+    .option("--head <branch|sha>", "with --base: the branch or commit to scan (default: current branch)")
+    .option("--commit <rev>", "scan what one commit changes (repeatable)", (rev: string, revs?: string[]) => [...(revs ?? []), rev])
     .option("--range <base..head>", "scan what each commit in a range changes")
-    .option("--fail-on <level>", "with --pr/--commit/--commits/--range: exit 1 on introduced findings at this level or above: error | warning | note | never", "error")
-    .option("--allow-partial", "with --pr/--commit/--commits/--range: exit 0 even if some commit was not scanned completely")
+    .option("--fail-on <level>", "with a pull request or commit scan: exit 1 on an introduced finding at this level or above: critical | high | medium | low | never (default: never)")
+    .option("--allow-partial", "with --fail-on: accept a scan that did not cover every commit completely")
     .option("--quiet", "suppress status messages");
 }
 

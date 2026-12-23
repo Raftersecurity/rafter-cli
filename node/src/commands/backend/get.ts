@@ -2,12 +2,11 @@ import { Command } from "commander";
 import {
   API,
   resolveKey,
-  writePayload,
   EXIT_GENERAL_ERROR,
   EXIT_SCAN_NOT_FOUND
 } from "../../utils/api.js";
 import { fmt } from "../../utils/formatter.js";
-import { handleScanStatus, fetchScanWithRetry, PollGaveUpError, reportFailedScan, warnIfPartial, describeHttpError } from "./scan-status.js";
+import { handleScanStatus, fetchScanWithRetry, PollGaveUpError, reportScan, describeHttpError } from "./scan-status.js";
 
 export function createGetCommand(): Command {
   return new Command("get")
@@ -29,11 +28,7 @@ export function createGetCommand(): Command {
             opts.format,
             opts.quiet
           );
-          if (data?.status !== "failed") warnIfPartial(data);
-          const exitCode = data?.status === "failed"
-            ? reportFailedScan(data, opts.format)
-            : writePayload(data, opts.format, opts.quiet);
-          process.exit(exitCode);
+          process.exit(reportScan(data, opts.format, opts.quiet));
         } catch (e: any) {
           if (e.response?.status === 404) {
             console.error(fmt.error(`Scan '${scan_id}' not found`));

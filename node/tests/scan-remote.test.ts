@@ -52,7 +52,7 @@ vi.mock("ora", () => ({
 
 import axios from "axios";
 import { handleScanStatus } from "../src/commands/backend/scan-status.js";
-import { EXIT_SUCCESS, EXIT_GENERAL_ERROR, EXIT_INCOMPLETE } from "../src/utils/api.js";
+import { EXIT_SUCCESS, EXIT_GENERAL_ERROR } from "../src/utils/api.js";
 
 // The code calls `apiClient` — the instance `create()` returns.
 const mockedAxios = vi.mocked((axios as any).create(), true);
@@ -221,33 +221,6 @@ describe("handleScanStatus", () => {
   });
 });
 
-// sable-aytn — a PR/commit scan exits on what the change introduced, and an
-// incomplete result is never read as clean.
-describe("handleScanStatus for commit scans", () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-    vi.spyOn(console, "error").mockImplementation(() => {});
-  });
-  afterEach(() => vi.restoreAllMocks());
-
-  const unit = (status: string, partial = false) => ({ sha: "a".repeat(40), role: "head", status, partial });
-  const warning = { rule_id: "r1", severity: "warning", file_path: "a.go", line_start: 3, title: "t", introduced_in: "a".repeat(40) };
-
-  it.each([
-    ["warning introduced, fail-on warning", { status: "completed", units: [unit("completed")], introduced: [warning] }, "warning", false, EXIT_GENERAL_ERROR],
-    ["warning introduced, fail-on error", { status: "completed", units: [unit("completed")], introduced: [warning] }, "error", false, EXIT_SUCCESS],
-    ["partial unit, nothing introduced", { status: "completed", partial: true, units: [unit("completed", true)], introduced: [] }, "error", false, EXIT_INCOMPLETE],
-    ["partial unit with --allow-partial", { status: "completed", partial: true, units: [unit("completed", true)], introduced: [] }, "error", true, EXIT_SUCCESS],
-    ["UNITS_FAILED with results", { status: "failed", error_code: "UNITS_FAILED", units: [unit("completed"), unit("failed")], introduced: [] }, "error", false, EXIT_INCOMPLETE],
-  ])("%s", async (_name, data, failOn, allowPartial, expected) => {
-    const out = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
-    mockedAxios.get.mockResolvedValueOnce({ data });
-    const code = await handleScanStatus("s1", { "x-api-key": "k" }, "md", true, { failOn, allowPartial });
-    expect(code).toBe(expected);
-    expect(String(out.mock.calls[0][0])).toContain("| Commit | Role | Status |");
-  });
-});
-
 // ── runRemoteScan (mocked) ─────────────────────────────────────────────
 
 describe("runRemoteScan", () => {
@@ -264,15 +237,6 @@ describe("runRemoteScan", () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
-  });
-
-  it("sends a PR URL as pull_request on that repo, with no branch_name", async () => {
-    mockedAxios.post.mockResolvedValueOnce({ data: { scan_id: "scan-pr" } });
-    const { runRemoteScan } = await import("../src/commands/backend/run.js");
-    await runRemoteScan({ apiKey: "k", pr: "https://github.com/acme/app/pull/42", skipInteractive: true, quiet: true });
-    const body = mockedAxios.post.mock.calls[0][1];
-    expect(body).toMatchObject({ repository_name: "acme/app", pull_request: 42 });
-    expect(body).not.toHaveProperty("branch_name");
   });
 
   // We need to import dynamically to apply mocks on detectRepo

@@ -53,12 +53,12 @@ _rafter_completions() {
       if [[ "\${COMP_WORDS[1]}" == "agent" ]]; then
         COMPREPLY=( $(compgen -W "--quiet --json --staged --diff --engine --help" -- "\${cur}") )
       else
-        COMPREPLY=( $(compgen -W "--repo --branch --api-key --format --skip-interactive --quiet --help" -- "\${cur}") )
+        COMPREPLY=( $(compgen -W "--repo --branch --api-key --format --pr --base --head --commit --range --fail-on --allow-partial --skip-interactive --quiet --help" -- "\${cur}") )
       fi
       return 0
       ;;
     run)
-      COMPREPLY=( $(compgen -W "--repo --branch --api-key --format --skip-interactive --quiet --help" -- "\${cur}") )
+      COMPREPLY=( $(compgen -W "--repo --branch --api-key --format --pr --base --head --commit --range --fail-on --allow-partial --skip-interactive --quiet --help" -- "\${cur}") )
       return 0
       ;;
     get)
@@ -226,6 +226,13 @@ _rafter() {
             '(-b --branch)'{-b,--branch}'[Branch]:branch:' \\
             '(-k --api-key)'{-k,--api-key}'[API key]:key:' \\
             '(-f --format)'{-f,--format}'[Output format]:format:(json md)' \\
+            '--pr[Scan what a pull request changes]:number, URL or auto:' \\
+            '--base[Branch or commit to compare with]:ref:' \\
+            '--head[Branch or commit whose changes to scan]:ref:' \\
+            '*--commit[Scan what one commit changes]:commit:' \\
+            '--range[Scan what each commit in a range changes]:base..head:' \\
+            '--fail-on[Exit 1 on introduced findings at this level or above]:level:(critical high medium low never)' \\
+            '--allow-partial[With --fail-on, accept an incomplete scan]' \\
             '--skip-interactive[Do not wait for scan]' \\
             '--quiet[Suppress status messages]'
           ;;
@@ -301,6 +308,13 @@ complete -c rafter -n '__fish_seen_subcommand_from run scan' -s r -l repo -d 'Re
 complete -c rafter -n '__fish_seen_subcommand_from run scan' -s b -l branch -d 'Branch' -r
 complete -c rafter -n '__fish_seen_subcommand_from run scan' -s k -l api-key -d 'API key' -r
 complete -c rafter -n '__fish_seen_subcommand_from run scan' -s f -l format -d 'Output format' -ra 'json md'
+complete -c rafter -n '__fish_seen_subcommand_from run scan' -l pr -d 'Scan what a pull request changes' -r
+complete -c rafter -n '__fish_seen_subcommand_from run scan' -l base -d 'Branch or commit to compare with' -r
+complete -c rafter -n '__fish_seen_subcommand_from run scan' -l head -d 'Branch or commit whose changes to scan' -r
+complete -c rafter -n '__fish_seen_subcommand_from run scan' -l commit -d 'Scan what one commit changes' -r
+complete -c rafter -n '__fish_seen_subcommand_from run scan' -l range -d 'Scan what each commit in a range changes' -r
+complete -c rafter -n '__fish_seen_subcommand_from run scan' -l fail-on -d 'Exit 1 on introduced findings at this level or above' -ra 'critical high medium low never'
+complete -c rafter -n '__fish_seen_subcommand_from run scan' -l allow-partial -d 'With --fail-on, accept an incomplete scan'
 complete -c rafter -n '__fish_seen_subcommand_from run scan' -l skip-interactive -d 'Do not wait for scan'
 complete -c rafter -n '__fish_seen_subcommand_from run scan' -l quiet -d 'Suppress status messages'
 
