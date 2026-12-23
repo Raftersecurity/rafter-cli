@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Strict command mode, off by default.** `command_policy.strict: true` in `.rafter.yml`, or `agent.commandPolicy.strict` in the global config, requires approval for any command whose program is not written out literally: a variable, substitution or glob where a program name goes, including behind wrappers such as `sudo`, `xargs` and `sh -c`. Dynamic arguments still pass, and a command that does not parse needs approval. A project can turn it on, never off. `agent status` reports it. Both Node and Python.
+
+### Changed
+
+- The README, CLI_SPEC and the bundled guardrails doc now say what the command gate is for: it recognizes dangerous commands and catches mistakes, and it is not containment. Run agents in an OS sandbox or a container for a boundary.
+
+### Fixed
+
+- `rafter agent config set` on the command policy, the risk level or the whole `agent` section is refused to an agent in either spelling of the key. Only the camelCase one was. Both Node and Python.
+- **Python: `rafter agent config set agent.commandPolicy.<key>` no longer resets the rest of the section.** A camelCase path, the spelling the docs use, replaced the whole saved section, so custom blocked and approval patterns went back to the defaults. `config get` now reads camelCase paths too.
+
 ### Security
 
 - The PreToolUse hook now scans Claude Code's `NotebookEdit` cells and every `mcp__*` tool's input for secrets, and `agent init --with-claude-code` registers matchers for them. A secret written to a notebook, or sent out through an MCP tool such as a GitHub file push or a Slack message, was not scanned. Rerun `rafter agent init --with-claude-code` to pick up the new matchers.

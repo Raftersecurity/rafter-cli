@@ -5,7 +5,7 @@ import net from "net";
 import path from "path";
 import { getAuditLogPath } from "./config-defaults.js";
 import { ConfigManager } from "./config-manager.js";
-import { assessCommandRisk } from "./risk-rules.js";
+import { assessCommandRisk, CommandRiskLevel } from "./risk-rules.js";
 import { RegexScanner } from "../scanners/regex-scanner.js";
 
 /**
@@ -422,14 +422,15 @@ export class AuditLogger {
     passed: boolean,
     actionTaken: ActionTaken,
     reason?: string,
-    agentType?: AgentType
+    agentType?: AgentType,
+    riskLevel?: CommandRiskLevel
   ): void {
     this.log({
       eventType: "command_intercepted",
       agentType,
       action: {
         command: this.scanner.redact(command),
-        riskLevel: this.assessCommandRisk(command)
+        riskLevel: riskLevel ?? this.assessCommandRisk(command)
       },
       securityCheck: {
         passed,

@@ -99,6 +99,12 @@ export interface RafterConfig {
        *      `rm -rf / && git push`.
        */
       allowedPatterns?: string[];
+      /**
+       * Require approval for a command whose program is not written out: a
+       * variable, substitution or glob in command position (core/strict-mode.ts).
+       * Default false. A project may turn it on, never off.
+       */
+      strict?: boolean;
     };
     outputFiltering: {
       redactSecrets: boolean;
@@ -181,4 +187,22 @@ export interface RafterConfig {
       updatedAt?: string;
     }>;
   };
+}
+
+/**
+ * Whether a non-boolean value for a switch was plainly meant as off. Any other
+ * malformed value of a protective switch turns it on: a typo in `strict` must
+ * not leave its owner unprotected.
+ */
+export function readsAsOff(value: unknown): boolean {
+  if (value === null || value === 0) return true;
+  return typeof value === "string" && ["", "false", "off", "no", "0"].includes(value.trim().toLowerCase());
+}
+
+/** yes, no, on and off are booleans to PyYAML and strings to js-yaml: read them the same way in both. */
+export function yamlBoolean(value: unknown): unknown {
+  if (typeof value !== "string") return value;
+  const word = value.trim().toLowerCase();
+  if (["true", "yes", "on"].includes(word)) return true;
+  return ["false", "no", "off"].includes(word) ? false : value;
 }

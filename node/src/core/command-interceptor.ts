@@ -7,6 +7,8 @@ import {
   CommandRiskLevel,
   isChainedCommand,
 } from "./risk-rules.js";
+import { findDynamicProgram, StrictFinding } from "./strict-mode.js";
+import { RegexScanner } from "../scanners/regex-scanner.js";
 
 export type { CommandRiskLevel } from "./risk-rules.js";
 
@@ -29,6 +31,21 @@ function sanitizedOnce(command: string): string {
     lastSanitized = { command, target: sanitizeCommandForMatching(command) };
   }
   return lastSanitized.target;
+}
+
+/** `matchedPattern` of a command held by strict mode. */
+export const STRICT_RULE = "commandPolicy.strict";
+
+function strictReason(finding: StrictFinding): string {
+  if (finding.word === null) {
+    return "Strict mode: this command could not be parsed, so the programs it runs are unknown. " +
+      "Fix its quoting, or have the user approve it.";
+  }
+  // The reason is logged, and a substitution can carry a credential.
+  const word = [...new RegexScanner().redact(finding.word).replace(/[\x00-\x1f\x7f]+/g, " ")];
+  const shown = word.slice(0, 60).join("") + (word.length > 60 ? "..." : "");
+  return `Strict mode: what runs depends on ${shown}, which is not written out. ` +
+    "Write the program out literally, or have the user approve the command.";
 }
 
 export class CommandInterceptor {
@@ -102,6 +119,22 @@ export class CommandInterceptor {
           requiresApproval: false,
           reason: `Matches blocked pattern: ${pattern}`,
           matchedPattern: pattern
+        };
+      }
+    }
+
+    // Strict mode, before the allowlist: an allowed pattern vouches for the
+    // text it matched, and here that text does not say what will run.
+    if (policy.strict === true) {
+      const finding = findDynamicProgram(command);
+      if (finding) {
+        return {
+          command,
+          riskLevel: "high",
+          allowed: false,
+          requiresApproval: true,
+          reason: strictReason(finding),
+          matchedPattern: STRICT_RULE
         };
       }
     }
@@ -192,7 +225,9 @@ export class CommandInterceptor {
       evaluation.command,
       evaluation.allowed,
       actionTaken,
-      evaluation.reason
+      evaluation.reason,
+      undefined,
+      evaluation.allowed ? undefined : evaluation.riskLevel
     );
   }
 

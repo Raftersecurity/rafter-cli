@@ -15,7 +15,7 @@ import typer
 
 from ..core.audit_logger import AuditLogger
 from ..core.risk_rules import modifies_rafter_security_config
-from ..core.command_interceptor import CommandInterceptor
+from ..core.command_interceptor import STRICT_RULE, CommandInterceptor
 from ..core.usage_counters import count_hook
 from ..scanners.regex_scanner import RegexScanner
 
@@ -65,11 +65,12 @@ def _format_approval_message(command: str, evaluation) -> str:
     rule = evaluation.matched_pattern or "policy match"
     label = _RISK_LABELS.get(evaluation.risk_level, evaluation.risk_level.upper())
     desc = _RISK_DESCRIPTIONS.get(evaluation.risk_level, "")
+    reason = f"\n  Reason: {evaluation.reason}" if rule == STRICT_RULE else ""
     return (
         f"\u26a0 Rafter: approval required\n"
         f"  Command: {cmd_display}\n"
         f"  Rule: {rule}\n"
-        f"  Risk: {label}\u2014{desc}\n"
+        f"  Risk: {label}\u2014{desc}{reason}\n"
         f"\n"
         # The command is echoed into a suggested shell invocation, so it must
         # be quoted as data, not interpolated raw into a double-quoted string
@@ -607,7 +608,7 @@ def _evaluate_bash(command: str, control=None, cwd: str | None = None) -> dict:
 
         # Requires approval — deny (hook can't prompt interactively)
         if evaluation.requires_approval:
-            audit.log_command_intercepted(command, False, "blocked", evaluation.reason)
+            audit.log_command_intercepted(command, False, "blocked", evaluation.reason, risk_level=evaluation.risk_level)
             # Denied, except that Claude Code can put it to the person instead
             # (sable-g73z; see _claude_can_ask).
             return {"decision": "deny", "approval": True, "reason": _format_approval_message(command, evaluation), "risk": risk}

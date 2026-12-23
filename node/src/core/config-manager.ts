@@ -1,6 +1,6 @@
 import fs from "fs";
 import path from "path";
-import { RafterConfig } from "./config-schema.js";
+import { RafterConfig, readsAsOff } from "./config-schema.js";
 import { getDefaultConfig, getConfigPath, getRafterDir, CONFIG_VERSION } from "./config-defaults.js";
 import { loadPolicy, findPolicyFile } from "./policy-loader.js";
 
@@ -113,6 +113,10 @@ function validateConfig(raw: any): RafterConfig {
       if (cp.allowProjectOverride !== undefined && typeof cp.allowProjectOverride !== "boolean") {
         console.error('Warning: config "agent.commandPolicy.allowProjectOverride" must be a boolean — ignoring (project policies cannot loosen command policy).');
         delete cp.allowProjectOverride;
+      }
+      if (cp.strict !== undefined && typeof cp.strict !== "boolean") {
+        cp.strict = !readsAsOff(cp.strict);
+        console.error(`Warning: config "agent.commandPolicy.strict" must be a boolean — ${cp.strict ? "treating it as true" : "using default"}.`);
       }
     }
 
@@ -529,6 +533,7 @@ export class ConfigManager {
 //     one the owner set is not expressible.
 //   * mode — accepted only when at least as strict as the owner's. A project
 //     may tighten `allow-all` to `approve-dangerous`, never the reverse.
+//   * strict — a project may turn it on, never off.
 //
 // The owner (never the repo) can opt out with
 // `agent.commandPolicy.allowProjectOverride: true` in the GLOBAL config, which
@@ -569,8 +574,8 @@ function unionPatterns(floor: string[], project: string[]): string[] {
  * `allowOverride` is true the pre-sable-nz4y replace semantics are used.
  */
 export function mergeCommandPolicy(
-  target: { mode: string; blockedPatterns: string[]; requireApproval: string[]; allowedPatterns?: string[] },
-  project: { mode?: string; blockedPatterns?: string[]; requireApproval?: string[]; allowedPatterns?: string[] },
+  target: { mode: string; blockedPatterns: string[]; requireApproval: string[]; allowedPatterns?: string[]; strict?: boolean },
+  project: { mode?: string; blockedPatterns?: string[]; requireApproval?: string[]; allowedPatterns?: string[]; strict?: boolean },
   allowOverride: boolean
 ): void {
   if (allowOverride) {
@@ -578,6 +583,7 @@ export function mergeCommandPolicy(
     if (project.blockedPatterns) target.blockedPatterns = project.blockedPatterns;
     if (project.requireApproval) target.requireApproval = project.requireApproval;
     if (project.allowedPatterns) target.allowedPatterns = project.allowedPatterns;
+    if (project.strict !== undefined) target.strict = project.strict;
     return;
   }
 
@@ -599,6 +605,14 @@ export function mergeCommandPolicy(
   }
   if (project.requireApproval) {
     target.requireApproval = unionPatterns(target.requireApproval, project.requireApproval);
+  }
+
+  if (project.strict === true) {
+    target.strict = true;
+  } else if (project.strict === false && target.strict) {
+    console.error(
+      `Warning: project policy sets agent.commandPolicy.strict to false, but your global config turns it on — ignoring. Set agent.commandPolicy.allowProjectOverride: true in your global config to allow project policies to loosen command policy.`
+    );
   }
 
   // allowedPatterns is NOT unioned, and that asymmetry is the whole point.

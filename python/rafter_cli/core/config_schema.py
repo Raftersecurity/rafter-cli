@@ -70,6 +70,10 @@ class CommandPolicyConfig:
     #:   3. A match does not apply when the command contains a chain operator,
     #:      so ``^git push`` cannot wave through ``rm -rf / && git push``.
     allowed_patterns: list[str] = field(default_factory=list)
+    #: Require approval for a command whose program is not written out: a
+    #: variable, substitution or glob in command position (core/strict_mode.py).
+    #: A project may turn it on, never off.
+    strict: bool = False
 
 
 @dataclass
@@ -216,6 +220,24 @@ class RafterConfig:
     initialized: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
     backend: BackendConfig = field(default_factory=BackendConfig)
     agent: AgentConfig = field(default_factory=AgentConfig)
+
+
+def reads_as_off(value: object) -> bool:
+    """Whether a non-boolean value for a switch was plainly meant as off. Any
+    other malformed value of a protective switch turns it on: a typo in
+    ``strict`` must not leave its owner unprotected."""
+    if value is None or (isinstance(value, (int, float)) and value == 0):
+        return True
+    return isinstance(value, str) and value.strip().lower() in ("", "false", "off", "no", "0")
+
+
+def yaml_boolean(value: object) -> object:
+    """yes, no, on and off are booleans to PyYAML and strings to js-yaml: read
+    them the same way in both."""
+    word = value.strip().lower() if isinstance(value, str) else None
+    if word in ("true", "yes", "on"):
+        return True
+    return False if word in ("false", "no", "off") else value
 
 
 def get_default_config() -> RafterConfig:

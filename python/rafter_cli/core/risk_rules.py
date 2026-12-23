@@ -985,8 +985,10 @@ _RAFTER_EXECS = {"rafter", "rafter-cli"}
 _PACKAGE_RUNNERS = {"npx", "bunx", "pnpx", "dlx", "pnpm", "yarn", "bun"}
 _RAFTER_PACKAGE = re.compile(r"^(?:@rafter-security/cli|rafter-cli|rafter)(?:@[\w.^~*-]+)?$")
 
-# Config keys that gate the hook. A namespace, not a leaf — see hook_control.
-_PROTECTED_CONFIG_KEY = re.compile(r"^(?:agent\.)?(?:hooks|commandpolicy)\b|^agent\.risklevel$")
+# Config keys that gate the hook, lowercased and without underscores: this
+# runtime reads and stores snake_case ones. A namespace, not a leaf — see
+# hook_control.
+_PROTECTED_CONFIG_KEY = re.compile(r"^(?:agent\.)?(?:hooks|commandpolicy)\b|^agent(?:\.risklevel)?$")
 
 
 def _rafter_exec_runs_operand(pieces: list[_Piece], exec_idx: int) -> bool:
@@ -1072,7 +1074,7 @@ def _statement_disarms_rafter(words: list[_Piece]) -> bool:
         for n in range(len(args) - 1):
             if args[n] == "config" and args[n + 1] == "set":
                 key = args[n + 2] if n + 2 < len(args) else None
-                if key and _PROTECTED_CONFIG_KEY.match(key):
+                if key and _PROTECTED_CONFIG_KEY.match(key.replace("_", "")):
                     return True
             if args[n] == "agent" and args[n + 1] == "disable":
                 return True
@@ -1445,9 +1447,9 @@ def shell_program_from_stream(command: str) -> bool:
 # a non-shell `python`/`perl`, a base64 blob decoded at runtime). Those are
 # deliberately NOT chased here: a pass that tried to gate variable indirection or
 # `$(…)` in command position also catches legitimate `$CC` / `$(which python)`
-# shapes, so the real answer is a deny-by-default execution redesign, tracked
-# separately (hoare's epic sable-75st; this change is sable-jtxp). Everything
-# here only ever EXPOSES more to the patterns -- the safe direction -- and the
+# shapes, so that is opt-in: command_policy.strict (strict_mode.py) requires
+# approval for a program that is not written out. The boundary is an OS sandbox.
+# Everything here only ever EXPOSES more to the patterns -- the safe direction -- and the
 # quoted-data redaction in sanitize_command_for_matching still runs on the
 # normalized form, so decoding a quoted commit message does not make it match.
 

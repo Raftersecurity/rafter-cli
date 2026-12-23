@@ -61,6 +61,7 @@ export function getDefaultConfig(): RafterConfig {
         requireApproval: [...DEFAULT_REQUIRE_APPROVAL],
         // Empty by default: an allowlist is opt-in, per project.
         allowedPatterns: [],
+        strict: false,
       },
       outputFiltering: {
         redactSecrets: true,

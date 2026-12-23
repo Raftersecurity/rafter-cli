@@ -42,6 +42,7 @@ commandPolicy:
   blockedPatterns: ["rm -rf /"]   # replaces (not appends) the defaults
   requireApproval: ["git push --force"]
   allowedPatterns: ["git push --force-with-lease"]  # known-safe: no approval prompt
+  strict: false                   # true: approval when a program is not written out
 scan:
   excludePaths: ["dist/**", "*.lock"]
   customPatterns:
@@ -99,6 +100,7 @@ Every row below was verified against the code that *reads* the setting.
 | **Hook — command policy only** | `RAFTER_DISABLE_COMMAND_POLICY=1` or `agent.hooks.commandPolicy: false` | env, **global only** | ✅ |
 | Command-blocking strictness | `commandPolicy.mode` (`allow-all` = no blocking) | global + `.rafter.yml` | ✅ `command-interceptor` |
 | Blocked / approval command lists | `commandPolicy.blockedPatterns` / `requireApproval` | global + `.rafter.yml` | ✅ |
+| Strict command mode | `commandPolicy.strict: true` | global + `.rafter.yml` (a project can only turn it on) | ✅ `strict-mode` |
 | Risk threshold | `riskLevel` | global + `.rafter.yml` | ✅ |
 | Secret-scan suppression | `ignore:` rules / `.rafterignore` | global + `.rafter.yml` | ✅ |
 | Secret-scan path exclusion | `scan.excludePaths` | global + `.rafter.yml` | ✅ |

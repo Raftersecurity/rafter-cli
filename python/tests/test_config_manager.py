@@ -48,6 +48,16 @@ def test_set_dot_path(manager):
     assert manager.get("agent.risk_level") == "minimal"
 
 
+def test_set_camel_case_path_keeps_the_rest_of_the_section(manager, cfg_path):
+    cfg_path.parent.mkdir(parents=True)
+    cfg_path.write_text(json.dumps({"agent": {"commandPolicy": {"mode": "deny-list", "blockedPatterns": ["mycorp"]}}}))
+    manager.set("agent.commandPolicy.strict", True)
+    policy = manager.load().agent.command_policy
+    assert (policy.strict, policy.mode, policy.blocked_patterns) == (True, "deny-list", ["mycorp"])
+    assert manager.get("agent.commandPolicy.blockedPatterns") == ["mycorp"]
+    assert "commandPolicy" not in json.loads(cfg_path.read_text())["agent"]
+
+
 def test_update_merges(manager):
     manager.save(get_default_config())
     manager.update({"agent": {"risk_level": "aggressive"}})

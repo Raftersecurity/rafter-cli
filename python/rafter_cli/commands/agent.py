@@ -4106,6 +4106,8 @@ def status(
         print(f"  command policy: {_describe(c.command_policy_enabled, c.source_command_policy)}")
     else:
         print("Hooks:        active")
+    if _strict_mode_on():
+        print("Strict mode:  on (a program that is not written out needs approval)")
 
     # --- Betterleaks ---
     bm = BinaryManager()
@@ -4253,6 +4255,10 @@ def _staleness_json() -> dict[str, Any]:
     }
 
 
+def _strict_mode_on() -> bool:
+    return ConfigManager().load_with_policy().agent.command_policy.strict is True
+
+
 def _agent_status_json(config_path: Path, audit_path: Path) -> dict[str, Any]:
     from ..core.hook_control import resolve_hook_control
 
@@ -4270,6 +4276,7 @@ def _agent_status_json(config_path: Path, audit_path: Path) -> dict[str, Any]:
             "hook_enabled": c.hook_enabled,
             "secret_scan_enabled": c.secret_scan_enabled,
             "command_policy_enabled": c.command_policy_enabled,
+            "command_policy_strict": _strict_mode_on(),
             "source": {
                 "hook": c.source_hook,
                 "secret_scan": c.source_secret_scan,

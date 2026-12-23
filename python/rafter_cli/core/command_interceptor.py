@@ -13,13 +13,34 @@ from .risk_rules import (
     match_critical_pattern,
     sanitize_command_for_matching,
 )
-
+from .strict_mode import StrictFinding, find_dynamic_program
 
 
 # evaluate() matches one command against every policy pattern; sanitizing it
 # afresh for each one made a long command cost (patterns x sanitize), seconds
 # on a 400 KB line (sable-9zw1). sanitize_command_for_matching is pure.
 _sanitized = functools.lru_cache(maxsize=4)(sanitize_command_for_matching)
+
+
+#: ``matched_pattern`` of a command held by strict mode.
+STRICT_RULE = "commandPolicy.strict"
+
+
+def _strict_reason(finding: StrictFinding) -> str:
+    if finding.word is None:
+        return (
+            "Strict mode: this command could not be parsed, so the programs it runs are unknown. "
+            "Fix its quoting, or have the user approve it."
+        )
+    from ..scanners.regex_scanner import RegexScanner
+
+    # The reason is logged, and a substitution can carry a credential.
+    word = re.sub(r"[\x00-\x1f\x7f]+", " ", RegexScanner().redact(finding.word))
+    shown = word[:60] + "..." if len(word) > 60 else word
+    return (
+        f"Strict mode: what runs depends on {shown}, which is not written out. "
+        "Write the program out literally, or have the user approve the command."
+    )
 
 
 @dataclass
@@ -76,6 +97,20 @@ class CommandInterceptor:
                     requires_approval=False,
                     reason=f"Matches blocked pattern: {pattern}",
                     matched_pattern=pattern,
+                )
+
+        # Strict mode, before the allowlist: an allowed pattern vouches for the
+        # text it matched, and here that text does not say what will run.
+        if policy.strict is True:
+            finding = find_dynamic_program(command)
+            if finding:
+                return CommandEvaluation(
+                    command=command,
+                    risk_level="high",
+                    allowed=False,
+                    requires_approval=True,
+                    reason=_strict_reason(finding),
+                    matched_pattern=STRICT_RULE,
                 )
 
         # Check the positive allowlist. Deliberately AFTER blocked_patterns and
@@ -153,6 +188,7 @@ class CommandInterceptor:
             evaluation.allowed,
             action_taken,
             evaluation.reason,
+            risk_level=None if evaluation.allowed else evaluation.risk_level,
         )
 
     # ------------------------------------------------------------------
