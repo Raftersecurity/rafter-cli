@@ -178,6 +178,18 @@ else
   failures=$((failures+1))
 fi
 
+# 12b. A large repository can take 30 minutes; the default must outlast it.
+timeout_default=$(awk '
+  /^  timeout-minutes:/ { in_block=1; next }
+  in_block && /^    default:/ { gsub(/[^0-9]/, ""); print; exit }
+' "$ACTION_YML")
+if [ "$timeout_default" = "35" ]; then
+  echo "PASS: timeout-minutes default is 35"
+else
+  echo "FAIL: timeout-minutes default is '${timeout_default}', want 35"
+  failures=$((failures+1))
+fi
+
 # 13. The server-controlled scan id must be validated before it reaches
 #     \$GITHUB_OUTPUT, where a newline forges step outputs.
 if grep -q 'case "\$SCAN_ID" in' "$ACTION_YML"; then

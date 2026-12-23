@@ -415,6 +415,17 @@ def _print_error(message: str) -> None:
     print_stderr(output_fmt.error(message if is_agent_mode() else escape(message)))
 
 
+#: How long to wait before saying that a large repository can take this long.
+LONG_WAIT_SECONDS = 10 * 60
+
+
+def long_wait_message(scan_id: str) -> str:
+    return (
+        "Large repositories can take up to 30 minutes. The scan goes on if you stop waiting.\n"
+        f"Get the result later with: rafter get {scan_id}"
+    )
+
+
 def _handle_scan_status_interactive(
     scan_id: str, headers: dict, fmt: str, quiet: bool
 ) -> int:
@@ -446,6 +457,8 @@ def _handle_scan_status_interactive(
                 "Waiting for scan to complete... (this could take several minutes)",
                 file=sys.stderr,
             )
+        started_at = time.monotonic()
+        long_wait_noted = False
         while status in IN_PROGRESS:
             time.sleep(10)
             try:
@@ -457,6 +470,14 @@ def _handle_scan_status_interactive(
                 raise typer.Exit(code=EXIT_GENERAL_ERROR)
             data = poll.json()
             status = data.get("status")
+            if (
+                not quiet
+                and not long_wait_noted
+                and status in IN_PROGRESS
+                and time.monotonic() - started_at >= LONG_WAIT_SECONDS
+            ):
+                long_wait_noted = True
+                print(long_wait_message(scan_id), file=sys.stderr)
             if status == "completed":
                 if not quiet:
                     print("Scan completed!", file=sys.stderr)

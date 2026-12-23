@@ -45,7 +45,7 @@ jobs:
 | `severity-threshold` | Fail if findings at this level or above: `critical`, `high`, `medium`, `low`, `none`. Default `none` so first installs don't break builds — set to `high` once the baseline is triaged. | `none` |
 | `comment-on-pr` | Post results as PR comment | `true` |
 | `upload-sarif` | Upload SARIF to GitHub Code Scanning | `true` |
-| `timeout-minutes` | Max wait time for scan completion | `10` |
+| `timeout-minutes` | How many minutes to wait for the scan. If it takes longer the step fails, but the scan goes on. See [Large repositories](#large-repositories) | `35` |
 | `rafter-url` | API base URL (for self-hosted) | `https://rafter.so` |
 
 ## Outputs
@@ -102,6 +102,19 @@ The default install is report-only — findings show up in PR comments and the S
 
 - run: echo "Found ${{ steps.rafter.outputs.findings-count }} issues"
 ```
+
+### Large repositories
+
+A repository with thousands of code files can take up to 30 minutes to scan, so the action waits 35 minutes by default. Versions before this change wait 10. If your workflow is pinned to one of them, set the limit yourself:
+
+```yaml
+- uses: Raftersecurity/rafter-cli/github-action@<your pinned version>
+  with:
+    api-key: ${{ secrets.RAFTER_API_KEY }}
+    timeout-minutes: 35
+```
+
+If the job sets its own `timeout-minutes`, keep that one higher, or GitHub cancels the job before the action stops waiting.
 
 ## Setup
 

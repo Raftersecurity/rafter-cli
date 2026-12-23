@@ -354,6 +354,16 @@ export async function fetchScanWithRetry(
   );
 }
 
+/** How long to wait before saying that a large repository can take this long. */
+export const LONG_WAIT_MS = 10 * 60 * 1000;
+
+export function longWaitMessage(scan_id: string): string {
+  return (
+    "Large repositories can take up to 30 minutes. The scan goes on if you stop waiting.\n" +
+    `Get the result later with: rafter get ${scan_id}`
+  );
+}
+
 const IN_PROGRESS = ["queued", "pending", "processing"];
 
 export async function handleScanStatus(scan_id: string, headers: any, fmt: string, quiet?: boolean): Promise<number> {
@@ -382,12 +392,20 @@ export async function handleScanStatus(scan_id: string, headers: any, fmt: strin
     const spinner = quiet
       ? undefined
       : ora("Waiting for scan to complete... (this could take several minutes)").start();
+    const startedAt = Date.now();
+    let longWaitNoted = false;
 
     try {
       while (IN_PROGRESS.includes(status)) {
         await new Promise((r) => setTimeout(r, 10000));
         poll = await pollUntilReadable(scan_id, headers, fmt, budget, true, onRetry);
         status = poll.data.status;
+        if (!quiet && !longWaitNoted && IN_PROGRESS.includes(status) && Date.now() - startedAt >= LONG_WAIT_MS) {
+          longWaitNoted = true;
+          spinner?.stop();
+          console.error(longWaitMessage(scan_id));
+          spinner?.start();
+        }
         if (status === "completed") {
           spinner?.succeed("Scan completed");
           warnIfPartial(poll.data);

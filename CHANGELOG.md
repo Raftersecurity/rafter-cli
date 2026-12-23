@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **GitHub Action: `timeout-minutes` defaults to 35, up from 10.** A large repository can take up to 30 minutes to scan. A workflow pinned to an older version keeps 10 and should set `timeout-minutes: 35` for a large repository. When the wait runs out, the error now says that the scan goes on, where to see its result, and how to wait longer.
+- After 10 minutes of waiting, `rafter run` and `rafter get --interactive` say once on stderr that a large repository can take up to 30 minutes, that the scan goes on if you stop waiting, and how to get the result later. Not with `--quiet`. Both Node and Python.
+
 ### Security
 
 - The PreToolUse hook now scans Claude Code's `NotebookEdit` cells and every `mcp__*` tool's input for secrets, and `agent init --with-claude-code` registers matchers for them. A secret written to a notebook, or sent out through an MCP tool such as a GitHub file push or a Slack message, was not scanned. Rerun `rafter agent init --with-claude-code` to pick up the new matchers.
