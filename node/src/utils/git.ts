@@ -1,4 +1,5 @@
 import { execFileSync, execSync } from "child_process";
+import { readFileSync } from "fs";
 
 export function git(cmd: string): string {
   return execSync(`git ${cmd}`, { stdio: ["ignore", "pipe", "ignore"] })
@@ -104,7 +105,8 @@ function splitRemote(url: string): { host: string; slug: string } | null {
   const parts = rest.split("/").filter((p) => p.length > 0);
   if (parts.length < 3) return null; // need host + owner + repo
   const host = parts[0];
-  const slug = parts.slice(-2).join("/");
+  // GitLab projects nest under subgroups, so the whole path names the project.
+  const slug = parts.slice(knownProviderForHost(host) === "gitlab" ? 1 : -2).join("/");
   return { host, slug };
 }
 
@@ -118,7 +120,7 @@ function knownProviderForHost(host: string): Provider | null {
   if (host === "github.com") return "github";
   if (host === "gitlab.com" || host.endsWith(".gitlab.com")) return "gitlab";
   if (host === "bitbucket.org") return "bitbucket";
-  if (host === "codeberg.org" || host.endsWith(".gitea.io")) return "gitea";
+  if (host === "codeberg.org" || host === "gitea.com" || host.endsWith(".gitea.io")) return "gitea";
   return null;
 }
 
@@ -181,6 +183,97 @@ export function inferRemote(url: string): { provider: Provider; repoUrl?: string
   };
 }
 
+interface CiCheckout {
+  repo?: string;
+  branch?: string;
+  provider?: Provider;
+  repo_url?: string;
+}
+
+const LOCAL_SCAN_HINT = "Use `rafter secrets .` to scan the checked-out files on the runner.";
+
+/** A CI checkout on a host the Rafter backend cannot clone from. */
+function hostedCheckout(host: string, repo: string): CiCheckout {
+  const provider = knownProviderForHost(host);
+  if (!provider) {
+    throw new Error(
+      `Rafter's remote scan cannot reach repositories on "${host}". It clones from github.com, ` +
+        `gitlab.com, bitbucket.org, gitea.com and codeberg.org only. ${LOCAL_SCAN_HINT}`
+    );
+  }
+  if (provider === "github") return { repo };
+  return { repo, provider, repo_url: `https://${host}/${repo}` };
+}
+
+function forkError(kind: string): Error {
+  return new Error(
+    `This ${kind} comes from a fork. Rafter's remote scan reads branches of the base repository ` +
+      `and cannot see the fork's code. ${LOCAL_SCAN_HINT}`
+  );
+}
+
+function isForkPullRequest(env: NodeJS.ProcessEnv): boolean {
+  if (!env.GITHUB_EVENT_PATH) return false;
+  try {
+    const event = JSON.parse(readFileSync(env.GITHUB_EVENT_PATH, "utf-8"));
+    const head = event?.pull_request?.head?.repo?.full_name;
+    return typeof head === "string" && head !== env.GITHUB_REPOSITORY;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * What the CI provider says is being built. CI checkouts are usually detached,
+ * and a pull request's ref name is a merge ref that no branch carries, so the
+ * provider's variables are read before git is asked.
+ */
+function ciCheckout(env: NodeJS.ProcessEnv, needBranch: boolean): CiCheckout {
+  if (env.GITHUB_REPOSITORY) {
+    if (needBranch && env.GITHUB_HEAD_REF && isForkPullRequest(env)) throw forkError("pull request");
+    let host = "github.com";
+    try {
+      if (env.GITHUB_SERVER_URL) host = new URL(env.GITHUB_SERVER_URL).hostname;
+    } catch { /* keep github.com */ }
+    return {
+      ...hostedCheckout(host, env.GITHUB_REPOSITORY),
+      branch: branchFromEnv(env),
+    };
+  }
+  if (env.GITLAB_CI && env.CI_PROJECT_PATH) {
+    return {
+      ...hostedCheckout(
+        env.CI_SERVER_HOST || "gitlab.com",
+        env.CI_MERGE_REQUEST_SOURCE_PROJECT_PATH || env.CI_PROJECT_PATH,
+      ),
+      branch: env.CI_MERGE_REQUEST_SOURCE_BRANCH_NAME || env.CI_COMMIT_BRANCH || env.CI_COMMIT_TAG,
+    };
+  }
+  if (env.BITBUCKET_REPO_FULL_NAME) {
+    return {
+      ...hostedCheckout("bitbucket.org", env.BITBUCKET_REPO_FULL_NAME),
+      branch: env.BITBUCKET_BRANCH || env.BITBUCKET_TAG,
+    };
+  }
+  if (env.CIRCLECI) {
+    if (needBranch && env.CIRCLE_PR_NUMBER) throw forkError("pull request");
+    return { branch: env.CIRCLE_BRANCH || env.CIRCLE_TAG };
+  }
+  return {
+    repo: env.CI_REPOSITORY,
+    branch: env.GITHUB_REF_NAME || env.CI_COMMIT_BRANCH || env.CI_BRANCH,
+  };
+}
+
+/** The branch or tag a CI provider names, if any. */
+export function branchFromEnv(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  return (
+    env.GITHUB_HEAD_REF || env.GITHUB_REF_NAME || env.CI_MERGE_REQUEST_SOURCE_BRANCH_NAME ||
+    env.CI_COMMIT_BRANCH || env.CI_COMMIT_TAG || env.BITBUCKET_BRANCH || env.BITBUCKET_TAG ||
+    env.CIRCLE_BRANCH || env.CIRCLE_TAG || env.CI_BRANCH
+  );
+}
+
 export interface DetectedRepo {
   repo?: string;
   branch?: string;
@@ -197,12 +290,12 @@ export function detectRepo(opts: { repo?: string; branch?: string; quiet?: boole
   // Both explicit — return them as-is. No provider/repo_url is inferred here;
   // the caller's --provider/--repo-url flags fill that in when needed.
   if (opts.repo && opts.branch) return { repo: opts.repo, branch: opts.branch };
-  const repoEnv = process.env.GITHUB_REPOSITORY || process.env.CI_REPOSITORY;
-  const branchEnv = process.env.GITHUB_REF_NAME || process.env.CI_COMMIT_BRANCH || process.env.CI_BRANCH;
-  let repoSlug = opts.repo || repoEnv;
-  let branch = opts.branch || branchEnv;
-  let provider: Provider | undefined;
-  let repoUrl: string | undefined;
+  const ci = opts.repo && opts.branch ? {} : ciCheckout(process.env, !opts.branch);
+  let repoSlug = opts.repo || ci.repo;
+  let branch = opts.branch || ci.branch;
+  // The CI host describes the CI repository, not one named with --repo.
+  let provider: Provider | undefined = opts.repo ? undefined : ci.provider;
+  let repoUrl: string | undefined = opts.repo ? undefined : ci.repo_url;
 
   if (repoSlug && branch) {
     return { repo: repoSlug, branch, provider, repo_url: repoUrl };

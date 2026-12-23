@@ -63,14 +63,94 @@ def remote_branch_sha(branch: str, cwd: str | None = None) -> str | None | bool:
 
 
 def branch_from_env() -> str | None:
-    """The branch a CI provider names in its environment, if any."""
+    """The branch or tag a CI provider names in its environment, if any."""
     import os
 
-    return (
-        os.getenv("GITHUB_REF_NAME")
-        or os.getenv("CI_COMMIT_BRANCH")
-        or os.getenv("CI_BRANCH")
+    for name in (
+        "GITHUB_HEAD_REF", "GITHUB_REF_NAME", "CI_MERGE_REQUEST_SOURCE_BRANCH_NAME",
+        "CI_COMMIT_BRANCH", "CI_COMMIT_TAG", "BITBUCKET_BRANCH", "BITBUCKET_TAG",
+        "CIRCLE_BRANCH", "CIRCLE_TAG", "CI_BRANCH",
+    ):
+        if os.getenv(name):
+            return os.getenv(name)
+    return None
+
+
+_LOCAL_SCAN_HINT = "Use `rafter secrets .` to scan the checked-out files on the runner."
+
+
+def _hosted_checkout(host: str, repo: str) -> tuple[str, str | None, str | None]:
+    """(repo, provider, repo_url) for a CI checkout, or an error for a host
+    the Rafter backend cannot clone from."""
+    provider = _known_provider_for_host(host)
+    if provider is None:
+        raise RuntimeError(
+            f"Rafter's remote scan cannot reach repositories on {host!r}. It clones from "
+            "github.com, gitlab.com, bitbucket.org, gitea.com and codeberg.org only. "
+            f"{_LOCAL_SCAN_HINT}"
+        )
+    if provider == "github":
+        return repo, None, None
+    return repo, provider, f"https://{host}/{repo}"
+
+
+def _fork_error() -> RuntimeError:
+    return RuntimeError(
+        "This pull request comes from a fork. Rafter's remote scan reads branches of the "
+        f"base repository and cannot see the fork's code. {_LOCAL_SCAN_HINT}"
     )
+
+
+def _is_fork_pull_request() -> bool:
+    import json
+    import os
+
+    path = os.getenv("GITHUB_EVENT_PATH")
+    if not path:
+        return False
+    try:
+        with open(path, encoding="utf-8") as fh:
+            head = json.load(fh)["pull_request"]["head"]["repo"]["full_name"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+    return head != os.getenv("GITHUB_REPOSITORY")
+
+
+def _ci_checkout(need_branch: bool) -> tuple[str | None, str | None, str | None, str | None]:
+    """(repo, branch, provider, repo_url) as the CI provider describes the build.
+
+    CI checkouts are usually detached, and a pull request's ref name is a merge
+    ref that no branch carries, so the provider's variables are read before git
+    is asked.
+    """
+    import os
+
+    env = os.getenv
+    if env("GITHUB_REPOSITORY"):
+        if need_branch and env("GITHUB_HEAD_REF") and _is_fork_pull_request():
+            raise _fork_error()
+        host = urlsplit(env("GITHUB_SERVER_URL") or "").hostname or "github.com"
+        repo, provider, url = _hosted_checkout(host, env("GITHUB_REPOSITORY"))
+        return repo, branch_from_env(), provider, url
+    if env("GITLAB_CI") and env("CI_PROJECT_PATH"):
+        repo, provider, url = _hosted_checkout(
+            env("CI_SERVER_HOST") or "gitlab.com",
+            env("CI_MERGE_REQUEST_SOURCE_PROJECT_PATH") or env("CI_PROJECT_PATH"),
+        )
+        branch = (
+            env("CI_MERGE_REQUEST_SOURCE_BRANCH_NAME")
+            or env("CI_COMMIT_BRANCH")
+            or env("CI_COMMIT_TAG")
+        )
+        return repo, branch, provider, url
+    if env("BITBUCKET_REPO_FULL_NAME"):
+        repo, provider, url = _hosted_checkout("bitbucket.org", env("BITBUCKET_REPO_FULL_NAME"))
+        return repo, env("BITBUCKET_BRANCH") or env("BITBUCKET_TAG"), provider, url
+    if env("CIRCLECI"):
+        if need_branch and env("CIRCLE_PR_NUMBER"):
+            raise _fork_error()
+        return None, env("CIRCLE_BRANCH") or env("CIRCLE_TAG"), None, None
+    return env("CI_REPOSITORY"), branch_from_env(), None, None
 
 
 def safe_branch() -> str:
@@ -137,7 +217,8 @@ def _split_remote(url: str) -> tuple[str, str] | None:
     if len(parts) < 3:  # need host + owner + repo
         return None
     host = parts[0]
-    slug = "/".join(parts[-2:])
+    # GitLab projects nest under subgroups, so the whole path names the project.
+    slug = "/".join(parts[1:] if _known_provider_for_host(host) == "gitlab" else parts[-2:])
     return host, slug
 
 
@@ -154,7 +235,7 @@ def _known_provider_for_host(host: str) -> str | None:
         return "gitlab"
     if host == "bitbucket.org":
         return "bitbucket"
-    if host == "codeberg.org" or host.endswith(".gitea.io"):
+    if host in ("codeberg.org", "gitea.com") or host.endswith(".gitea.io"):
         return "gitea"
     return None
 
@@ -226,14 +307,14 @@ def detect_repo(
     inferred from the git remote when the slug is auto-detected, else None.
     Raises RuntimeError if detection fails.
     """
-    import os
-
-    repo_env = os.getenv("GITHUB_REPOSITORY") or os.getenv("CI_REPOSITORY")
-    branch_env = branch_from_env()
-    repo_slug = repo or repo_env
-    branch_name = branch or branch_env
-    provider: str | None = None
-    repo_url: str | None = None
+    ci_repo = ci_branch = ci_provider = ci_url = None
+    if not (repo and branch):
+        ci_repo, ci_branch, ci_provider, ci_url = _ci_checkout(not branch)
+    repo_slug = repo or ci_repo
+    branch_name = branch or ci_branch
+    # The CI host describes the CI repository, not one named with --repo.
+    provider: str | None = None if repo else ci_provider
+    repo_url: str | None = None if repo else ci_url
 
     if repo_slug and branch_name:
         return repo_slug, branch_name, provider, repo_url

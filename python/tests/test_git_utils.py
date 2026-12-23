@@ -35,7 +35,7 @@ class TestParseRemote:
         assert parse_remote("git@gitlab.com:group/project.git") == "group/project"
 
     def test_nested_paths(self):
-        assert parse_remote("https://gitlab.com/group/subgroup/project.git") == "subgroup/project"
+        assert parse_remote("https://gitlab.com/group/subgroup/project.git") == "group/subgroup/project"
 
     def test_http_no_tls(self):
         assert parse_remote("http://github.com/owner/repo.git") == "owner/repo"

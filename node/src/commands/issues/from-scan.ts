@@ -67,8 +67,8 @@ async function runFromScan(opts: {
   if (opts.repo) {
     repo = opts.repo;
   } else {
-    const detected = detectRepo({});
-    repo = detected.repo!;
+    // Only the slug is needed, so none of the remote-scan host rules apply.
+    repo = process.env.GITHUB_REPOSITORY || detectRepo({}).repo!;
   }
 
   if (!opts.quiet) {
