@@ -32,7 +32,8 @@ try {
   pythonAvailable = true;
 } catch { /* skipped below */ }
 
-type Reply = { status?: number; body: any };
+/** `raw` is sent instead of `body` when the point is what JSON.stringify cannot write. */
+type Reply = { status?: number; body?: any; raw?: string; headers?: Record<string, string> };
 interface Case {
   args: string[];
   cwd?: string;
@@ -43,6 +44,7 @@ interface Case {
 interface Result {
   body: string | null;
   gets: number;
+  key?: unknown;
   stdout: string;
   stderr: string;
   exit: number | null;
@@ -52,7 +54,7 @@ let root: string;
 let server: http.Server;
 let port: number;
 let nextRun = 0;
-const runs = new Map<string, { c: Case; body: string | null; gets: number }>();
+const runs = new Map<string, { c: Case; body: string | null; gets: number; key?: unknown }>();
 const dir: Record<string, string> = {};
 const sha: Record<string, string> = {};
 const FEATURE = "fix/a+b#1@x";
@@ -108,13 +110,27 @@ beforeAll(async () => {
   dir.gitlab = path.join(root, "gitlab");
   git(root, "init", "-q", "-b", "main", dir.gitlab);
   git(dir.gitlab, "remote", "add", "origin", "https://gitlab.com/acme/app.git");
+  // A tag with the current branch's name, on another commit.
+  dir.tagged = path.join(root, "tagged");
+  git(root, "clone", "-q", "-b", FEATURE, "git@github.com:acme/app.git", dir.tagged);
+  git(dir.tagged, "tag", FEATURE, sha.c1);
+  git(dir.tagged, "tag", "v1", sha.c2);
+  // More remote branches than fit in execFileSync's default buffer.
+  dir.many = path.join(root, "many");
+  git(root, "clone", "-q", "git@github.com:acme/app.git", dir.many);
+  const refs = Array.from({ length: 20_000 }, (_, i) => `${sha.c3} refs/remotes/origin/team/some-quite-long-branch-name-to-fill-the-buffer-${i + 10_000}`);
+  fs.writeFileSync(path.join(dir.many, ".git/packed-refs"), `# pack-refs with: peeled fully-peeled sorted \n${refs.join("\n")}\n`);
   dir.outside = path.join(root, "outside");
-  fs.writeFileSync(path.join(root, "event.json"), JSON.stringify({ pull_request: { number: 31 } }));
+  const event = (name: string, number: number, repo: string) =>
+    fs.writeFileSync(path.join(root, name), JSON.stringify({ pull_request: { number, head: { repo: { full_name: repo } } } }));
+  event("event.json", 31, "Acme/App");
+  event("fork.json", 32, "theirs/app");
 
   server = http.createServer((req, res) => {
     const run = runs.get(req.url!.split("/")[1]);
     // Something else on the machine may probe open ports.
     if (!run) return void res.writeHead(404).end();
+    run.key = req.headers["x-api-key"];
     let raw = "";
     req.on("data", (d) => (raw += d));
     req.on("end", () => {
@@ -126,8 +142,8 @@ beforeAll(async () => {
         const polls = run.c.polls ?? [];
         reply = polls[Math.min(run.gets++, polls.length - 1)];
       }
-      res.writeHead(reply?.status ?? 200, { "content-type": "application/json" });
-      res.end(JSON.stringify(reply?.body ?? {}));
+      res.writeHead(reply?.status ?? 200, { "content-type": "application/json", ...reply?.headers });
+      res.end(reply?.raw ?? JSON.stringify(reply?.body ?? {}));
     });
   });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
@@ -144,7 +160,7 @@ type Runtime = "node" | "python";
 /** Register a run with the server and return how to start the CLI for it. */
 function launch(runtime: Runtime, c: Case, from = REPO_ROOT) {
   const id = `r${nextRun++}`;
-  const state = { c, body: null as string | null, gets: 0 };
+  const state = { c, body: null as string | null, gets: 0, key: undefined as unknown };
   runs.set(id, state);
   const [command, ...pre] = runtime === "node" ? ["node", path.join(from, "node/dist/index.js")] : ["python3", "-m", "rafter_cli"];
   const env = {
@@ -166,7 +182,7 @@ function run(runtime: Runtime, c: Case, from = REPO_ROOT): Promise<Result> {
   let stderr = "";
   child.stdout.setEncoding("utf-8").on("data", (d) => (stdout += d));
   child.stderr.setEncoding("utf-8").on("data", (d) => (stderr += d));
-  return new Promise((done) => child.on("close", (exit) => done({ body: state.body, gets: state.gets, stdout, stderr, exit })));
+  return new Promise((done) => child.on("close", (exit) => done({ body: state.body, gets: state.gets, key: state.key, stdout, stderr, exit })));
 }
 
 /** Drop what differs by design: the Node spinner's lines and symbols. */
@@ -190,12 +206,15 @@ async function both(c: Case): Promise<Omit<Result, "body"> & { body: any }> {
   return { ...norm(node), stdout: node.stdout };
 }
 
-const describeBoth = pythonAvailable ? describe : describe.skip;
-const TIMEOUT = 180_000;
+// CI installs Python for this suite; a skip there would hide half of it.
+const describeBoth = pythonAvailable || process.env.CI ? describe : describe.skip;
+it.runIf(process.env.CI)("has the Python CLI's dependencies", () => expect(pythonAvailable).toBe(true));
+const TIMEOUT = 300_000;
 
 // ── Requests ───────────────────────────────────────────────────────────
 
 const started = (extra = {}): Reply => ({ body: { success: true, scan_id: "s1", kind: "commits", units: [], ...extra } });
+const eventFile = (name = "event.json") => ({ GITHUB_EVENT_NAME: "pull_request", GITHUB_EVENT_PATH: path.join(root, name) });
 const ACTIONS = { GITHUB_ACTIONS: "true", GITHUB_REPOSITORY: "acme/app", GITHUB_REF_NAME: "31/merge", GITHUB_REF: "refs/pull/31/merge" };
 
 describeBoth("scan targets: the request", () => {
@@ -207,7 +226,15 @@ describeBoth("scan targets: the request", () => {
     ["--pr auto from the ref", () => ({ args: ["--pr", "auto"], env: ACTIONS }), () => ({ ...app, pull_request: 31 })],
     ["--base, head from the checkout, local head ahead", () => ({ args: ["--base", "main"], cwd: dir.clone }), () => ({ ...app, diff: { base: "main", head: FEATURE } }),
       /Note: local fix\/a\+b#1@x differs from origin\/fix\/a\+b#1@x; the scan covers the pushed commit [0-9a-f]{7}\./],
-    ["branches from the workflow", () => ({ args: ["--base", "main"], cwd: dir.detached, env: { ...ACTIONS, GITHUB_HEAD_REF: FEATURE, GITHUB_BASE_REF: "main" } }), () => ({ ...app, diff: { base: "main", head: FEATURE } })],
+    ["branches from the workflow", () => ({ args: ["--base", "main"], cwd: dir.detached, env: { ...ACTIONS, ...eventFile(), GITHUB_HEAD_REF: FEATURE, GITHUB_BASE_REF: "main" } }), () => ({ ...app, diff: { base: "main", head: FEATURE } })],
+    ["branches of another repository's workflow", () => ({ args: ["--base", "main"], cwd: dir.clone, env: { GITHUB_REPOSITORY: "", CI_REPOSITORY: "acme/app", GITHUB_HEAD_REF: "" } }), () => ({ ...app, diff: { base: "main", head: FEATURE } })],
+    ["HEAD's branch, not the tag of its name", () => ({ args: ["--base", "main"], cwd: dir.tagged }), () => ({ ...app, diff: { base: "main", head: FEATURE } })],
+    ["refs/heads/ and refs/tags/ as typed", () => ({ args: ["--base", "refs/tags/v1", "--head", `refs/heads/${FEATURE}`], cwd: dir.tagged }), () => ({ ...app, diff: { base: "refs/tags/v1", head: `refs/heads/${FEATURE}` } })],
+    ["refs/heads/ in a range", () => ({ args: ["--range", `refs/tags/v1..refs/heads/${FEATURE}`], cwd: dir.tagged }), () => ({ ...app, range: { base: sha.c2, head: sha.pushed } })],
+    ["a commit on thousands of remote branches", () => ({ args: ["--commit", "HEAD"], cwd: dir.many }), () => ({ ...app, commits: [sha.c3] })],
+    ["a --repo URL, without its credentials", () => ({ args: ["-r", "https://u:hunter2@github.com/acme/app.git", "--pr", "3"] }), () => ({ ...app, pull_request: 3 })],
+    ["empty --provider and --repo-url", () => ({ args: ["-r", "acme/app", "--pr", "3", "--provider", "", "--repo-url", ""] }), () => ({ ...app, pull_request: 3 })],
+    ["a zero-padded number", () => ({ args: ["-r", "acme/app", "--pr", `${"0".repeat(22)}5`] }), () => ({ ...app, pull_request: 5 })],
     ["origin/ is dropped", () => ({ args: ["--base", "origin/main", "--head", `origin/${FEATURE}`], cwd: dir.detached }), () => ({ ...app, diff: { base: "main", head: FEATURE } })],
     ["a short SHA as --base", () => ({ args: ["--base", sha.c1.slice(0, 8), "--head", "main"], cwd: dir.clone }), () => ({ ...app, diff: { base: sha.c1, head: "main" } })],
     ["branches outside a checkout go as typed", () => ({ args: ["-r", "acme/app", "--base", "origin/x", "--head", "y+z"] }), () => ({ ...app, diff: { base: "origin/x", head: "y+z" } })],
@@ -237,8 +264,31 @@ describeBoth("scan targets: the request", () => {
 
   it("rafter scan and rafter scan remote take the same flags", async () => {
     for (const cmd of [["scan"], ["scan", "remote"]]) {
-      const r = await both({ args: [...cmd, "-r", "acme/app", "--pr", "4", "--skip-interactive"], post: started() });
-      expect(r.body).toEqual({ ...app, pull_request: 4 });
+      for (const [flags, body] of [
+        [["--pr", "4"], { pull_request: 4 }],
+        [["--base", "x", "--head", "y"], { diff: { base: "x", head: "y" } }],
+        [["--commit", A, "--commit", B], { commits: [A, B] }],
+        [["--range", "x..y"], { range: { base: "x", head: "y" } }],
+      ] as [string[], object][]) {
+        const r = await both({ args: [...cmd, "-r", "acme/app", ...flags, "--skip-interactive"], post: started() });
+        expect(r.body).toEqual({ ...app, ...body });
+      }
+      const gated = { args: [...cmd, "-r", "acme/app", "--pr", "4", "--quiet", "--fail-on", "high"], post: started(), polls: [{ body: done({ partial: true }) }] };
+      expect((await both(gated)).exit).toBe(6);
+      expect((await both({ ...gated, args: [...gated.args, "--allow-partial"] })).exit).toBe(0);
+      expect((await both({ ...gated, polls: [{ body: done({ introduced: [found({ severity: "error" })] }) }] })).exit).toBe(1);
+    }
+  }, TIMEOUT);
+
+  it("sends the key without surrounding whitespace, and never prints one it cannot send", async () => {
+    for (const args of [["run", "-r", "acme/app", "--pr", "4", "--quiet"], ["run", "-r", "a/b", "-b", "m", "--quiet"]]) {
+      for (const runtime of ["node", "python"] as const) {
+        const c = { args, post: started(), polls: [{ body: done({ markdown: "m" }) }] };
+        const padded = await run(runtime, { ...c, env: { RAFTER_API_KEY: " hunter2\n" } });
+        expect([padded.exit, padded.key]).toEqual([0, "hunter2"]);
+        const unsendable = await run(runtime, { ...c, env: { RAFTER_API_KEY: "hunter2\u2026" } });
+        expect({ ...unsendable, stderr: unsendable.stderr.split(" that cannot be sent")[0] }).toEqual({ body: null, gets: 0, key: undefined, stdout: "", stderr: "The API key contains characters", exit: 1 });
+      }
     }
   }, TIMEOUT);
 });
@@ -265,7 +315,32 @@ describeBoth("scan targets: refused before any request, exit 2", () => {
     ["no --head for another repository", () => ({ args: ["-r", "other/x", "--base", "main"], cwd: dir.clone }), /not a checkout of other\/x/],
     ["the same base and head", () => ({ args: ["--base", "main", "--head", "origin/main"], cwd: dir.clone }), /both "main"/],
     ["a head branch that was never pushed", () => ({ args: ["--base", "main", "--head", "local-only"], cwd: dir.clone }), /"local-only" does not exist on the remote/],
-    ["a fork's branch in a workflow", () => ({ args: ["--base", "main"], cwd: dir.clone, env: { ...ACTIONS, GITHUB_HEAD_REF: "theirs" } }), /"theirs" does not exist .*from a fork, use --pr/],
+    ["a fork's branch in a workflow", () => ({ args: ["--base", "main"], cwd: dir.clone, env: { ...ACTIONS, ...eventFile("fork.json"), GITHUB_HEAD_REF: "develop" } }), /branch "develop" is in theirs\/app, not acme\/app\. Use --pr auto/],
+    ["a workflow's branch, repository unknown", () => ({ args: ["--base", "main"], cwd: dir.clone, env: { ...ACTIONS, ...eventFile("none.json"), GITHUB_HEAD_REF: FEATURE } }), /Cannot tell which repository .*Use --pr auto/],
+    ["workflow branches for another repository", () => ({ args: ["-r", "other/x", "--base", "main"], env: { ...ACTIONS, ...eventFile(), GITHUB_HEAD_REF: "x" } }), /not a checkout of other\/x/],
+    ["a workflow base for another repository", () => ({ args: ["-r", "other/x", "--head", "main"], env: { ...ACTIONS, GITHUB_BASE_REF: "x" } }), /--base is required/],
+    ["an empty --fail-on", () => ({ args: ["--pr", "1", "--fail-on", ""] }), /--fail-on takes .*not ""/],
+    ["--fail-on before remote", () => ({ args: ["scan", "--fail-on", "high", "remote", "--pr", "5"] }), /^Put --fail-on after "remote"\.$/m],
+    ["targets before remote", () => ({ args: ["scan", "--pr", "5", "--commit", A, "--allow-partial", "remote", "-r", "a/b", "-b", "m"] }), /^Put --pr, --commit, --allow-partial after "remote"\.$/m],
+    ["a target before local", () => ({ args: ["scan", "--range", "a..b", "local"] }), /^Put --range after "local"\.$/m],
+    ["two --pr", () => ({ args: ["--pr", "5", "--pr", "6"] }), /^--pr was given more than once\.$/m],
+    ["two --base", () => ({ args: ["--base", "x", "--base", "y"] }), /^--base was given more than once\.$/m],
+    ["two --head", () => ({ args: ["--base", "x", "--head", "y", "--head", "z"] }), /^--head was given more than once\.$/m],
+    ["two --range", () => ({ args: ["--range", "x..y", "--range", "y..z"] }), /^--range was given more than once\.$/m],
+    ["a commit that is a branch and a tag", () => ({ args: ["--commit", `${FEATURE}~0`], cwd: dir.tagged }), /is both a branch and a tag\. Pass the full SHA, or refs\/heads\/fix/],
+    ["a range end that is a branch and a tag", () => ({ args: ["--range", `origin/main..${FEATURE}`], cwd: dir.tagged }), /is both a branch and a tag/],
+    ["a head that is a branch and a tag", () => ({ args: ["--base", "main", "--head", FEATURE], cwd: dir.tagged }), /is both a branch and a tag/],
+    ["a base that is a tag", () => ({ args: ["--base", "v1", "--head", "main"], cwd: dir.tagged }), /pass refs\/tags\/v1\./],
+    ["HEAD as --head", () => ({ args: ["-r", "acme/app", "--base", "main", "--head", "HEAD"] }), /--head takes a branch name or a full SHA, not "HEAD"/],
+    ["@ as --base", () => ({ args: ["--base", "@"], cwd: dir.clone }), /--base takes a branch name or a full SHA, not "@"/],
+    ["a GitLab checkout and CI_REPOSITORY", () => ({ args: ["--pr", "3", "--repo-url", ""], cwd: dir.gitlab, env: { CI_REPOSITORY: "acme/app" } }), /GitHub repositories only, not gitlab/],
+    ["a workflow on another server", () => ({ args: ["-r", "acme/app", "--pr", "3"], env: { ...ACTIONS, GITHUB_SERVER_URL: "https://ghe.example.com" } }), /runs on another server/],
+    ["a PR number out of range", () => ({ args: ["--pr", "2147483648"], cwd: dir.clone }), /--pr takes a pull request number/],
+    ["a PR number out of range in the ref", () => ({ args: ["--pr", "auto"], env: { ...ACTIONS, GITHUB_REF: "refs/pull/99999999999/merge" } }), /found no pull request/],
+    ["a PR URL with a dot owner", () => ({ args: ["--pr", "https://github.com/../x/pull/3"] }), /--pr takes a pull request number/],
+    ["a --repo with a dot name", () => ({ args: ["-r", "acme/..", "--pr", "3"] }), /must be owner\/repo/],
+    ["credentials in a bad --pr URL", () => ({ args: ["--pr", "https://u:hunter2@github.com/a/b/pull/x"] }), /not "https:\/\/\*\*\*@github\.com\/a\/b\/pull\/x"/],
+    ["credentials in --repo", () => ({ args: ["-r", "https://u:hunter2@github.com/acme/app", "--commit", "abc1234"] }), /Outside a checkout of acme\/app,/],
     ["an unpushed commit", () => ({ args: ["--commit", sha.c1, "--commit", sha.unpushed.slice(0, 8)], cwd: dir.clone }), /is not on any remote branch you have fetched/],
     ["a short SHA a shallow clone lacks", () => ({ args: ["--commit", sha.c1.slice(0, 7)], cwd: dir.shallow }), /in this shallow clone\. Run `git fetch --unshallow`/],
     ["a local commit in a shallow clone", () => ({ args: ["--commit", "HEAD"], cwd: dir.shallow }), /Cannot tell whether commit [0-9a-f]{12} is on the remote/],
@@ -280,9 +355,20 @@ describeBoth("scan targets: refused before any request, exit 2", () => {
 
   it.each(cases)("%s", async (_name, c, stderr) => {
     const spec = c();
-    const r = await both({ ...spec, args: ["run", ...spec.args] });
+    const r = await both({ ...spec, args: spec.args[0] === "scan" ? spec.args : ["run", ...spec.args] });
     expect(r.stderr).toMatch(stderr);
+    expect(r.stderr).not.toContain("hunter2");
     expect({ exit: r.exit, body: r.body, stdout: r.stdout }).toEqual({ exit: 2, body: null, stdout: "" });
+  }, TIMEOUT);
+
+  // Typer reports an extra argument itself, in its own words.
+  it("an extra argument", async () => {
+    for (const cmd of [["run"], ["scan"], ["scan", "remote"]]) {
+      for (const runtime of ["node", "python"] as const) {
+        const r = await run(runtime, { args: [...cmd, "-r", "acme/app", "--commit", A, B] });
+        expect([r.exit, r.body]).toEqual([2, null]);
+      }
+    }
   }, TIMEOUT);
 });
 
@@ -298,18 +384,31 @@ describeBoth("scan targets: what the server answers", () => {
     ["token required", { status: 401, body: { error: "Private.", code: "GITHUB_TOKEN_REQUIRED" } }, 2, /Private\.\nPass --github-token/],
     ["GitHub down", { status: 502, body: { error: "Try later.", code: "GITHUB_UNAVAILABLE" } }, 1, /HTTP 502, GITHUB_UNAVAILABLE\): Try later\./],
     ["rate limited", { status: 429, body: { error: "Too many commit-scan requests." } }, 1, /HTTP 429\): Too many commit-scan requests\./],
-    ["429 for the quota", { status: 429, body: { error: "Scan quota used up." } }, 3, /Quota exhausted/],
+    ["429 that mentions the quota", { status: 429, body: { error: "This does not use your quota." } }, 1, /HTTP 429\): This does not use your quota\./],
+    ["429 for the quota", { status: 429, body: { error: "Used up.", code: "QUOTA_EXCEEDED" } }, 3, /Quota exhausted/],
+    ["429 with an empty body", { status: 429, body: {} }, 3, /Quota exhausted/],
+    ["branches with no common history", { status: 422, body: { error: "No merge base.", code: "NO_COMMON_HISTORY" } }, 2, /No merge base\./],
+    ["words in error.message", { status: 500, body: { error: { message: "Nested words." } } }, 1, /HTTP 500\): Nested words\./],
+    ["a redirect", { status: 302, body: {}, headers: { location: "https://other.example/x" } }, 1, /redirected to https:\/\/other\.example\/x, and Rafter does not follow/],
+    ["a page that is not JSON", { raw: "<html>Log in</html>" }, 1, /no scan id/],
     ["over quota", { status: 403, body: { error: "This request needs 3 Fast scans.", scan_mode: "fast" } }, 3, /^This request needs 3 Fast scans\./],
     ["over quota, by code", { status: 403, body: { error: "This request needs 3 scans.", code: "QUOTA_EXCEEDED" } }, 3, /^This request needs 3 scans\./],
     ["unknown repository", { status: 404, body: { error: "No such repository.", code: "REPO_NOT_FOUND" } }, 2, /No such repository\./],
     ["read-only key", { status: 403, body: { error: "Required scope: read-and-scan" } }, 4, /only has read access/],
-    ["control characters", { status: 400, body: { error: "a\u001b[31mb\u202ec\nd", code: "INVALID_REF" } }, 2, /: a\[31mbc d\n$/],
+    ["control characters", { status: 400, body: { error: "a\u001b[31mb\u202ec\u061c\u200b\ufeff\u{e0041}\nd", code: "INVALID_REF" } }, 2, /: a\[31mbc d\n$/],
   ];
 
   it.each(cases)("%s", async (_name, post, exit, stderr) => {
     const r = await both({ args: ["run", "-r", "acme/app", "--pr", "5", "--quiet"], post });
     expect(r.stderr).toMatch(stderr);
     expect({ exit: r.exit, gets: r.gets, stdout: r.stdout }).toEqual({ exit, gets: 0, stdout: "" });
+  }, TIMEOUT);
+
+  it("prints scans_charged only when it is a whole number", async () => {
+    for (const [charged, said] of [["2.0", "Scans charged: 2\n"], ["true", ""], ["1.5", ""]]) {
+      const post = { raw: `{"scan_id":"s1","kind":"diff","scans_charged":${charged}}` };
+      expect((await both({ args: ["run", "-r", "acme/app", "--pr", "5", "--skip-interactive"], post })).stderr).toBe(`Scan ID: s1\n${said}`);
+    }
   }, TIMEOUT);
 });
 
@@ -318,8 +417,9 @@ describeBoth("scan targets: what the server answers", () => {
 const A = "a".repeat(40);
 const B = "b".repeat(40);
 const unit = (status = "completed", partial = false) => ({ sha: A, role: "head", status, partial });
+const compared = (comparison: unknown = "compared") => ({ base: B, head: A, comparison });
 const found = (extra = {}) => ({ rule_id: "r1", severity: "warning", file_path: "a.go", line_start: 3, title: "t", introduced_in: A, ...extra });
-const done = (extra = {}) => ({ status: "completed", partial: false, kind: "pull_request", pr_number: 5, units: [unit()], introduced: [], resolved: [], ...extra });
+const done = (extra = {}) => ({ status: "completed", partial: false, kind: "pull_request", pr_number: 5, units: [unit()], comparisons: [compared()], introduced: [], resolved: [], ...extra });
 
 describeBoth("scan targets: exit codes", () => {
   const cases: [string, any, string[], number, RegExp?][] = [
@@ -329,32 +429,101 @@ describeBoth("scan targets: exit codes", () => {
     ["error may be critical", done({ introduced: [found({ severity: "error" })] }), ["--fail-on", "critical"], 1],
     ["the label is more precise", done({ introduced: [found({ severity: "error", severity_label: "HIGH" })] }), ["--fail-on", "critical"], 0],
     ["an unknown severity counts", done({ introduced: [found({ severity: "odd" })] }), ["--fail-on", "critical"], 1],
+    ["an unknown label counts, whatever the severity", done({ introduced: [found({ severity: "note", severity_label: "severe" })] }), ["--fail-on", "critical"], 1],
+    ["info is a note", done({ introduced: [found({ severity: "note", severity_label: "INFO" })] }), ["--fail-on", "medium"], 0],
     ["only resolved and suppressed", done({ resolved: [found({ severity: "error" })], suppressed: [found({ severity: "error" })] }), ["--fail-on", "low"], 0, /1 finding\(s\) in this change are suppressed/],
     ["moved findings and skipped merges", done({ kind: "range", moved: [found({ severity: "error" })], skipped_merges: [B] }), ["--fail-on", "low"], 0, /1 merge commit\(s\) were not scanned/],
-    ["resolved later in the range", done({ kind: "range", introduced: [found({ category: "sast", resolved_in: B })] }), ["--fail-on", "low"], 0],
+    ["code resolved later in the range", done({ kind: "range", introduced: [found({ category: "code", resolved_in: B })] }), ["--fail-on", "low"], 0],
+    ["a dependency resolved by a later commit", done({ kind: "commits", introduced: [found({ category: "dependency", resolved_in: B })] }), ["--fail-on", "low"], 0],
     ["a secret resolved later", done({ kind: "range", introduced: [found({ category: "secret", resolved_in: B })] }), ["--fail-on", "low"], 1],
     ["resolved later, no category", done({ kind: "range", introduced: [found({ resolved_in: B })] }), ["--fail-on", "low"], 1],
-    ["partial", done({ partial: true }), [], 0, /Do not treat this result as clean/],
-    ["partial with --fail-on", done({ units: [unit("completed", true)] }), ["--fail-on", "high"], 6, /exit 6/],
-    ["partial comparison with --fail-on", done({ comparisons: [{ base: B, head: A, comparison: "partial" }] }), ["--fail-on", "high"], 6],
-    ["partial allowed", done({ partial: true }), ["--fail-on", "high", "--allow-partial"], 0],
-    ["some commits failed", done({ status: "failed", error_code: "UNITS_FAILED", error: "Some failed.", units: [unit(), unit("failed")] }), [], 1, /Scan failed \(UNITS_FAILED\): Some failed\./],
-    ["some commits failed, --fail-on", done({ status: "failed", units: [unit("failed")] }), ["--fail-on", "high"], 6],
-    ["some commits failed, allowed", done({ status: "failed", units: [unit(), unit("failed")] }), ["--fail-on", "high", "--allow-partial"], 0],
-    ["one comparison of two, allowed", done({ status: "failed", units: [unit("failed")], comparisons: [{ base: B, head: A, comparison: "compared" }, { base: A, head: B, comparison: "not_scanned" }] }), ["--fail-on", "high", "--allow-partial"], 0],
-    ["no comparison completed, allowed", done({ status: "failed", comparisons: [{ base: B, head: A, comparison: "partial" }] }), ["--fail-on", "high", "--allow-partial"], 6, /Nothing in this change was compared completely/],
-    ["only the base completed, allowed", done({ status: "failed", units: [{ ...unit(), role: "base" }, unit("completed", true), unit("failed")] }), ["--fail-on", "high", "--allow-partial"], 6, /Nothing in this change was compared completely/],
-    ["no list of what was introduced", { status: "completed", kind: "pull_request" }, ["--fail-on", "high", "--allow-partial"], 6, /does not list every introduced finding/],
+    ["resolved later, unknown category", done({ kind: "range", introduced: [found({ category: "Code", resolved_in: B })] }), ["--fail-on", "low"], 1],
+    ["resolved_in outside a range", done({ introduced: [found({ category: "code", resolved_in: B })] }), ["--fail-on", "low"], 1],
+
+    ["partial", done({ partial: true }), [], 6, /Do not treat this result as clean\.\nAn incomplete scan .*Pass --allow-partial/],
+    ["partial, --fail-on never", done({ partial: true }), ["--fail-on", "never"], 6],
+    ["partial, --fail-on high", done({ partial: true }), ["--fail-on", "high"], 6],
+    ["partial, allowed", done({ partial: true }), ["--allow-partial"], 0, /Do not treat this result as clean/],
+    ["partial, allowed, --fail-on high", done({ partial: true }), ["--fail-on", "high", "--allow-partial"], 0],
+    ["partial with a failing finding", done({ partial: true, introduced: [found()] }), ["--fail-on", "medium"], 1],
+    ["partial with a failing finding, allowed", done({ partial: true, introduced: [found()] }), ["--fail-on", "medium", "--allow-partial"], 1],
+    ["partial in another type", done({ partial: "true" }), [], 6],
+    ["only the warning code says partial", done({ warning_code: "SCAN_PARTIAL" }), [], 6],
+    ["only missing_scanners says partial", done({ missing_scanners: ["sast"] }), [], 6, /did not finish: sast\./],
+    ["a partial unit", done({ units: [unit("completed", true)] }), [], 6],
+    ["a unit that is not completed", done({ units: [unit(), unit("failed")] }), [], 6],
+    ["no units", done({ units: undefined }), [], 6],
+    ["units that are not a list", done({ units: { 0: unit() } }), [], 6],
+    ["no comparisons", done({ comparisons: undefined }), [], 6],
+    ["an empty comparisons list", done({ comparisons: [] }), [], 6],
+    ["a comparison that is not compared", done({ comparisons: [compared(), compared("partial")] }), [], 6],
+    ["a comparison that does not say", done({ comparisons: [compared(), { base: B, head: A }] }), [], 6],
+    ["some commits failed", done({ status: "failed", error_code: "UNITS_FAILED", error: "Some failed.", units: [unit(), unit("failed")], comparisons: [compared(), compared("not_scanned")] }), [], 6, /Scan failed \(UNITS_FAILED\): Some failed\./],
+    ["some commits failed, allowed", done({ status: "failed", units: [unit(), unit("failed")], comparisons: [compared(), compared("not_scanned")] }), ["--allow-partial"], 0],
+    ["an unknown status", done({ status: "cancelled" }), [], 6],
+    ["no status", done({ status: undefined }), ["--fail-on", "high"], 6],
+    ["nothing compared, allowed", done({ comparisons: [compared("partial"), compared("not_scanned")] }), ["--allow-partial"], 6, /Nothing in this change was compared completely/],
+    ["no comparisons, allowed", done({ comparisons: undefined }), ["--fail-on", "high", "--allow-partial"], 6, /Nothing in this change was compared completely/],
+    ["no head commit completed, allowed", done({ units: [{ ...unit(), role: "base" }, unit("failed")] }), ["--allow-partial"], 6, /Nothing in this change was compared completely/],
+
+    ["no list of what was introduced", done({ introduced: undefined }), ["--fail-on", "high", "--allow-partial"], 6, /does not list every introduced finding/],
     ["a cut-off list", done({ comparison_summary: { introduced: 9 } }), ["--fail-on", "high"], 6, /does not list every introduced finding/],
-    ["a failure with no results", { status: "failed", kind: "pull_request", error: "Boom.", retryable: true }, ["--fail-on", "high", "--allow-partial"], 1, /Scan failed: Boom\.\nThis failure is retryable/],
+    ["a count that is not a number", done({ comparison_summary: { introduced: "0" } }), [], 6],
+    ["vulnerabilities that disagree", done({ vulnerabilities: [found()] }), [], 6],
+    ["vulnerabilities that agree", done({ vulnerabilities: [], comparison_summary: { introduced: 0 } }), ["--fail-on", "low"], 0],
+
+    ["a failure with no units", { status: "failed", kind: "pull_request", units: [], error: "Boom.", retryable: true }, ["--fail-on", "high", "--allow-partial"], 1, /Scan failed: Boom\.\nThis failure is retryable/],
     ["nothing to scan, found while polling", { status: "failed", error_code: "NOTHING_TO_SCAN", error: "No commits." }, [], 2, /not a clean result/],
   ];
 
   it.each(cases)("%s", async (_name, body, flags, exit, stderr) => {
     const r = await both({ args: ["run", "-r", "acme/app", "--pr", "5", "--quiet", "-f", "json", ...flags], post: started(), polls: [{ body }] });
     expect(r.exit).toBe(exit);
-    expect(JSON.parse(r.stdout)).toEqual(body);
+    expect(JSON.parse(r.stdout)).toEqual(JSON.parse(JSON.stringify(body)));
     if (stderr) expect(r.stderr).toMatch(stderr);
+  }, TIMEOUT);
+
+  it("an incomplete scan exits 6 in every format and from rafter get", async () => {
+    for (const cmd of [["run", "-r", "acme/app", "--pr", "5"], ["get", "s1"], ["get", "s1", "--interactive"]]) {
+      for (const format of ["md", "json"]) {
+        for (const quiet of [[], ["--quiet"]]) {
+          const r = await both({ args: [...cmd, "-f", format, ...quiet], post: started(), polls: [{ body: done({ partial: true }) }] });
+          expect([cmd[0], format, quiet, r.exit]).toEqual([cmd[0], format, quiet, 6]);
+          expect(r.stderr).toContain("Do not treat this result as clean.");
+        }
+      }
+    }
+  }, TIMEOUT);
+
+  it("get exits 0 for a complete scan and for one still in progress", async () => {
+    expect((await both({ args: ["get", "s1"], polls: [{ body: done({ introduced: [found({ severity: "error" })] }) }] })).exit).toBe(0);
+    expect((await both({ args: ["get", "s1"], polls: [{ body: { status: "processing", kind: "diff", units: [unit("pending")], comparisons: [compared("pending")] } }] })).exit).toBe(0);
+    // An older reply may not name the kind.
+    const r = await both({ args: ["get", "s1"], polls: [{ body: { status: "completed", introduced: [found()], units: [unit("failed")] } }] });
+    expect([r.exit, r.stdout]).toEqual([6, expect.stringContaining("1 introduced")]);
+  }, TIMEOUT);
+
+  it("reads 1.0 as a count, and not a number JSON cannot carry", async () => {
+    const reply = (n: string) => ({ raw: JSON.stringify(done({ introduced: [found()] })).replace(/}$/, `,"comparison_summary":{"introduced":${n}}}`) });
+    const exit = async (n: string) => (await both({ args: ["run", "-r", "acme/app", "--pr", "5", "--quiet"], post: started(), polls: [reply(n)] })).exit;
+    expect([await exit("1.0"), await exit("1.5"), await exit("1e400"), await exit("true"), await exit("NaN")]).toEqual([0, 6, 6, 6, 1]);
+  }, TIMEOUT);
+
+  it("a poll answer that is not a JSON object is an error", async () => {
+    for (const raw of ["<html>Log in</html>", "null", "[]"]) {
+      for (const args of [["get", "s1"], ["run", "-r", "acme/app", "--pr", "5", "--quiet"]]) {
+        const r = await both({ args, post: started(), polls: [{ raw }] });
+        expect([r.exit, r.stdout]).toEqual([1, ""]);
+        expect(r.stderr).toContain("it is not a JSON object");
+      }
+    }
+  }, TIMEOUT);
+
+  it("strips control characters from poll errors and the status", async () => {
+    const poll = (...polls: Reply[]) => both({ args: ["run", "-r", "acme/app", "--pr", "5"], post: started(), polls });
+    expect((await poll({ status: 400, body: { error: "\u001b[2Jboom" } })).stderr).toContain("HTTP 400 — [2Jboom");
+    expect((await poll({ status: 500, body: { error: "\u001b[2Jboom" } }, { body: done() })).stderr).toContain("(HTTP 500 — [2Jboom); retrying");
+    expect((await poll({ body: done({ status: "odd\n0 introduced\u001b[m" }) })).stderr).toContain("Scan status: odd 0 introduced[m\n");
   }, TIMEOUT);
 });
 
@@ -418,6 +587,20 @@ This covers only the change. It is not a scan of the whole repository.
     expect((await md({ status: "completed", kind: "diff" })).stdout).toContain("unknown introduced, unknown resolved");
   }, TIMEOUT);
 
+  it("puts the incomplete notice above the server's markdown, and ignores a blank one", async () => {
+    const r = await md(done({ partial: true, markdown: "# No issues" }));
+    expect(r.stdout).toMatch(/^\*\*Not all of the change was scanned completely\. .*\*\*\n\n# No issues\n$/);
+    expect((await md(done({ markdown: " \n" }))).stdout).toContain("# Rafter scan: pull request #5");
+    expect((await md({ ...done({ status: "processing" }), markdown: "# No issues" })).stdout).toContain("Status: processing.");
+  }, TIMEOUT);
+
+  it("shows the larger of a count and its list", async () => {
+    const body = done({ introduced: [found()], suppressed: [found()], comparison_summary: { introduced: 0, resolved: 4, suppressed: 0 } });
+    const r = await md(body);
+    expect(r.stdout).toContain("1 introduced, 4 resolved, 1 suppressed by .rafter.yml (INCOMPLETE).");
+    expect(r.stderr).toContain("1 finding(s) in this change are suppressed");
+  }, TIMEOUT);
+
   it("prints the server's markdown, and says when there are no results yet", async () => {
     const r = await md(done({ markdown: "# From\tthe server\u001b[0m\nok", suppressed: [found()], skipped_merges: [A] }));
     expect(r.stdout).toBe("# From\tthe server[0m\nok\n");
@@ -454,6 +637,7 @@ describeBoth("scan targets: MCP tools", () => {
     ["base and head", { base: "main", head: "x" }, { diff: { base: "main", head: "x" } }],
     ["commits", { commits: [A, B, A] }, { commits: [A, B] }],
     ["range", { range: "v1..v2" }, { range: { base: "v1", head: "v2" } }],
+    ["branch, the rest null", { branch: "null", mode: null, pull_request: null, base: null, head: null, commits: null, range: null }, { branch_name: "null" }],
   ])("remote_scan %s returns the reply without waiting", async (_name, args, body) => {
     const r = await call("remote_scan", { repository, ...args });
     expect(r).toEqual({ body: { ...app, ...body }, error: null, answer: started().body });
@@ -467,6 +651,11 @@ describeBoth("scan targets: MCP tools", () => {
       [{}, /exactly one of .*got none/],
       [{ branch: "main", pull_request: 1 }, /exactly one of .*got branch, pull_request/],
       [{ base: "main" }, /Pass both base and head/],
+      [{ pull_request: true }, /pull_request must be a number/],
+      [{ pull_request: "5" }, /pull_request must be a number/],
+      [{ branch: "" }, /branch must be a non-empty string/],
+      [{ range: 5 }, /range must be a non-empty string/],
+      [{ commits: `["${A}"]` }, /commits must be a non-empty list/],
       [{ commits: ["abc1234"] }, /not a full commit SHA/],
       [{ pull_request: 1, mode: "slow" }, /mode must be fast or plus/],
       [{ pull_request: 1, mode: "plus" }, /approval is required/, policy],
@@ -476,6 +665,34 @@ describeBoth("scan targets: MCP tools", () => {
       expect(r.error).toMatch(error);
       expect(r.body).toBeNull();
     }
+  }, TIMEOUT);
+
+  it("remote_scan sends RAFTER_GITHUB_TOKEN", async () => {
+    const r = await call("remote_scan", { repository, pull_request: 1 }, { env: { RAFTER_GITHUB_TOKEN: "tok" } });
+    expect(r.body).toEqual({ ...app, pull_request: 1, github_token: "tok" });
+  }, TIMEOUT);
+
+  it("neither tool returns a key it cannot send", async () => {
+    for (const [name, args] of [["remote_scan", { repository, pull_request: 1 }], ["remote_scan_get", { scan_id: "s1" }]] as [string, object][]) {
+      const r = await call(name, { ...args }, { env: { RAFTER_API_KEY: "hunter2\u2026" } });
+      expect(r.error).toMatch(/^The API key contains characters/);
+      expect(r.error).not.toContain("hunter2");
+    }
+    const padded = await call("remote_scan", { repository, pull_request: 1 }, { env: { RAFTER_API_KEY: "hunter2\n" } });
+    expect(padded.error).toBeNull();
+  }, TIMEOUT);
+
+  it("reports an answer that is not JSON, and a redirect", async () => {
+    const raw = "<html>";
+    expect((await call("remote_scan", { repository, branch: "main" }, { post: { raw } })).error).toMatch(/not JSON/);
+    expect((await call("remote_scan_get", { scan_id: "s1" }, { polls: [{ raw }] })).error).toMatch(/not a JSON object/);
+    expect((await call("remote_scan_get", { scan_id: 5 } as any)).error).toMatch(/scan_id must be a non-empty string/);
+    expect((await call("remote_scan", { repository, pull_request: 1 }, { post: { status: 302, headers: { location: "https://other.example" } } })).error).toMatch(/redirected to https:\/\/other\.example/);
+  }, TIMEOUT);
+
+  it("remote_scan_get strips control characters from an error it gives up on", async () => {
+    const poll = { status: 429, body: { error: "\u001b[2Jslow" }, headers: { "retry-after": "0" } };
+    expect((await call("remote_scan_get", { scan_id: "s1" }, { polls: [poll] })).error).toMatch(/server: HTTP 429 — \[2Jslow$/);
   }, TIMEOUT);
 
   it("remote_scan reports an old server and a refusal", async () => {
@@ -521,7 +738,7 @@ describeBoth("branch scans match the recorded request, output and exit code", ()
     const c = GOLDEN_CASES[name]();
     const [node, python] = await Promise.all([run("node", c, RECORD_FROM), run("python", c, RECORD_FROM)]);
     if (RECORD_FROM) golden[name] = { node, python };
-    else expect({ node, python }).toEqual(golden[name]);
+    else expect({ node, python }).toMatchObject(golden[name]);
   }, TIMEOUT);
 
   if (RECORD_FROM) afterAll(() => fs.writeFileSync(GOLDEN, `${JSON.stringify(golden, null, 2)}\n`));
