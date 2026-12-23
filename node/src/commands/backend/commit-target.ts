@@ -481,6 +481,16 @@ function findingLine(f: any, note = ""): string {
   return `- ${parts.join(" ")}${title ? `: ${title}` : ""}${note}`;
 }
 
+/** Says which merge commits of a range were left out, or "" when none were. */
+function skippedMerges(data: any): string {
+  const shas = list(data?.skipped_merges).map(short);
+  if (!shas.length) return "";
+  return (
+    `${shas.length} merge commit(s) in this range were not scanned on their own: ${shas.join(", ")}. ` +
+    "Use --base and --head to cover changes made in a merge."
+  );
+}
+
 /** Markdown for a target scan, for when the server sends none. */
 export function renderTargetScan(data: any): string {
   const out = [`# Rafter scan: ${describeTarget(data)}`, ""];
@@ -498,6 +508,10 @@ export function renderTargetScan(data: any): string {
     "This covers only the change. It is not a scan of the whole repository.",
     ""
   );
+  const moved = count(data, "moved") ?? 0;
+  if (moved > 0) out.push(`${moved} finding(s) moved to another place, which is neither introduced nor resolved.`, "");
+  const merges = skippedMerges(data);
+  if (merges) out.push(merges, "");
   if (incomplete) {
     out.push("**Not all of the change was scanned completely. Findings may be missing, so do not treat this result as clean.**", "");
   }
@@ -568,6 +582,8 @@ export function reportTargetScan(data: any, fmt: string, quiet?: boolean, gate?:
 
   const suppressed = count(data, "suppressed") ?? 0;
   if (suppressed > 0) console.error(`${suppressed} finding(s) in this change are suppressed by .rafter.yml.`);
+  const merges = skippedMerges(data);
+  if (merges) console.error(merges);
 
   if (empty) {
     const code = clean(data?.error_code) || clean(data?.code);

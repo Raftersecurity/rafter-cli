@@ -503,6 +503,17 @@ def _finding_line(f: dict, note: str = "") -> str:
     return f"- {' '.join(p for p in parts if p)}{f': {title}' if title else ''}{note}"
 
 
+def _skipped_merges(data: dict) -> str:
+    """Says which merge commits of a range were left out, or "" when none were."""
+    shas = [_short(s) for s in _list(data.get("skipped_merges"))]
+    if not shas:
+        return ""
+    return (
+        f"{len(shas)} merge commit(s) in this range were not scanned on their own: {', '.join(shas)}. "
+        "Use --base and --head to cover changes made in a merge."
+    )
+
+
 def render_target_scan(data: dict) -> str:
     """Markdown for a target scan, for when the server sends none."""
     out = [f"# Rafter scan: {_describe_target(data)}", ""]
@@ -523,6 +534,12 @@ def render_target_scan(data: dict) -> str:
         "This covers only the change. It is not a scan of the whole repository.",
         "",
     ]
+    moved = _count(data, "moved") or 0
+    if moved > 0:
+        out += [f"{moved} finding(s) moved to another place, which is neither introduced nor resolved.", ""]
+    merges = _skipped_merges(data)
+    if merges:
+        out += [merges, ""]
     if incomplete:
         out += ["**Not all of the change was scanned completely. Findings may be missing, so do not treat this result as clean.**", ""]
 
@@ -586,6 +603,9 @@ def report_target_scan(data: dict, fmt: str, quiet: bool = False, gate: Optional
     suppressed = _count(data, "suppressed") or 0
     if suppressed > 0:
         print(f"{suppressed} finding(s) in this change are suppressed by .rafter.yml.", file=sys.stderr)
+    merges = _skipped_merges(data)
+    if merges:
+        print(merges, file=sys.stderr)
 
     if empty:
         code = clean(data.get("error_code")) or clean(data.get("code"))

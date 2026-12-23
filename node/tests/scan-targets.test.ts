@@ -323,6 +323,7 @@ describeBoth("scan targets: exit codes", () => {
     ["the label is more precise", done({ introduced: [found({ severity: "error", severity_label: "HIGH" })] }), ["--fail-on", "critical"], 0],
     ["an unknown severity counts", done({ introduced: [found({ severity: "odd" })] }), ["--fail-on", "critical"], 1],
     ["only resolved and suppressed", done({ resolved: [found({ severity: "error" })], suppressed: [found({ severity: "error" })] }), ["--fail-on", "low"], 0, /1 finding\(s\) in this change are suppressed/],
+    ["moved findings and skipped merges", done({ kind: "range", moved: [found({ severity: "error" })], skipped_merges: [B] }), ["--fail-on", "low"], 0, /1 merge commit\(s\) in this range were not scanned/],
     ["resolved later in the range", done({ kind: "range", introduced: [found({ category: "sast", resolved_in: B })] }), ["--fail-on", "low"], 0],
     ["a secret resolved later", done({ kind: "range", introduced: [found({ category: "secret", resolved_in: B })] }), ["--fail-on", "low"], 1],
     ["resolved later, no category", done({ kind: "range", introduced: [found({ resolved_in: B })] }), ["--fail-on", "low"], 1],
@@ -361,6 +362,8 @@ describeBoth("scan targets: markdown", () => {
       introduced: [found({ severity: "error", severity_label: "critical", title: "x\u001b[2J|\ny" }), found({ introduced_in: B, resolved_in: A, file_path: null })],
       resolved: [found({ resolved_in: A })],
       suppressed: [found({ line_start: null })],
+      moved: [found()],
+      skipped_merges: [B, A],
     });
     const r = await md(body);
     expect(r.exit).toBe(0);
@@ -369,6 +372,10 @@ describeBoth("scan targets: markdown", () => {
 2 introduced, 1 resolved, 1 suppressed by .rafter.yml.
 
 This covers only the change. It is not a scan of the whole repository.
+
+1 finding(s) moved to another place, which is neither introduced nor resolved.
+
+2 merge commit(s) in this range were not scanned on their own: bbbbbbbbbbbb, aaaaaaaaaaaa. Use --base and --head to cover changes made in a merge.
 
 | Commit | Role | Status |
 |---|---|---|
@@ -402,9 +409,9 @@ This covers only the change. It is not a scan of the whole repository.
   }, TIMEOUT);
 
   it("prints the server's markdown, and says when there are no results yet", async () => {
-    const r = await md(done({ markdown: "# From\tthe server\u001b[0m\nok", suppressed: [found()] }));
+    const r = await md(done({ markdown: "# From\tthe server\u001b[0m\nok", suppressed: [found()], skipped_merges: [A] }));
     expect(r.stdout).toBe("# From\tthe server[0m\nok\n");
-    expect(r.stderr).toContain("1 finding(s) in this change are suppressed by .rafter.yml.");
+    expect(r.stderr).toContain("1 finding(s) in this change are suppressed by .rafter.yml.\n1 merge commit(s) in this range were not scanned on their own: aaaaaaaaaaaa.");
     expect((await md({ status: "processing", kind: "commits", label: "3 commits" })).stdout).toBe("# Rafter scan: 3 commits\n\nStatus: processing. There are no results yet.\n");
   }, TIMEOUT);
 });
