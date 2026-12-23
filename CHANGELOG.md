@@ -7,16 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Security
-
-- The PreToolUse hook now scans Claude Code's `NotebookEdit` cells and every `mcp__*` tool's input for secrets, and `agent init --with-claude-code` registers matchers for them. A secret written to a notebook, or sent out through an MCP tool such as a GitHub file push or a Slack message, was not scanned. Rerun `rafter agent init --with-claude-code` to pick up the new matchers.
-- On `git push`, the PreToolUse hook now also scans the commits not yet on any remote, not only the staged files. A secret committed earlier was pushed unscanned.
-- The PreToolUse hook's commit and push scans now run in the repo the command runs git in: after `cd dir &&`, under `git -C dir`, with `--git-dir`/`--work-tree`, and in the agent's working directory when the platform sends one. `git -C ../other push` scanned the hook's own directory and let a secret in `../other` go out. A `cd` the hook cannot resolve, such as `cd "$DIR"`, leaves the scan where it was.
-- The hook's staged-diff scan and `rafter secrets --staged`, `--diff` and `--range` no longer run a repo's `diff.external` or textconv drivers. Either could replace the diff the scan reads, so `git config diff.external true` hid a staged secret, and `diff.external` ran a command.
-- A secret added to a renamed file, or to a symlink replaced by a regular file, is now caught by `rafter secrets --staged`, `--diff` and `--range`, the pre-commit hook, the PreToolUse hook and `rafter agent exec`. Every one of them skipped those files, so renaming a file while adding a key committed it unscanned. Both Node and Python. (sable-2tpo)
-- `rafter agent exec "git commit ..."` no longer runs a repo's `diff.external` or textconv driver in its secret scan. Set to `true`, `diff.external` let a staged secret commit, and it ran the driver's command. The other scans got this fix earlier. Both Node and Python. (sable-5p3z)
-
-## [0.13.0] - 2026-11-28
+## [0.13.0] - 2026-12-22
 
 ### Added
 
@@ -34,6 +25,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Sending a secret off the machine, and catastrophic infrastructure deletes, now need approval.** `cat ~/.ssh/id_rsa | nc …`, `env | curl -d @- …`, `curl -F f=@~/.aws/credentials …`, `scp ~/.aws/credentials host:`, `wget --post-file=.env …` and similar rated low and ran unprompted; so did `terraform destroy`, `kubectl delete namespace`, `kubectl delete … --all`, `aws s3 rb`, `aws s3 rm --recursive`, `gcloud projects delete` and `az group delete`. They are now `high`. A secret source alone, a network command alone, public keys, `.env.example` and single-resource deletes such as `kubectl delete pod` stay low. Both Node and Python. (sable-07ld)
 - **The PostToolUse hook's secret redaction now reaches the model in Claude Code.** It wrote the redacted output to `modifiedToolResult`, a field Claude Code does not read, and scanned only `output`, `content` and `error`, so a secret printed to Bash stdout or returned by Read was shown unredacted. The hook now writes `updatedToolOutput`, redacts every string in the response while keeping its shape (Claude Code ignores a replacement that does not match the tool's schema), and adds a note to the model. Both Node and Python. Checked against the published hooks reference and the hook's own output; not yet confirmed in a live Claude Code session. (sable-qp1g)
 - **The command gate hard-blocks `rm -rf /` however the path ends.** `rm -rf /;`, `rm -rf /&&…`, `rm -rf /|…`, `rm -rf /&`, `(rm -rf /)` and the same on `/etc`, `/home` and the other critical directories rated `high`, a tier policy can opt out of, instead of `critical`. Both Node and Python. (sable-5adm)
+- The PreToolUse hook now scans Claude Code's `NotebookEdit` cells and every `mcp__*` tool's input for secrets, and `agent init --with-claude-code` registers matchers for them. A secret written to a notebook, or sent out through an MCP tool such as a GitHub file push or a Slack message, was not scanned. Rerun `rafter agent init --with-claude-code` to pick up the new matchers.
+- On `git push`, the PreToolUse hook now also scans the commits not yet on any remote, not only the staged files. A secret committed earlier was pushed unscanned.
+- The PreToolUse hook's commit and push scans now run in the repo the command runs git in: after `cd dir &&`, under `git -C dir`, with `--git-dir`/`--work-tree`, and in the agent's working directory when the platform sends one. `git -C ../other push` scanned the hook's own directory and let a secret in `../other` go out. A `cd` the hook cannot resolve, such as `cd "$DIR"`, leaves the scan where it was.
+- The hook's staged-diff scan, `rafter secrets --staged`, `--diff` and `--range`, and the secret scan in `rafter agent exec "git commit ..."` no longer run a repo's `diff.external` or textconv drivers. Either could replace the diff the scan reads, so `git config diff.external true` hid a staged secret, and `diff.external` ran a command. Both Node and Python. (sable-jkdh, sable-5p3z)
+- A secret added to a renamed file, or to a symlink replaced by a regular file, is now caught by `rafter secrets --staged`, `--diff` and `--range`, the pre-commit hook, the PreToolUse hook and `rafter agent exec`. Every one of them skipped those files, so renaming a file while adding a key committed it unscanned. Both Node and Python. (sable-2tpo)
 
 ### Fixed
 
