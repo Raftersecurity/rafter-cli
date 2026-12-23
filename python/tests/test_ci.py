@@ -162,3 +162,7 @@ class TestFirstRunWorksAsGenerated:
         text = (tmp_path / ".github" / "workflows" / "rafter-security.yml").read_text()
         assert "branches: [main, master]" in text
         assert "head.repo.full_name == github.repository" in text
+
+    def test_circleci_audit_survives_ten_quiet_minutes(self):
+        job = yaml.safe_load(_circleci_template(with_backend=True))["jobs"]["security-audit"]
+        assert job["steps"][2]["run"]["no_output_timeout"] == "45m"

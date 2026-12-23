@@ -169,6 +169,7 @@ ${setup}
   security-audit:
     runs-on: ubuntu-latest
     needs: secret-scan
+    timeout-minutes: 45
     # Fork and Dependabot pull requests get no secrets, and the remote scan cannot
     # read a fork's branches, so this job shows as skipped on them.
     if: >-
@@ -212,6 +213,7 @@ security-audit:
   stage: test
   image: node:22
   needs: [secret-scan]
+  timeout: 45m
   script:
     - npm install -g @rafter-security/cli
     - rafter run --format json --quiet
@@ -253,6 +255,8 @@ ${setup}
 ${setup}
       - run:
           name: Run security audit
+          # --quiet prints nothing while the scan runs; the default cutoff is 10 minutes.
+          no_output_timeout: 45m
           command: |
             if [ -n "$CIRCLE_PR_NUMBER" ] && [ -z "$RAFTER_API_KEY" ]; then
               echo "Fork pull request: no RAFTER_API_KEY here, so the remote audit did NOT run."

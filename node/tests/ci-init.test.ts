@@ -334,4 +334,10 @@ describe("ci init — a first run works as generated", () => {
     execFileSync("git", ["remote", "add", "origin", "git@github.com:o/r.git"], { cwd: tmpDir });
     expect(rafter("ci init", { cwd: tmpDir }).stdout).toContain("github");
   });
+
+  it("gives the remote audit longer than a silent ten minutes", () => {
+    rafter("ci init --platform circleci --with-remote", { cwd: tmpDir });
+    const step = (yaml.load(read(".circleci/config.yml")) as any).jobs["security-audit"].steps[2].run;
+    expect(step.no_output_timeout).toBe("45m");
+  });
 });
