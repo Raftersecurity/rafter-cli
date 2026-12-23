@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 from ..utils.git import get_git_root
-from .config_schema import reads_as_off
+from .config_schema import reads_as_off, yaml_boolean
 
 
 #: Policy file candidates, in precedence order (sable-c1c).
@@ -173,7 +173,7 @@ def _map_policy(raw: dict) -> dict:
         if isinstance(cp.get("allowed_patterns"), list):
             policy["command_policy"]["allowed_patterns"] = cp["allowed_patterns"]
         if "strict" in cp:
-            policy["command_policy"]["strict"] = cp["strict"]
+            policy["command_policy"]["strict"] = yaml_boolean(cp["strict"])
 
     scan = raw.get("scan")
     if isinstance(scan, dict):

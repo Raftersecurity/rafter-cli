@@ -54,6 +54,8 @@ interface Word {
   /** Whether the word spells characters with `$'…'` escapes. */
   escapes: boolean;
   end: number;
+  /** Whether xargs or find puts a run-time value in it. */
+  filled?: boolean;
 }
 
 interface Heredoc {
@@ -75,8 +77,8 @@ const REDIRECT = /&>>?|<<<|<<-?|<>|<&|<(?!\()|>>|>\||>&|>(?!\()/y;
 const REDIRECT_FD = /^(?:[0-9]+|\{[A-Za-z_][A-Za-z0-9_]*\})$/;
 const FUNCTION_PARENS = /\([ \t]*\)/y;
 const COPROC_NAME = /[ \t]+[A-Za-z_][A-Za-z0-9_]*(?=[ \t]+[{(])/y;
-const TEST_END = /\]\](?=[ \t\n\r;&|)]|$)/y;
-const CASE_END = /esac(?=[ \t\n\r;&|)]|$)/y;
+const TEST_END = /\]\](?=[ \t\n;&|)<>]|\r\n|$)/y;
+const CASE_END = /esac(?=[ \t\n;&|)<>]|\r\n|$)/y;
 
 /** Reserved words a command follows directly. */
 const COMMAND_KEYWORDS = new Set([
@@ -88,6 +90,8 @@ interface OptionSpec {
   short?: string;
   /** Short options whose value can only be attached. */
   attached?: string;
+  /** Short options that take only digits, and only attached: perl's -l and -0. */
+  digits?: string;
   long?: string[];
   /** Whether options may follow operands. */
   permute?: boolean;
@@ -103,12 +107,12 @@ interface WrapperSpec extends OptionSpec {
 /** Commands that run the command after them, with the options that take a value. */
 const WRAPPERS = new Map<string, WrapperSpec>([
   ["sudo", {
-    short: "ugpCcDRrTtUh",
+    short: "ugpCcDRrTtUha",
     long: ["--user", "--group", "--prompt", "--close-from", "--chdir", "--chroot", "--role", "--type",
-      "--command-timeout", "--other-user", "--host"],
+      "--command-timeout", "--other-user", "--host", "--auth-type"],
     query: ["e", "--edit", "l", "--list", "v", "--validate"],
   }],
-  ["doas", { short: "uC" }],
+  ["doas", { short: "uCa" }],
   ["nohup", {}],
   ["setsid", {}],
   ["unbuffer", {}],
@@ -123,18 +127,32 @@ const WRAPPERS = new Map<string, WrapperSpec>([
   ["ionice", { short: "cnpPu", long: ["--class", "--classdata", "--pid", "--pgid", "--uid"], query: ["p", "P", "u"] }],
   ["chrt", { short: "TPD", operands: 1, query: ["p", "--pid", "m", "--max"] }],
   ["stdbuf", { short: "ioe", long: ["--input", "--output", "--error"] }],
-  ["strace", { short: "eopsEabIOSuPUX", query: ["p"] }],
+  ["strace", {
+    short: "eopsEabIOSuPUX",
+    long: ["--output", "--trace", "--expr", "--abbrev", "--verbose", "--raw", "--signal", "--status", "--read", "--write",
+      "--fault", "--inject", "--kvm", "--columns", "--summary-sort-by", "--summary-syscall-overhead", "--user", "--env",
+      "--trace-path", "--string-limit", "--attach", "--interruptible"],
+    query: ["p"] }],
   ["sshpass", { short: "pfdP" }],
 ]);
 
 /** Interpreters that run a string, with the options that carry it. */
 const INTERPRETERS: Array<{ name: RegExp; code: string[]; spec: OptionSpec }> = [
   { name: /^python[0-9.]*$/, code: ["c"], spec: { short: "cWX", attached: "m" } },
-  { name: /^perl$/, code: ["e", "E"], spec: { short: "eEI", attached: "iMmlF0" } },
-  { name: /^ruby$/, code: ["e"], spec: { short: "eIr", attached: "iKEFl0" } },
-  { name: /^node(?:js)?$/, code: ["e", "p", "--eval", "--print"], spec: { short: "epr", long: ["--eval", "--print", "--require", "--import"] } },
+  { name: /^perl$/, code: ["e", "E"], spec: { short: "eEI", attached: "iMmF", digits: "l0" } },
+  { name: /^ruby$/, code: ["e"], spec: { short: "eIrC", attached: "iKEF", digits: "0" } },
+  { name: /^node(?:js)?$/, code: ["e", "p", "--eval", "--print"], spec: { short: "eprC", long: ["--eval", "--print", "--require", "--import", "--loader", "--experimental-loader", "--conditions"] } },
   { name: /^php$/, code: ["r"], spec: { short: "rdc" } },
 ];
+
+/** Script names with which a shell reads its commands from stdin. */
+const STDIN_FILES = new Set(["-", "/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"]);
+
+/** Commands that hand their stdin to the shell in their arguments. */
+const FORWARDERS = new Set([
+  "docker", "podman", "nerdctl", "docker-compose", "podman-compose", "kubectl", "oc", "lxc", "incus", "vagrant",
+  "chroot", "nsenter", "unshare", "flock", "systemd-run", "runuser", "setpriv", "gosu", "pkexec", "bwrap", "firejail",
+]);
 
 const FIND_EXECS = new Set(["-exec", "-execdir", "-ok", "-okdir"]);
 const RUN_SUBCOMMANDS = new Set(["dlx", "exec", "x"]);
@@ -202,10 +220,19 @@ function parseOptions(args: Word[], spec: OptionSpec): { options: Array<[string,
         break;
       }
       options.push([t[j], null]);
+      if (spec.digits?.includes(t[j])) while (/[0-9]/.test(t[j + 1] ?? "")) j++;
       if (spec.attached?.includes(t[j])) break;
     }
   }
   return { options, rest: [...operands, ...args.slice(k)] };
+}
+
+/** node's `-p` takes no value before another option, and `-pe` is both. */
+function nodeArgs(args: Word[]): Word[] {
+  return args.flatMap((a, k) => {
+    if (a.text === "-pe") return [{ ...a, text: "-e" }];
+    return (a.text === "-p" || a.text === "--print") && args[k + 1]?.text.startsWith("-") ? [] : [a];
+  });
 }
 
 function joined(words: Word[]): string {
@@ -215,13 +242,16 @@ function joined(words: Word[]): string {
 class Script {
   private i = 0;
   private heredocs: Heredoc[] = [];
+  /** Whether a shell in the text reads its commands from the stdin the text is given. */
+  private stdinShell = false;
 
   constructor(private readonly s: string, private depth: number) {}
 
-  /** Check every command in the text. */
-  run(): void {
+  /** Check every command in the text. True when one is a shell that reads the text's stdin. */
+  run(): boolean {
     this.list(null);
     if (this.heredocs.length > 0) throw new Held(null);
+    return this.stdinShell;
   }
 
   private nested<T>(fn: () => T): T {
@@ -242,12 +272,12 @@ class Script {
 
   /** Length of the line continuation at the cursor, or 0. */
   private continuation(): number {
-    if (this.s[this.i + 1] === "\n") return 2;
-    return this.s[this.i + 1] === "\r" && this.s[this.i + 2] === "\n" ? 3 : 0;
+    return this.s[this.i + 1] === "\n" ? 2 : 0;
   }
 
+  /** A carriage return ends a line only before a line feed; elsewhere it is part of a word. */
   private atNewline(): boolean {
-    return this.s[this.i] === "\n" || this.s[this.i] === "\r";
+    return this.s[this.i] === "\n" || (this.s[this.i] === "\r" && this.s[this.i + 1] === "\n");
   }
 
   /** Skip blanks, newlines (with the here-documents they start) and comments. */
@@ -261,7 +291,7 @@ class Script {
   }
 
   private newline(): void {
-    if (this.s[this.i] === "\r" && this.s[this.i + 1] === "\n") this.i++;
+    if (this.s[this.i] === "\r") this.i++;
     this.i++;
     const pending = this.heredocs;
     this.heredocs = [];
@@ -323,6 +353,7 @@ class Script {
     const words: Word[] = [];
     const owner: Owner = { runsStdin: false };
     const hereStrings: Word[] = [];
+    let ownStdin = false;
     for (;;) {
       this.blanks();
       const c = this.s[this.i];
@@ -335,10 +366,12 @@ class Script {
         if (last && last.end === this.i - redirect.length && REDIRECT_FD.test(last.raw)) words.pop();
         this.blanks();
         const target = this.word();
+        if (redirect.startsWith("<")) ownStdin = true;
         if (redirect === "<<<") hereStrings.push(target);
         else if (redirect === "<<" || redirect === "<<-") {
           this.heredocs.push({
-            delimiter: target.text.replace(/[\x01\x02]/g, ""),
+            // With CRLF lines the shell takes the carriage return into the delimiter.
+            delimiter: target.text.replace(/[\x01\x02]/g, "") + (this.s[this.i] === "\r" ? "\r" : ""),
             stripTabs: redirect === "<<-",
             expands: target.raw === target.text.replace(/[\x01\x02]/g, ""),
             owner,
@@ -358,7 +391,9 @@ class Script {
       }
       words.push(word);
     }
-    owner.runsStdin = this.check(words);
+    // Redirects alone belong to the compound command before them: `{ bash; } <<EOF`.
+    owner.runsStdin = this.check(words) || (words.length === 0 && this.stdinShell);
+    if (owner.runsStdin && !ownStdin) this.stdinShell = true;
     if (owner.runsStdin) for (const w of hereStrings) this.script(w.text);
     return null;
   }
@@ -408,7 +443,7 @@ class Script {
     }
     this.word();
     this.lines();
-    if (!this.accept(/in(?=[ \t\n\r;]|$)/y)) return;
+    if (!this.accept(/in(?=[ \t\n;]|\r\n|$)/y)) return;
     for (;;) {
       this.blanks();
       if (this.i >= this.s.length || this.s[this.i] === ";" || this.s[this.i] === "#" || this.atNewline()) return;
@@ -476,7 +511,7 @@ class Script {
     const add = (value: string) => { text += value; shape += "_"; };
     for (;;) {
       const c = this.s[this.i];
-      if (c === undefined || " \t\n\r;&|)".includes(c)) break;
+      if (c === undefined || " \t\n;&|)".includes(c) || this.atNewline()) break;
       if (c === "<" || c === ">") {
         if (this.s[this.i + 1] !== "(") break;
         add(this.processSubstitution());
@@ -673,15 +708,19 @@ class Script {
 
   private heredocBody(h: Heredoc): void {
     const start = this.i;
+    let missedByCr = false;
     for (;;) {
-      if (this.i >= this.s.length) throw new Held(null);
       const from = this.i;
+      // A delimiter line that only a carriage return spoils: the shell reads on to the end.
+      if (from >= this.s.length && !missedByCr) throw new Held(null);
       const nl = this.s.indexOf("\n", from);
       const end = nl === -1 ? this.s.length : nl;
-      let line = this.s.slice(from, end).replace(/\r$/, "");
+      let line = this.s.slice(from, end);
       if (h.stripTabs) line = line.replace(/^\t+/, "");
       this.i = nl === -1 ? end : end + 1;
-      if (line !== h.delimiter) continue;
+      if (line === `${h.delimiter}\r`) missedByCr = true;
+      const ended = from >= this.s.length || (nl === -1 && `${line}\r` === h.delimiter);
+      if (line !== h.delimiter && !ended) continue;
       const body = this.s.slice(start, from);
       const text = h.expands ? this.nested(() => new Script(body, this.depth).quotedText(null)) : body;
       if (h.owner.runsStdin) this.script(text);
@@ -689,9 +728,9 @@ class Script {
     }
   }
 
-  /** Check text that a command runs as shell code. */
-  private script(text: string): void {
-    this.nested(() => new Script(text, this.depth).run());
+  /** Check text that a command runs as shell code. True when a shell in it reads the command's stdin. */
+  private script(text: string): boolean {
+    return this.nested(() => new Script(text, this.depth).run());
   }
 
   /**
@@ -721,26 +760,26 @@ class Script {
     if (wrapper) {
       const { options, rest } = parseOptions(args, wrapper);
       if (options.some(([o]) => wrapper.query?.includes(o))) return false;
+      const login = (name === "sudo" || name === "doas") && options.some(([o]) => ["s", "i", "--shell", "--login"].includes(o));
+      if (login && rest.length === 0 && !more) return true;
       return this.check(rest.slice(wrapper.operands ?? 0), more);
     }
-    if (name === "su") return this.checkSu(args);
+    if (name === "su") return this.checkSu(args, more);
     if (SHELL_EXECS.has(name)) return this.checkShell(args, more);
-    if (RAFTER_EXECS.has(name)) return this.checkRafter(args);
+    if (RAFTER_EXECS.has(name)) return this.checkRafter(args, more);
     if (PACKAGE_RUNNERS.has(name) || name === "npm") return this.checkRunner(name, args, more);
 
     switch (name) {
       case "env": {
-        const { options, rest } = parseOptions(args, { short: "uCSP", long: ["--unset", "--chdir", "--split-string"] });
+        const { options, rest } = parseOptions(args, { short: "uCSPa", long: ["--unset", "--chdir", "--split-string", "--argv0"] });
         const split = options.find(([o]) => o === "S" || o === "--split-string")?.[1];
         if (!split) return this.check(rest, more);
-        this.script(joined([split, ...rest]));
-        return false;
+        return this.script(joined([split, ...rest]));
       }
       case "eval": {
         const dynamic = args.find((a) => a.text.includes(MARK));
         if (dynamic) hold(dynamic);
-        this.script(joined(args));
-        return false;
+        return this.script(joined(args));
       }
       case "source":
       case ".": {
@@ -760,9 +799,12 @@ class Script {
           else if (a.text.includes(MARK)) hold(a);
         }
         return false;
-      case "watch":
-        this.script(joined(parseOptions(args, { short: "nq", long: ["--interval", "--equexit"] }).rest));
+      case "watch": {
+        const { rest } = parseOptions(args, { short: "nq", long: ["--interval", "--equexit"] });
+        if (rest.length === 0 && more) throw new Held("xargs");
+        this.script(joined(rest));
         return false;
+      }
       case "xargs":
         return this.checkXargs(args);
       case "find":
@@ -771,15 +813,15 @@ class Script {
       case "ssh": {
         const spec = { short: "BbcDEeFIiJLlmOoPpQRSWw" };
         const command = parseOptions(parseOptions(args, spec).rest.slice(1), spec).rest;
-        if (command.length === 0) return true;
-        this.script(joined(command));
-        return false;
+        if (command.length === 0 && more) throw new Held("xargs");
+        return command.length === 0 || this.script(joined(command));
       }
     }
 
     for (const interpreter of INTERPRETERS) {
       if (!interpreter.name.test(name)) continue;
-      for (const [option, value] of parseOptions(args, interpreter.spec).options) {
+      for (const [option, value] of parseOptions(name.startsWith("node") ? nodeArgs(args) : args, interpreter.spec).options) {
+        if (!value && more && interpreter.code.includes(option)) throw new Held("xargs");
         if (value && interpreter.code.includes(option) && value.text.includes(MARK) &&
             value.text.replace(MARKED, "").trim() === "") hold(value);
       }
@@ -789,7 +831,7 @@ class Script {
     // `docker exec app sh -c "…"`: a shell handed to a command we do not know.
     if (TEXT_EXECS.has(name)) return false;
     const shell = args.findIndex((a) => a.raw === a.text && a.text !== "su" && SHELL_EXECS.has(execName(a.text)));
-    return shell !== -1 && this.check(args.slice(shell), more);
+    return shell !== -1 && this.check(args.slice(shell), more) && FORWARDERS.has(name);
   }
 
   private checkShell(args: Word[], more: boolean): boolean {
@@ -799,7 +841,7 @@ class Script {
     for (;;) {
       const { options, rest } = parseOptions(words, { short: "oO", long: ["--rcfile", "--init-file"] });
       for (const [option, value] of options) {
-        if (option === "--command" && value) { this.script(value.text); return false; }
+        if (option === "--command" && value) return this.script(value.text);
         if (option === "c" || option === "--command") command = true;
         if (option === "s") stdin = true;
       }
@@ -808,39 +850,44 @@ class Script {
       if (!words[0]?.text.startsWith("+")) break;
       words = words.slice(/^\+[A-Za-z]*[oO]$/.test(words[0].text) ? 2 : 1);
     }
-    if (!command) return stdin || words.length === 0;
-    if (words.length > 0) this.script(words[0].text);
-    else if (more) throw new Held("xargs");
-    return false;
+    const [first] = words;
+    if (!command) {
+      if (stdin) return true;
+      if (first?.filled) hold(first);
+      if (!first && more) throw new Held("xargs");
+      return !first || STDIN_FILES.has(first.text);
+    }
+    if (!first && more) throw new Held("xargs");
+    return first !== undefined && this.script(first.text);
   }
 
-  private checkSu(args: Word[]): boolean {
+  private checkSu(args: Word[], more: boolean): boolean {
     const { options } = parseOptions(args, {
       short: "csgGw",
       long: ["--command", "--session-command", "--shell", "--group", "--supp-group"],
       permute: true,
     });
     let command = false;
+    let readsStdin = false;
     for (const [option, value] of options) {
-      if (!value) continue;
       if (option === "c" || option === "--command" || option === "--session-command") {
+        if (!value && more) throw new Held("xargs");
         command = true;
-        this.script(value.text);
-      } else if ((option === "s" || option === "--shell") && !isLiteral(value)) hold(value);
+        if (value) readsStdin = this.script(value.text);
+      } else if (value && (option === "s" || option === "--shell") && !isLiteral(value)) hold(value);
     }
-    return !command;
+    return !command || readsStdin;
   }
 
   /** `rafter agent exec` runs its operand: one word is a script, several are an argv. */
-  private checkRafter(args: Word[]): boolean {
+  private checkRafter(args: Word[], more: boolean): boolean {
     const end = args.findIndex((a) => a.text === "--");
     const before = (end === -1 ? args : args.slice(0, end)).filter((a) => !a.text.startsWith("-"));
     if (before[0]?.text !== "agent" || before[1]?.text !== "exec") return false;
     if (args.slice(0, end === -1 ? args.length : end).some((a) => a.raw === "--dry-run")) return false;
     const operands = [...before.slice(2), ...(end === -1 ? [] : args.slice(end + 1))];
-    if (operands.length !== 1) return this.check(operands);
-    this.script(operands[0].text);
-    return false;
+    if (operands.length !== 1 || more) return this.check(operands, more);
+    return this.script(operands[0].text);
   }
 
   private checkRunner(name: string, args: Word[], more: boolean): boolean {
@@ -854,13 +901,14 @@ class Script {
       if (at === -1 || !onlyOptions) return false;
       words = args.slice(at + 1);
     }
-    const { options, rest } = parseOptions(words, { short: "pc", long: ["--package", "--call"] });
+    const npm = name === "npm" || name === "npx";
+    const { options, rest } = parseOptions(words, {
+      short: npm ? "pcw" : "pc",
+      long: ["--package", "--call", ...(npm ? ["--workspace", "--cache", "--prefix", "--registry", "--userconfig", "--loglevel"] : [])],
+    });
     const call = options.find(([o]) => o === "c" || o === "--call")?.[1];
-    if (call) {
-      this.script(call.text);
-      return false;
-    }
-    if (rest.length > 0 && RAFTER_PACKAGE.test(rest[0].text.toLowerCase())) return this.checkRafter(rest.slice(1));
+    if (call) return this.script(call.text);
+    if (rest.length > 0 && RAFTER_PACKAGE.test(rest[0].text.toLowerCase())) return this.checkRafter(rest.slice(1), more);
     return this.check(rest, more);
   }
 
@@ -896,6 +944,6 @@ class Script {
 function fillIn(words: Word[], placeholder: string): Word[] {
   if (placeholder === "") return words;
   return words.map((w) => w.text.includes(placeholder)
-    ? { ...w, text: w.text.split(placeholder).join(mark(placeholder)) }
+    ? { ...w, filled: true, text: w.text.split(placeholder).join(mark(placeholder)) }
     : w);
 }

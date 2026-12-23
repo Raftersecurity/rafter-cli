@@ -198,3 +198,11 @@ export function readsAsOff(value: unknown): boolean {
   if (value === null || value === 0) return true;
   return typeof value === "string" && ["", "false", "off", "no", "0"].includes(value.trim().toLowerCase());
 }
+
+/** yes, no, on and off are booleans to PyYAML and strings to js-yaml: read them the same way in both. */
+export function yamlBoolean(value: unknown): unknown {
+  if (typeof value !== "string") return value;
+  const word = value.trim().toLowerCase();
+  if (["true", "yes", "on"].includes(word)) return true;
+  return ["false", "no", "off"].includes(word) ? false : value;
+}

@@ -3,7 +3,7 @@ import path from "path";
 import crypto from "crypto";
 import { execSync } from "child_process";
 import yaml from "js-yaml";
-import { readsAsOff } from "./config-schema.js";
+import { readsAsOff, yamlBoolean } from "./config-schema.js";
 
 export interface PolicyCustomPattern {
   name: string;
@@ -213,7 +213,7 @@ function mapPolicy(raw: Record<string, any>): PolicyFile {
       policy.commandPolicy.allowedPatterns = raw.command_policy.allowed_patterns;
     }
     if (raw.command_policy.strict !== undefined) {
-      policy.commandPolicy.strict = raw.command_policy.strict;
+      policy.commandPolicy.strict = yamlBoolean(raw.command_policy.strict) as boolean;
     }
   }
 

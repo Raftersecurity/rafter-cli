@@ -231,6 +231,15 @@ def reads_as_off(value: object) -> bool:
     return isinstance(value, str) and value.strip().lower() in ("", "false", "off", "no", "0")
 
 
+def yaml_boolean(value: object) -> object:
+    """yes, no, on and off are booleans to PyYAML and strings to js-yaml: read
+    them the same way in both."""
+    word = value.strip().lower() if isinstance(value, str) else None
+    if word in ("true", "yes", "on"):
+        return True
+    return False if word in ("false", "no", "off") else value
+
+
 def get_default_config() -> RafterConfig:
     return RafterConfig()
 

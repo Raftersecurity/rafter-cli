@@ -1694,16 +1694,16 @@ Precedence: policy file overrides `~/.rafter/config.json`. Arrays replace, not a
 
 *Held for approval:*
 - A variable, parameter expansion, command or process substitution, arithmetic, glob, brace list or `$'\…'` escape anywhere in the program word, even when only part of the word is dynamic (`$(npm bin)/eslint`, `./$tool`).
-- The same behind assignments, redirects, compound commands (`if`, loops, `case`, functions, groups, subshells), command and process substitutions, and the commands that run another: `sudo`, `doas`, `env`, `command`, `builtin`, `exec`, `nohup`, `time`, `timeout`, `nice`, `ionice`, `chrt`, `stdbuf`, `setsid`, `strace`, `unbuffer`, `sshpass`, `watch`, `xargs`, `find -exec`, `ssh host …`, a shell's `-c`, `su -c`, `eval`, `trap`, `alias`, `npx`/`bunx`/`pnpx`, `npm|pnpm|yarn|bun exec|dlx|x`, `rafter agent exec`, and a here-document or here-string read by a shell.
+- The same behind assignments, redirects, compound commands (`if`, loops, `case`, functions, groups, subshells), command and process substitutions, and the commands that run another: `sudo`, `doas`, `env`, `command`, `builtin`, `exec`, `nohup`, `time`, `timeout`, `nice`, `ionice`, `chrt`, `stdbuf`, `setsid`, `strace`, `unbuffer`, `sshpass`, `watch`, `xargs`, `find -exec`, `ssh host …`, a shell's `-c`, `su -c`, `eval`, `trap`, `alias`, `npx`/`bunx`/`pnpx`, `npm|pnpm|yarn|bun exec|dlx|x`, `rafter agent exec`, and a here-document or here-string read directly by a shell, also inside a group or over `ssh`, `docker exec` and the like.
 - `eval` with any dynamic argument, `source` or `.` of a dynamic path, and `-c`/`-e` (Python, Perl, Ruby, Node, PHP `-r`) whose whole code is an expansion.
-- A program or script that `xargs` or `find` fills in at run time (`xargs -I{} {}`, `xargs sh -c`).
+- A program, or a shell's script, that `xargs` or `find` fills in at run time (`xargs -I{} {}`, `xargs sh -c`, `find … -exec sh {} \;`).
 - A command that does not parse: an unbalanced quote, parenthesis or here-document.
 
 *Not held:* a literal program with dynamic arguments (`ls "$dir"`, `git log $rev`, `npm run "$task"`), and `command -v "$tool"`, which runs nothing.
 
 *Outcome:* the ordinary approval path. The hook asks or denies with the approval message, `agent exec` prompts at a terminal, and `--dry-run` exits `2`. The risk is reported as `high`, the rule is `commandPolicy.strict`, and the reason names the dynamic word. A command that is critical or matches `blocked_patterns` is still blocked. `allowed_patterns` does not bypass strict mode: a pattern vouches for the text it matched, and here the text does not say what will run. `rafter policy export --format codex` can only note the setting in a comment, because Codex rules are patterns.
 
-*Merging:* a project policy can turn strict mode on, never off; a project's `false` over a global `true` is ignored with a warning, unless the global config sets `agent.commandPolicy.allowProjectOverride: true`, in which case the project's value replaces it. A value that is not a boolean is refused with a warning: `null`, `0`, `""`, `"false"`, `"off"` and `"no"` count as not set, and anything else (`"true"`, `"yes"`, `1`, a typo) turns strict mode on.
+*Merging:* a project policy can turn strict mode on, never off; a project's `false` over a global `true` is ignored with a warning, unless the global config sets `agent.commandPolicy.allowProjectOverride: true`, in which case the project's value replaces it. In a policy file, `yes`, `no`, `on` and `off` are booleans too, quoted or not. Any other value that is not a boolean is refused with a warning: `null`, `0` and `""` count as not set, as do `"false"`, `"off"` and `"no"` in `~/.rafter/config.json`, and anything else (`1`, a typo) turns strict mode on.
 
 **Docs validation rules:**
 - Each entry must have exactly one of `path` or `url` — both or neither is skipped with a warning.

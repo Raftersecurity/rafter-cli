@@ -42,8 +42,8 @@ function strictReason(finding: StrictFinding): string {
       "Fix its quoting, or have the user approve it.";
   }
   // The reason is logged, and a substitution can carry a credential.
-  const word = new RegexScanner().redact(finding.word).replace(/[\x00-\x1f\x7f]+/g, " ");
-  const shown = word.length > 60 ? word.slice(0, 60) + "..." : word;
+  const word = [...new RegexScanner().redact(finding.word).replace(/[\x00-\x1f\x7f]+/g, " ")];
+  const shown = word.slice(0, 60).join("") + (word.length > 60 ? "..." : "");
   return `Strict mode: what runs depends on ${shown}, which is not written out. ` +
     "Write the program out literally, or have the user approve the command.";
 }

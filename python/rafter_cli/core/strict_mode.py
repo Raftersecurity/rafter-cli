@@ -67,6 +67,8 @@ class _Word:
     #: Whether the word spells characters with `$'…'` escapes.
     escapes: bool
     end: int
+    #: Whether xargs or find puts a run-time value in it.
+    filled: bool = False
 
 
 @dataclass
@@ -86,7 +88,7 @@ class _Heredoc:
 
 
 _NAME = r"[A-Za-z_][A-Za-z0-9_]*"
-_WORD_END = r"(?=[ \t\n\r;&|)]|\Z)"
+_WORD_END = r"(?=[ \t\n;&|)<>]|\r\n|\Z)"
 _ASSIGNMENT = re.compile(rf"{_NAME}(?:\[(?:\x01[^\x02]*\x02|[^\]\x01])*\])?\+?=")
 _ARRAY_ASSIGNMENT = re.compile(rf"{_NAME}\+?=\Z")
 _REDIRECT = re.compile(r"&>>?|<<<|<<-?|<>|<&|<(?!\()|>>|>\||>&|>(?!\()")
@@ -95,7 +97,7 @@ _FUNCTION_PARENS = re.compile(r"\([ \t]*\)")
 _COPROC_NAME = re.compile(rf"[ \t]+{_NAME}(?=[ \t]+[{{(])")
 _TEST_END = re.compile(r"\]\]" + _WORD_END)
 _CASE_END = re.compile(r"esac" + _WORD_END)
-_LOOP_IN = re.compile(r"in(?=[ \t\n\r;]|\Z)")
+_LOOP_IN = re.compile(r"in(?=[ \t\n;]|\r\n|\Z)")
 _VARIABLE = re.compile(rf"\$(?:[=~^+]?{_NAME}|[0-9@*#?$!-])")
 
 # Reserved words a command follows directly.
@@ -110,6 +112,8 @@ class _Options:
     short: str = ""
     #: Short options whose value can only be attached.
     attached: str = ""
+    #: Short options that take only digits, and only attached: perl's -l and -0.
+    digits: str = ""
     long: tuple[str, ...] = ()
     #: Whether options may follow operands.
     permute: bool = False
@@ -126,12 +130,12 @@ class _Wrapper(_Options):
 # Commands that run the command after them, with the options that take a value.
 _WRAPPERS: dict[str, _Wrapper] = {
     "sudo": _Wrapper(
-        short="ugpCcDRrTtUh",
+        short="ugpCcDRrTtUha",
         long=("--user", "--group", "--prompt", "--close-from", "--chdir", "--chroot", "--role", "--type",
-              "--command-timeout", "--other-user", "--host"),
+              "--command-timeout", "--other-user", "--host", "--auth-type"),
         query=("e", "--edit", "l", "--list", "v", "--validate"),
     ),
-    "doas": _Wrapper(short="uC"),
+    "doas": _Wrapper(short="uCa"),
     "nohup": _Wrapper(),
     "setsid": _Wrapper(),
     "unbuffer": _Wrapper(),
@@ -146,21 +150,28 @@ _WRAPPERS: dict[str, _Wrapper] = {
     "ionice": _Wrapper(short="cnpPu", long=("--class", "--classdata", "--pid", "--pgid", "--uid"), query=("p", "P", "u")),
     "chrt": _Wrapper(short="TPD", operands=1, query=("p", "--pid", "m", "--max")),
     "stdbuf": _Wrapper(short="ioe", long=("--input", "--output", "--error")),
-    "strace": _Wrapper(short="eopsEabIOSuPUX", query=("p",)),
+    "strace": _Wrapper(
+        short="eopsEabIOSuPUX",
+        long=("--output", "--trace", "--expr", "--abbrev", "--verbose", "--raw", "--signal", "--status", "--read", "--write",
+              "--fault", "--inject", "--kvm", "--columns", "--summary-sort-by", "--summary-syscall-overhead", "--user", "--env",
+              "--trace-path", "--string-limit", "--attach", "--interruptible"),
+        query=("p",),
+    ),
     "sshpass": _Wrapper(short="pfdP"),
 }
 
 # Interpreters that run a string, with the options that carry it.
 _INTERPRETERS: tuple[tuple[re.Pattern[str], tuple[str, ...], _Options], ...] = (
     (re.compile(r"python[0-9.]*\Z"), ("c",), _Options(short="cWX", attached="m")),
-    (re.compile(r"perl\Z"), ("e", "E"), _Options(short="eEI", attached="iMmlF0")),
-    (re.compile(r"ruby\Z"), ("e",), _Options(short="eIr", attached="iKEFl0")),
+    (re.compile(r"perl\Z"), ("e", "E"), _Options(short="eEI", attached="iMmF", digits="l0")),
+    (re.compile(r"ruby\Z"), ("e",), _Options(short="eIrC", attached="iKEF", digits="0")),
     (re.compile(r"node(?:js)?\Z"), ("e", "p", "--eval", "--print"),
-     _Options(short="epr", long=("--eval", "--print", "--require", "--import"))),
+     _Options(short="eprC", long=("--eval", "--print", "--require", "--import", "--loader", "--experimental-loader",
+                                   "--conditions"))),
     (re.compile(r"php\Z"), ("r",), _Options(short="rdc")),
 )
 
-_ENV_OPTIONS = _Options(short="uCSP", long=("--unset", "--chdir", "--split-string"))
+_ENV_OPTIONS = _Options(short="uCSPa", long=("--unset", "--chdir", "--split-string", "--argv0"))
 _WATCH_OPTIONS = _Options(short="nq", long=("--interval", "--equexit"))
 _SSH_OPTIONS = _Options(short="BbcDEeFIiJLlmOoPpQRSWw")
 _SHELL_OPTIONS = _Options(short="oO", long=("--rcfile", "--init-file"))
@@ -170,11 +181,24 @@ _SU_OPTIONS = _Options(
     permute=True,
 )
 _RUNNER_OPTIONS = _Options(short="pc", long=("--package", "--call"))
+_NPM_RUNNER_OPTIONS = _Options(
+    short="pcw",
+    long=(*_RUNNER_OPTIONS.long, "--workspace", "--cache", "--prefix", "--registry", "--userconfig", "--loglevel"),
+)
 _XARGS_OPTIONS = _Options(
     short="adEILnPsJR",
     attached="eil",
     long=("--arg-file", "--delimiter", "--max-args", "--max-procs", "--max-chars", "--process-slot-var"),
 )
+
+# Script names with which a shell reads its commands from stdin.
+_STDIN_FILES = {"-", "/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"}
+
+# Commands that hand their stdin to the shell in their arguments.
+_FORWARDERS = {
+    "docker", "podman", "nerdctl", "docker-compose", "podman-compose", "kubectl", "oc", "lxc", "incus", "vagrant",
+    "chroot", "nsenter", "unshare", "flock", "systemd-run", "runuser", "setpriv", "gosu", "pkexec", "bwrap", "firejail",
+}
 
 _FIND_EXECS = {"-exec", "-execdir", "-ok", "-okdir"}
 _RUN_SUBCOMMANDS = {"dlx", "exec", "x"}
@@ -241,7 +265,11 @@ def _parse_options(args: list[_Word], spec: _Options) -> tuple[list[tuple[str, _
                 options.append((name, None))
             k += 1
             continue
+        digits_of = False
         for j in range(1, len(t)):
+            if digits_of and t[j] in "0123456789":
+                continue
+            digits_of = t[j] in spec.digits
             if t[j] in spec.short:
                 if j + 1 < len(t):
                     options.append((t[j], replace(args[k], text=t[j + 1:])))
@@ -256,6 +284,17 @@ def _parse_options(args: list[_Word], spec: _Options) -> tuple[list[tuple[str, _
     return options, [*operands, *args[k:]]
 
 
+def _node_args(args: list[_Word]) -> list[_Word]:
+    """node's `-p` takes no value before another option, and `-pe` is both."""
+    out = []
+    for k, a in enumerate(args):
+        if a.text == "-pe":
+            out.append(replace(a, text="-e"))
+        elif a.text not in ("-p", "--print") or not (k + 1 < len(args) and args[k + 1].text.startswith("-")):
+            out.append(a)
+    return out
+
+
 def _joined(words: list[_Word]) -> str:
     return " ".join(w.text for w in words)
 
@@ -265,7 +304,7 @@ def _fill_in(words: list[_Word], placeholder: str) -> list[_Word]:
     if not placeholder:
         return words
     return [
-        replace(w, text=w.text.replace(placeholder, _mark(placeholder))) if placeholder in w.text else w
+        replace(w, filled=True, text=w.text.replace(placeholder, _mark(placeholder))) if placeholder in w.text else w
         for w in words
     ]
 
@@ -276,12 +315,16 @@ class _Script:
         self.i = 0
         self.depth = depth
         self.heredocs: list[_Heredoc] = []
+        #: Whether a shell in the text reads its commands from the stdin the text is given.
+        self.stdin_shell = False
 
-    def run(self) -> None:
-        """Check every command in the text."""
+    def run(self) -> bool:
+        """Check every command in the text. True when one is a shell that reads
+        the text's stdin."""
         self._list(None)
         if self.heredocs:
             raise _Held(None)
+        return self.stdin_shell
 
     @contextmanager
     def _nested(self):
@@ -308,12 +351,11 @@ class _Script:
 
     def _continuation(self) -> int:
         """Length of the line continuation at the cursor, or 0."""
-        if self._at(1) == "\n":
-            return 2
-        return 3 if self._at(1) == "\r" and self._at(2) == "\n" else 0
+        return 2 if self._at(1) == "\n" else 0
 
     def _at_newline(self) -> bool:
-        return self._at() in ("\n", "\r")
+        """A carriage return ends a line only before a line feed; elsewhere it is part of a word."""
+        return self._at() == "\n" or (self._at() == "\r" and self._at(1) == "\n")
 
     def _lines(self) -> None:
         """Skip blanks, newlines (with the here-documents they start) and comments."""
@@ -327,7 +369,7 @@ class _Script:
                 return
 
     def _newline(self) -> None:
-        if self._at() == "\r" and self._at(1) == "\n":
+        if self._at() == "\r":
             self.i += 1
         self.i += 1
         pending, self.heredocs = self.heredocs, []
@@ -390,6 +432,7 @@ class _Script:
         words: list[_Word] = []
         owner = _Owner()
         here_strings: list[_Word] = []
+        own_stdin = False
         while True:
             self._blanks()
             c = self._at()
@@ -404,12 +447,15 @@ class _Script:
                     words.pop()
                 self._blanks()
                 target = self._word()
+                if redirect.startswith("<"):
+                    own_stdin = True
                 if redirect == "<<<":
                     here_strings.append(target)
                 elif redirect in ("<<", "<<-"):
                     delimiter = _MARKS.sub("", target.text)
                     self.heredocs.append(_Heredoc(
-                        delimiter=delimiter,
+                        # With CRLF lines the shell takes the carriage return into the delimiter.
+                        delimiter=delimiter + ("\r" if self._at() == "\r" else ""),
                         strip_tabs=redirect == "<<-",
                         expands=target.raw == delimiter,
                         owner=owner,
@@ -427,7 +473,10 @@ class _Script:
                 if self._keyword(word.text):
                     return False
             words.append(word)
-        owner.runs_stdin = self._check(words)
+        # Redirects alone belong to the compound command before them: `{ bash; } <<EOF`.
+        owner.runs_stdin = self._check(words) or (not words and self.stdin_shell)
+        if owner.runs_stdin and not own_stdin:
+            self.stdin_shell = True
         if owner.runs_stdin:
             for w in here_strings:
                 self._script(w.text)
@@ -553,7 +602,7 @@ class _Script:
         escapes = False
         while True:
             c = self._at()
-            if c == "" or c in " \t\n\r;&|)":
+            if c == "" or c in " \t\n;&|)" or self._at_newline():
                 break
             quoted = None
             if c in ("<", ">"):
@@ -785,17 +834,22 @@ class _Script:
 
     def _heredoc_body(self, h: _Heredoc) -> None:
         start = self.i
+        missed_by_cr = False
         while True:
-            if self.i >= len(self.s):
-                raise _Held(None)
             begin = self.i
+            # A delimiter line that only a carriage return spoils: the shell reads on to the end.
+            if begin >= len(self.s) and not missed_by_cr:
+                raise _Held(None)
             nl = self.s.find("\n", begin)
             end = len(self.s) if nl == -1 else nl
-            line = self.s[begin:end].removesuffix("\r")
+            line = self.s[begin:end]
             if h.strip_tabs:
                 line = line.lstrip("\t")
             self.i = end if nl == -1 else end + 1
-            if line != h.delimiter:
+            if line == h.delimiter + "\r":
+                missed_by_cr = True
+            ended = begin >= len(self.s) or (nl == -1 and line + "\r" == h.delimiter)
+            if line != h.delimiter and not ended:
                 continue
             text = self.s[start:begin]
             if h.expands:
@@ -805,10 +859,12 @@ class _Script:
                 self._script(text)
             return
 
-    def _script(self, text: str) -> None:
-        """Check text that a command runs as shell code."""
+    def _script(self, text: str) -> bool:
+        """Check text that a command runs as shell code. True when a shell in it
+        reads the command's stdin."""
         with self._nested():
-            _Script(text, self.depth).run()
+            reads_stdin = _Script(text, self.depth).run()
+        return reads_stdin
 
     def _check(self, words: list[_Word], more: bool = False) -> bool:
         """Hold the command when the program these words run is not literal.
@@ -837,13 +893,16 @@ class _Script:
             options, rest = _parse_options(args, wrapper)
             if any(o in wrapper.query for o, _ in options):
                 return False
+            login = name in ("sudo", "doas") and any(o in ("s", "i", "--shell", "--login") for o, _ in options)
+            if login and not rest and not more:
+                return True
             return self._check(rest[wrapper.operands:], more)
         if name == "su":
-            return self._check_su(args)
+            return self._check_su(args, more)
         if name in _SHELL_EXECS:
             return self._check_shell(args, more)
         if name in _RAFTER_EXECS:
-            return self._check_rafter(args)
+            return self._check_rafter(args, more)
         if name in _PACKAGE_RUNNERS or name == "npm":
             return self._check_runner(name, args, more)
 
@@ -852,14 +911,12 @@ class _Script:
             split = next((v for o, v in options if o in ("S", "--split-string")), None)
             if split is None:
                 return self._check(rest, more)
-            self._script(_joined([split, *rest]))
-            return False
+            return self._script(_joined([split, *rest]))
         if name == "eval":
             for a in args:
                 if _MARK in a.text:
                     raise _Held(a.raw)
-            self._script(_joined(args))
-            return False
+            return self._script(_joined(args))
         if name in ("source", "."):
             operands = args[1:] if args and args[0].text == "--" else args
             if operands and not _is_literal(operands[0]):
@@ -879,7 +936,10 @@ class _Script:
                     raise _Held(a.raw)
             return False
         if name == "watch":
-            self._script(_joined(_parse_options(args, _WATCH_OPTIONS)[1]))
+            rest = _parse_options(args, _WATCH_OPTIONS)[1]
+            if not rest and more:
+                raise _Held("xargs")
+            self._script(_joined(rest))
             return False
         if name == "xargs":
             return self._check_xargs(args)
@@ -889,15 +949,16 @@ class _Script:
         if name == "ssh":
             host = _parse_options(args, _SSH_OPTIONS)[1]
             command = _parse_options(host[1:], _SSH_OPTIONS)[1]
-            if not command:
-                return True
-            self._script(_joined(command))
-            return False
+            if not command and more:
+                raise _Held("xargs")
+            return not command or self._script(_joined(command))
 
         for pattern, code, spec in _INTERPRETERS:
             if not pattern.match(name):
                 continue
-            for option, value in _parse_options(args, spec)[0]:
+            for option, value in _parse_options(_node_args(args) if name.startswith("node") else args, spec)[0]:
+                if value is None and more and option in code:
+                    raise _Held("xargs")
                 if value and option in code and _MARK in value.text and not _MARKED.sub("", value.text).strip(" \t\n\r"):
                     raise _Held(value.raw)
             return False
@@ -907,7 +968,7 @@ class _Script:
             return False
         for j, a in enumerate(args):
             if a.raw == a.text and a.text != "su" and _exec_name(a.text) in _SHELL_EXECS:
-                return self._check(args[j:], more)
+                return self._check(args[j:], more) and name in _FORWARDERS
         return False
 
     def _check_shell(self, args: list[_Word], more: bool) -> bool:
@@ -917,8 +978,7 @@ class _Script:
             options, words = _parse_options(words, _SHELL_OPTIONS)
             for option, value in options:
                 if option == "--command" and value:
-                    self._script(value.text)
-                    return False
+                    return self._script(value.text)
                 if option in ("c", "--command"):
                     command = True
                 if option == "s":
@@ -927,27 +987,33 @@ class _Script:
             if not words or not words[0].text.startswith("+"):
                 break
             words = words[2 if re.match(r"\+[A-Za-z]*[oO]\Z", words[0].text) else 1:]
+        first = words[0] if words else None
         if not command:
-            return stdin or not words
-        if words:
-            self._script(words[0].text)
-        elif more:
+            if stdin:
+                return True
+            if first and first.filled:
+                raise _Held(first.raw)
+            if not first and more:
+                raise _Held("xargs")
+            return first is None or first.text in _STDIN_FILES
+        if not first and more:
             raise _Held("xargs")
-        return False
+        return first is not None and self._script(first.text)
 
-    def _check_su(self, args: list[_Word]) -> bool:
-        command = False
+    def _check_su(self, args: list[_Word], more: bool) -> bool:
+        command = reads_stdin = False
         for option, value in _parse_options(args, _SU_OPTIONS)[0]:
-            if value is None:
-                continue
             if option in ("c", "--command", "--session-command"):
+                if value is None and more:
+                    raise _Held("xargs")
                 command = True
-                self._script(value.text)
-            elif option in ("s", "--shell") and not _is_literal(value):
+                if value is not None:
+                    reads_stdin = self._script(value.text)
+            elif value is not None and option in ("s", "--shell") and not _is_literal(value):
                 raise _Held(value.raw)
-        return not command
+        return not command or reads_stdin
 
-    def _check_rafter(self, args: list[_Word]) -> bool:
+    def _check_rafter(self, args: list[_Word], more: bool) -> bool:
         """``rafter agent exec`` runs its operand: one word is a script, several are an argv."""
         end = next((j for j, a in enumerate(args) if a.text == "--"), len(args))
         before = [a for a in args[:end] if not a.text.startswith("-")]
@@ -956,10 +1022,9 @@ class _Script:
         if any(a.raw == "--dry-run" for a in args[:end]):
             return False
         operands = [*before[2:], *args[end + 1:]]
-        if len(operands) != 1:
-            return self._check(operands)
-        self._script(operands[0].text)
-        return False
+        if len(operands) != 1 or more:
+            return self._check(operands, more)
+        return self._script(operands[0].text)
 
     def _check_runner(self, name: str, args: list[_Word], more: bool) -> bool:
         words = args
@@ -973,13 +1038,12 @@ class _Script:
             if at == -1 or not only_options:
                 return False
             words = args[at + 1:]
-        options, rest = _parse_options(words, _RUNNER_OPTIONS)
+        options, rest = _parse_options(words, _NPM_RUNNER_OPTIONS if name in ("npm", "npx") else _RUNNER_OPTIONS)
         call = next((v for o, v in options if o in ("c", "--call")), None)
         if call:
-            self._script(call.text)
-            return False
+            return self._script(call.text)
         if rest and _RAFTER_PACKAGE.match(rest[0].text.lower()):
-            return self._check_rafter(rest[1:])
+            return self._check_rafter(rest[1:], more)
         return self._check(rest, more)
 
     def _check_xargs(self, args: list[_Word]) -> bool:
