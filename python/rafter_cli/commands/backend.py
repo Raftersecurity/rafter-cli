@@ -49,7 +49,7 @@ from .commit_target import (
     target_ignored,
     whole,
 )
-from .target_report import TargetGate, is_fail_on, is_target_scan, report_target_scan, skipped_merges
+from .target_report import TargetGate, is_fail_on, is_judged_format, is_target_scan, report_target_scan, skipped_merges
 
 
 def _plus_approval_gate_enabled() -> bool:
@@ -561,7 +561,7 @@ def _do_remote_scan(
     head: "list[str] | str | None" = None,
     commit: "list[str] | None" = None,
     range_: "list[str] | str | None" = None,
-    fail_on: "str | None" = None,
+    fail_on: "list[str] | str | None" = None,
     allow_partial: bool = False,
 ) -> None:
     """Shared implementation for remote backend scan — used by both `rafter run` and `rafter scan`."""
@@ -573,6 +573,7 @@ def _do_remote_scan(
             repo, branch, provider, repo_url, quiet,
             single("--pr", pr), single("--base", base), single("--head", head), commit or None, single("--range", range_),
         )
+        fail_on = single("--fail-on", fail_on)
     except TargetError as e:
         print(str(e), file=sys.stderr)
         raise typer.Exit(code=EXIT_SCAN_NOT_FOUND)
@@ -682,6 +683,8 @@ def _do_target_scan(
             raise TargetError(f'--fail-on takes critical, high, medium, low or never, not "{fail_on}".')
         if fail_on != "never" and skip_interactive:
             raise TargetError("--fail-on needs the finished scan, so it cannot be used with --skip-interactive.")
+        if not is_judged_format(fmt):
+            raise TargetError(f'--format takes json or md with a pull request or commit scan, not "{fmt}".')
         repo, target = resolve_target(opts)
     except TargetError as e:
         print(str(e), file=sys.stderr)
@@ -739,7 +742,7 @@ def register_backend_commands(app: typer.Typer) -> None:
         head: List[str] = HEAD_OPTION,
         commit: List[str] = COMMIT_OPTION,
         range_: List[str] = RANGE_OPTION,
-        fail_on: str = FAIL_ON_OPTION,
+        fail_on: List[str] = FAIL_ON_OPTION,
         allow_partial: bool = ALLOW_PARTIAL_OPTION,
         quiet: bool = typer.Option(False, "--quiet", help="suppress status messages"),
     ):

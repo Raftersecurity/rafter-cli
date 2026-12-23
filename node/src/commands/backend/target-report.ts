@@ -35,6 +35,9 @@ export function isFailOn(level: string): boolean {
   return level === "never" || THRESHOLD.has(level);
 }
 
+/** True for a format whose result decides the exit code. */
+export const isJudgedFormat = (fmt: string) => fmt === "json" || fmt === "md";
+
 // `error` without a more precise label may be a critical finding.
 const FINDING_RANK = new Map([...THRESHOLD, ["error", 4], ["moderate", 2], ["info", 1], ["informational", 1]] as [string, number][]);
 
@@ -45,11 +48,15 @@ function severityRank(f: any): number {
   return FINDING_RANK.get(clean(level).toLowerCase()) ?? Infinity;
 }
 
+/** The other side's checks did not all finish, so this may be an old finding. */
+const isUnconfirmed = (f: any) => f?.unconfirmed === true;
+
 /**
  * A later commit can remove what an earlier one added. Code and dependency
  * findings are then gone, but a secret is still in the history.
  */
 function countsTowardGate(f: any, data: any): boolean {
+  if (isUnconfirmed(f)) return false;
   const gone = clean(f?.resolved_in) && ["range", "commits"].includes(data?.kind) && ["code", "dependency"].includes(f?.category);
   return !gone;
 }
@@ -74,6 +81,9 @@ function introducedUnclear(data: any): boolean {
   );
 }
 
+const unconfirmedIn = (data: any, field: string) => list(data?.[field]).filter(isUnconfirmed).length;
+const unconfirmedCount = (data: any) => unconfirmedIn(data, "introduced") + unconfirmedIn(data, "resolved");
+
 const isPartial = (v: any) => v?.partial !== undefined && v.partial !== false;
 const headUnits = (data: any) => list(data?.units).filter((u) => u?.role !== "base");
 
@@ -96,15 +106,16 @@ function isIncomplete(data: any): boolean {
     data.units.some((u: any) => u?.status !== "completed" || isPartial(u) || lacksScanners(u)) ||
     !list(data.comparisons).length ||
     data.comparisons.some((c: any) => c?.comparison !== "compared") ||
-    introducedUnclear(data)
+    introducedUnclear(data) ||
+    unconfirmedCount(data) > 0
   );
 }
 
-/** True when nothing was compared in full, so the scan says nothing about the change. */
+/** True when nothing was compared, not even in part, so the scan says nothing about the change. */
 function comparedNothing(data: any): boolean {
   return (
     !headUnits(data).some((u) => u?.status === "completed") ||
-    !list(data?.comparisons).some((c) => c?.comparison === "compared")
+    !list(data?.comparisons).some((c) => ["compared", "partial"].includes(c?.comparison))
   );
 }
 
@@ -161,9 +172,12 @@ export function renderTargetScan(data: any): string {
   }
 
   const incomplete = isIncomplete(data);
-  const said = (field: string) => count(data, field) ?? "unknown";
+  const said = (field: string) => {
+    const unconfirmed = unconfirmedIn(data, field);
+    return `${count(data, field) ?? "unknown"} ${field}${unconfirmed ? ` (${unconfirmed} unconfirmed)` : ""}`;
+  };
   out.push(
-    `${said("introduced")} introduced, ${said("resolved")} resolved, ${count(data, "suppressed") ?? 0} suppressed by .rafter.yml` +
+    `${said("introduced")}, ${said("resolved")}, ${count(data, "suppressed") ?? 0} suppressed by .rafter.yml` +
       `${incomplete ? " (INCOMPLETE)" : ""}.`,
     "",
     "This covers only the change. It is not a scan of the whole repository.",
@@ -196,7 +210,7 @@ export function renderTargetScan(data: any): string {
     out.push(sha ? `## Introduced in ${sha}` : "## Introduced", "");
     for (const f of findings) {
       const later = short(f?.resolved_in);
-      out.push(findingLine(f, later ? ` (resolved later in ${later})` : ""));
+      out.push(findingLine(f, later ? ` (resolved later in ${later})` : "") + (isUnconfirmed(f) ? " (unconfirmed: may be an older finding)" : ""));
     }
     out.push("");
   }
@@ -205,7 +219,7 @@ export function renderTargetScan(data: any): string {
     out.push("## Resolved", "");
     for (const f of resolved) {
       const sha = short(f?.resolved_in);
-      out.push(findingLine(f, sha ? ` (in ${sha})` : ""));
+      out.push(findingLine(f, sha ? ` (in ${sha})` : "") + (isUnconfirmed(f) ? " (unconfirmed)" : ""));
     }
     out.push("");
   }
@@ -248,11 +262,21 @@ export function reportTargetScan(data: any, fmt: string, quiet?: boolean, gate?:
     process.stdout.write(md.endsWith("\n") ? md : `${md}\n`);
   }
   if (inProgress && !gate) return EXIT_SUCCESS;
+  // Only `rafter get` comes here with another format, such as SARIF, which
+  // cannot say how complete the scan is.
+  if (!failed && !isJudgedFormat(fmt)) {
+    console.error("The exit code does not judge this result: use --format json or md for that.");
+    return EXIT_SUCCESS;
+  }
 
   const suppressed = count(data, "suppressed") ?? 0;
   if (suppressed > 0) console.error(`${suppressed} finding(s) in this change are suppressed by .rafter.yml.`);
   const merges = skippedMerges(data);
   if (merges) console.error(merges);
+  const unconfirmed = unconfirmedCount(data);
+  if (unconfirmed > 0) {
+    console.error(`${unconfirmed} finding(s) are unconfirmed: not every check finished on both sides, so older findings may look introduced or resolved.`);
+  }
 
   if (empty) {
     const code = clean(data?.error_code) || clean(data?.code);
@@ -288,7 +312,7 @@ export function reportTargetScan(data: any, fmt: string, quiet?: boolean, gate?:
   }
   if (!incomplete) return EXIT_SUCCESS;
   if (comparedNothing(data)) {
-    console.error("Nothing in this change was compared completely (exit 6).");
+    console.error("Nothing in this change was compared (exit 6).");
     return EXIT_INCOMPLETE;
   }
   if (gate?.allowPartial) return EXIT_SUCCESS;

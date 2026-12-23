@@ -327,6 +327,8 @@ describeBoth("scan targets: refused before any request, exit 2", () => {
     ["two --base", () => ({ args: ["--base", "x", "--base", "y"] }), /^--base was given more than once\.$/m],
     ["two --head", () => ({ args: ["--base", "x", "--head", "y", "--head", "z"] }), /^--head was given more than once\.$/m],
     ["two --range", () => ({ args: ["--range", "x..y", "--range", "y..z"] }), /^--range was given more than once\.$/m],
+    ["two --fail-on", () => ({ args: ["--pr", "5", "--fail-on", "high", "--fail-on", "never"] }), /^--fail-on was given more than once\.$/m],
+    ["--format sarif", () => ({ args: ["-r", "acme/app", "--pr", "5", "-f", "sarif"] }), /--format takes json or md .*, not "sarif"/],
     ["a commit that is a branch and a tag", () => ({ args: ["--commit", `${FEATURE}~0`], cwd: dir.tagged }), /is both a branch and a tag\. Pass the full SHA, or refs\/heads\/fix/],
     ["a range end that is a branch and a tag", () => ({ args: ["--range", `origin/main..${FEATURE}`], cwd: dir.tagged }), /is both a branch and a tag/],
     ["a head that is a branch and a tag", () => ({ args: ["--base", "main", "--head", FEATURE], cwd: dir.tagged }), /is both a branch and a tag/],
@@ -419,6 +421,7 @@ const B = "b".repeat(40);
 const unit = (status = "completed", partial = false) => ({ sha: A, role: "head", status, partial });
 const compared = (comparison: unknown = "compared") => ({ base: B, head: A, comparison });
 const found = (extra = {}) => ({ rule_id: "r1", severity: "warning", file_path: "a.go", line_start: 3, title: "t", introduced_in: A, ...extra });
+const unconfirmed = (extra = {}) => found({ severity: "error", unconfirmed: true, ...extra });
 const done = (extra = {}) => ({ status: "completed", partial: false, kind: "pull_request", pr_number: 5, units: [unit()], comparisons: [compared()], introduced: [], resolved: [], ...extra });
 
 describeBoth("scan targets: exit codes", () => {
@@ -452,7 +455,7 @@ describeBoth("scan targets: exit codes", () => {
     ["only missing_scanners says partial", done({ missing_scanners: ["sast"] }), [], 6, /did not finish: sast\. Do not treat this result as clean\.\nAn incomplete scan .*Pass --allow-partial to accept it\.\n$/],
     ["missing_scanners on a unit, and repeated", done({ missing_scanners: ["sast"], units: [{ ...unit(), missing_scanners: ["sast", "s\u001b[1mca"] }] }), [], 6, /did not finish: sast, s\[1mca\. .*\n.*Pass --allow-partial/],
     ["missing_scanners only on a unit", done({ units: [{ ...unit(), missing_scanners: ["sca"] }] }), [], 6, /did not finish: sca\./],
-    ["missing_scanners, nothing compared", done({ partial: true, missing_scanners: ["sast"], comparisons: [compared("partial")] }), [], 6, /did not finish: sast\. .*\nNothing in this change was compared completely \(exit 6\)\.\n$/],
+    ["missing_scanners, nothing compared", done({ partial: true, missing_scanners: ["sast"], comparisons: [compared("not_scanned")] }), [], 6, /did not finish: sast\. .*\nNothing in this change was compared \(exit 6\)\.\n$/],
     ["a partial unit", done({ units: [unit("completed", true)] }), [], 6],
     ["a unit that is not completed", done({ units: [unit(), unit("failed")] }), [], 6],
     ["no units", done({ units: undefined }), [], 6],
@@ -465,9 +468,22 @@ describeBoth("scan targets: exit codes", () => {
     ["some commits failed, allowed", done({ status: "failed", units: [unit(), unit("failed")], comparisons: [compared(), compared("not_scanned")] }), ["--allow-partial"], 0],
     ["an unknown status", done({ status: "cancelled" }), [], 6],
     ["no status", done({ status: undefined }), ["--fail-on", "high"], 6],
-    ["nothing compared, allowed", done({ comparisons: [compared("partial"), compared("not_scanned")] }), ["--allow-partial"], 6, /Nothing in this change was compared completely/],
-    ["no comparisons, allowed", done({ comparisons: undefined }), ["--fail-on", "high", "--allow-partial"], 6, /Nothing in this change was compared completely/],
-    ["no head commit completed, allowed", done({ units: [{ ...unit(), role: "base" }, unit("failed")] }), ["--allow-partial"], 6, /Nothing in this change was compared completely/],
+    ["one partial comparison", done({ comparisons: [compared("partial")] }), ["--fail-on", "high"], 6, /Pass --allow-partial to accept it/],
+    ["one partial comparison, allowed", done({ comparisons: [compared("partial")] }), ["--fail-on", "high", "--allow-partial"], 0],
+    ["one partial comparison, failing finding, allowed", done({ comparisons: [compared("partial")], introduced: [found()] }), ["--fail-on", "medium", "--allow-partial"], 1],
+    ["nothing compared, allowed", done({ comparisons: [compared("not_scanned"), compared("odd"), compared(null)] }), ["--allow-partial"], 6, /clean\.\nNothing in this change was compared \(exit 6\)\.\n$/],
+    ["no comparisons, allowed", done({ comparisons: undefined }), ["--fail-on", "high", "--allow-partial"], 6, /Nothing in this change was compared \(/],
+    ["no head commit completed, allowed", done({ units: [{ ...unit(), role: "base" }, unit("failed")] }), ["--allow-partial"], 6, /Nothing in this change was compared \(/],
+
+    ["only unconfirmed findings", done({ introduced: [unconfirmed()] }), ["--fail-on", "low"], 6, /^1 finding\(s\) are unconfirmed: .*\n.*\nAn incomplete scan .*Pass --allow-partial/],
+    ["only unconfirmed findings, no --fail-on", done({ introduced: [unconfirmed()] }), [], 6],
+    ["only unconfirmed findings, allowed", done({ introduced: [unconfirmed()] }), ["--fail-on", "low", "--allow-partial"], 0, /1 finding\(s\) are unconfirmed/],
+    ["a confirmed finding beside an unconfirmed one, allowed", done({ introduced: [unconfirmed(), found()] }), ["--fail-on", "medium", "--allow-partial"], 1, /\n1 introduced finding\(s\) at or above/],
+    ["a confirmed finding below the level, allowed", done({ introduced: [unconfirmed(), found()] }), ["--fail-on", "high", "--allow-partial"], 0],
+    ["an unconfirmed resolved finding", done({ resolved: [unconfirmed()] }), ["--fail-on", "low"], 6, /1 finding\(s\) are unconfirmed/],
+    ["unconfirmed findings, nothing compared, allowed", done({ introduced: [unconfirmed()], comparisons: [compared("not_scanned")] }), ["--fail-on", "low", "--allow-partial"], 6, /Nothing in this change was compared \(/],
+    ["unconfirmed findings, a partial comparison, allowed", done({ introduced: [unconfirmed()], comparisons: [compared("partial")] }), ["--fail-on", "low", "--allow-partial"], 0],
+    ["unconfirmed as anything but true", done({ introduced: [found({ unconfirmed: "true" })] }), ["--fail-on", "medium"], 1],
 
     ["no list of what was introduced", done({ introduced: undefined }), ["--fail-on", "high", "--allow-partial"], 6, /does not list every introduced finding/],
     ["a cut-off list", done({ comparison_summary: { introduced: 9 } }), ["--fail-on", "high"], 6, /does not list every introduced finding/],
@@ -497,6 +513,14 @@ describeBoth("scan targets: exit codes", () => {
         }
       }
     }
+  }, TIMEOUT);
+
+  it("get passes another format through, and says the exit code does not judge it", async () => {
+    const body = done({ partial: true, runs: [] });
+    const r = await both({ args: ["get", "s1", "-f", "sarif", "--quiet"], polls: [{ body }] });
+    expect([r.exit, JSON.parse(r.stdout)]).toEqual([0, body]);
+    expect(r.stderr).toBe("The exit code does not judge this result: use --format json or md for that.\n");
+    expect((await both({ args: ["get", "s1", "-f", "sarif"], polls: [{ body: { status: "failed", kind: "diff", error: "Boom." } }] })).exit).toBe(1);
   }, TIMEOUT);
 
   it("get exits 0 for a complete scan and for one still in progress", async () => {
@@ -596,6 +620,28 @@ This covers only the change. It is not a scan of the whole repository.
     expect(r.stdout).toMatch(/^\*\*Not all of the change was scanned completely\. .*\*\*\n\n# No issues\n$/);
     expect((await md(done({ markdown: " \n" }))).stdout).toContain("# Rafter scan: pull request #5");
     expect((await md({ ...done({ status: "processing" }), markdown: "# No issues" })).stdout).toContain("Status: processing.");
+  }, TIMEOUT);
+
+  it("marks unconfirmed findings and counts them in the headline", async () => {
+    const r = await md(done({ kind: "range", introduced: [unconfirmed(), unconfirmed({ resolved_in: B }), found()], resolved: [unconfirmed({ resolved_in: A })] }));
+    expect(r.exit).toBe(6);
+    expect(r.stdout).toContain("\n3 introduced (2 unconfirmed), 1 resolved (1 unconfirmed), 0 suppressed by .rafter.yml (INCOMPLETE).\n");
+    expect(r.stdout).toContain(`
+- **error** r1 a.go:3: t (unconfirmed: may be an older finding)
+- **error** r1 a.go:3: t (resolved later in bbbbbbbbbbbb) (unconfirmed: may be an older finding)
+- **warning** r1 a.go:3: t
+
+## Resolved
+
+- **error** r1 a.go:3: t (in aaaaaaaaaaaa) (unconfirmed)
+`);
+    expect(r.stderr).toContain("3 finding(s) are unconfirmed");
+  }, TIMEOUT);
+
+  it("a clean, complete result with the server's markdown passes --fail-on", async () => {
+    const body = done({ markdown: "# No new findings", comparison_summary: { introduced: 0, resolved: 0, suppressed: 0, moved: 0 }, skipped_merges: [] });
+    const r = await md(body, ["run", "-r", "acme/app", "--pr", "5", "--fail-on", "low"]);
+    expect([r.exit, r.stdout, r.stderr]).toEqual([0, "# No new findings\n", ""]);
   }, TIMEOUT);
 
   it("shows the larger of a count and its list", async () => {

@@ -25,7 +25,7 @@ import {
   whole,
   TargetError,
 } from "./commit-target.js";
-import { isFailOn, skippedMerges, TargetGate } from "./target-report.js";
+import { isFailOn, isJudgedFormat, skippedMerges, TargetGate } from "./target-report.js";
 
 export interface RunOpts {
   repo?: string;
@@ -194,6 +194,9 @@ async function runTargetScan(opts: RunOpts, extraArgs: string[], key: string, gh
     if (failOn !== "never" && opts.skipInteractive) {
       throw new TargetError("--fail-on needs the finished scan, so it cannot be used with --skip-interactive.");
     }
+    if (!isJudgedFormat(opts.format ?? "md")) {
+      throw new TargetError(`--format takes json or md with a pull request or commit scan, not "${opts.format}".`);
+    }
     const { repo, target } = resolveTarget(opts);
     const body: Record<string, unknown> = { repository_name: repo, scan_mode: opts.mode ?? "fast", ...target };
     if (ghToken) body.github_token = ghToken;
@@ -289,8 +292,8 @@ export function addRunOptions(cmd: Command): Command {
     .option("--head <branch|sha>", "with --base: the branch or commit to scan (default: current branch)", once("--head"))
     .option("--commit <rev>", "scan what one commit changes (repeatable)", (rev: string, revs?: string[]) => [...(revs ?? []), rev])
     .option("--range <base..head>", "scan what each commit in a range changes", once("--range"))
-    .option("--fail-on <level>", "with --pr, --base, --commit or --range: exit 1 on an introduced finding at this level or above: critical | high | medium | low | never (default: never)")
-    .option("--allow-partial", "with --pr, --base, --commit or --range: exit 0, not 6, when only part of the change was compared")
+    .option("--fail-on <level>", "with --pr, --base, --commit or --range: exit 1 on an introduced finding at this level or above: critical | high | medium | low | never (default: never)", once("--fail-on"))
+    .option("--allow-partial", "with --pr, --base, --commit or --range: exit 0, not 6, when the change was compared only in part")
     .option("--quiet", "suppress status messages");
 }
 

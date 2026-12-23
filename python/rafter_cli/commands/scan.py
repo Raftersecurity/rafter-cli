@@ -72,7 +72,7 @@ def scan_default(
     head: Optional[List[str]] = HEAD_OPTION,
     commit: Optional[List[str]] = COMMIT_OPTION,
     range_: Optional[List[str]] = RANGE_OPTION,
-    fail_on: Optional[str] = FAIL_ON_OPTION,
+    fail_on: Optional[List[str]] = FAIL_ON_OPTION,
     allow_partial: bool = ALLOW_PARTIAL_OPTION,
     quiet: bool = typer.Option(False, "--quiet", help="suppress status messages"),
 ):
@@ -88,7 +88,7 @@ def scan_default(
         "--head": head,
         "--commit": commit,
         "--range": range_,
-        "--fail-on": fail_on is not None,
+        "--fail-on": fail_on,
         "--allow-partial": allow_partial,
     }
     misplaced = [flag for flag, value in given.items() if value]
@@ -116,7 +116,7 @@ def scan_remote(
     head: Optional[List[str]] = HEAD_OPTION,
     commit: Optional[List[str]] = COMMIT_OPTION,
     range_: Optional[List[str]] = RANGE_OPTION,
-    fail_on: Optional[str] = FAIL_ON_OPTION,
+    fail_on: Optional[List[str]] = FAIL_ON_OPTION,
     allow_partial: bool = ALLOW_PARTIAL_OPTION,
     quiet: bool = typer.Option(False, "--quiet", help="suppress status messages"),
 ):

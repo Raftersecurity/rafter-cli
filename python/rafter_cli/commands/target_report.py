@@ -45,6 +45,11 @@ def is_fail_on(level: str) -> bool:
     return level == "never" or level in _THRESHOLD
 
 
+def is_judged_format(fmt: str) -> bool:
+    """True for a format whose result decides the exit code."""
+    return fmt in ("json", "md")
+
+
 # `error` without a more precise label may be a critical finding.
 _FINDING_RANK = {**_THRESHOLD, "error": 4, "moderate": 2, "info": 1, "informational": 1}
 
@@ -56,9 +61,16 @@ def _severity_rank(f: dict) -> float:
     return _FINDING_RANK.get(clean(level).lower(), float("inf"))
 
 
+def _is_unconfirmed(f: dict) -> bool:
+    """The other side's checks did not all finish, so this may be an old finding."""
+    return f.get("unconfirmed") is True
+
+
 def _counts_toward_gate(f: dict, data: dict) -> bool:
     """A later commit can remove what an earlier one added. Code and dependency
     findings are then gone, but a secret is still in the history."""
+    if _is_unconfirmed(f):
+        return False
     gone = clean(f.get("resolved_in")) and data.get("kind") in ("range", "commits") and f.get("category") in ("code", "dependency")
     return not gone
 
@@ -84,6 +96,14 @@ def _introduced_unclear(data: dict) -> bool:
     return ("introduced" in summary and whole(summary["introduced"]) != len(introduced)) or (
         isinstance(vulnerabilities, list) and len(vulnerabilities) != len(introduced)
     )
+
+
+def _unconfirmed_in(data: dict, field: str) -> int:
+    return sum(map(_is_unconfirmed, _entries(data, field)))
+
+
+def _unconfirmed_count(data: dict) -> int:
+    return _unconfirmed_in(data, "introduced") + _unconfirmed_in(data, "resolved")
 
 
 def _is_partial(v: dict) -> bool:
@@ -118,13 +138,14 @@ def _is_incomplete(data: dict) -> bool:
         or not comparisons
         or any(c.get("comparison") != "compared" for c in comparisons)
         or _introduced_unclear(data)
+        or _unconfirmed_count(data) > 0
     )
 
 
 def _compared_nothing(data: dict) -> bool:
-    """True when nothing was compared in full, so the scan says nothing about the
-    change."""
-    return not _head_completed(data) or not any(c.get("comparison") == "compared" for c in _entries(data, "comparisons"))
+    """True when nothing was compared, not even in part, so the scan says nothing
+    about the change."""
+    return not _head_completed(data) or not any(c.get("comparison") in ("compared", "partial") for c in _entries(data, "comparisons"))
 
 
 _INCOMPLETE_NOTICE = (
@@ -189,11 +210,11 @@ def render_target_scan(data: dict) -> str:
     incomplete = _is_incomplete(data)
 
     def said(field: str) -> str:
-        n = _count(data, field)
-        return "unknown" if n is None else str(n)
+        n, unconfirmed = _count(data, field), _unconfirmed_in(data, field)
+        return f"{'unknown' if n is None else n} {field}{f' ({unconfirmed} unconfirmed)' if unconfirmed else ''}"
 
     out += [
-        f"{said('introduced')} introduced, {said('resolved')} resolved, {_count(data, 'suppressed') or 0} suppressed by .rafter.yml"
+        f"{said('introduced')}, {said('resolved')}, {_count(data, 'suppressed') or 0} suppressed by .rafter.yml"
         f"{' (INCOMPLETE)' if incomplete else ''}.",
         "",
         "This covers only the change. It is not a scan of the whole repository.",
@@ -223,14 +244,15 @@ def render_target_scan(data: dict) -> str:
         out += [f"## Introduced in {sha}" if sha else "## Introduced", ""]
         for f in findings:
             later = _short(f.get("resolved_in"))
-            out.append(_finding_line(f, f" (resolved later in {later})" if later else ""))
+            mark = " (unconfirmed: may be an older finding)" if _is_unconfirmed(f) else ""
+            out.append(_finding_line(f, f" (resolved later in {later})" if later else "") + mark)
         out.append("")
     resolved = _entries(data, "resolved")
     if resolved:
         out += ["## Resolved", ""]
         for f in resolved:
             sha = _short(f.get("resolved_in"))
-            out.append(_finding_line(f, f" (in {sha})" if sha else ""))
+            out.append(_finding_line(f, f" (in {sha})" if sha else "") + (" (unconfirmed)" if _is_unconfirmed(f) else ""))
         out.append("")
     suppressed = _entries(data, "suppressed")
     if suppressed:
@@ -271,6 +293,11 @@ def report_target_scan(data: dict, fmt: str, quiet: bool = False, gate: Optional
     sys.stdout.flush()
     if in_progress and gate is None:
         return EXIT_SUCCESS
+    # Only `rafter get` comes here with another format, such as SARIF, which
+    # cannot say how complete the scan is.
+    if not failed and not is_judged_format(fmt):
+        print("The exit code does not judge this result: use --format json or md for that.", file=sys.stderr)
+        return EXIT_SUCCESS
 
     suppressed = _count(data, "suppressed") or 0
     if suppressed > 0:
@@ -278,6 +305,13 @@ def report_target_scan(data: dict, fmt: str, quiet: bool = False, gate: Optional
     merges = skipped_merges(data)
     if merges:
         print(merges, file=sys.stderr)
+    unconfirmed = _unconfirmed_count(data)
+    if unconfirmed > 0:
+        print(
+            f"{unconfirmed} finding(s) are unconfirmed: not every check finished on both sides, "
+            "so older findings may look introduced or resolved.",
+            file=sys.stderr,
+        )
 
     if empty:
         code = clean(data.get("error_code")) or clean(data.get("code"))
@@ -310,7 +344,7 @@ def report_target_scan(data: dict, fmt: str, quiet: bool = False, gate: Optional
     if not incomplete:
         return EXIT_SUCCESS
     if _compared_nothing(data):
-        print("Nothing in this change was compared completely (exit 6).", file=sys.stderr)
+        print("Nothing in this change was compared (exit 6).", file=sys.stderr)
         return EXIT_INCOMPLETE
     if gate and gate.allow_partial:
         return EXIT_SUCCESS

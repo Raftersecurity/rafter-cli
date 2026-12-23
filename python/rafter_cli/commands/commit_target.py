@@ -33,7 +33,7 @@ HEAD_OPTION = typer.Option(None, "--head", metavar="BRANCH|SHA", help="with --ba
 COMMIT_OPTION = typer.Option(None, "--commit", metavar="REV", help="scan what one commit changes (repeatable)")
 RANGE_OPTION = typer.Option(None, "--range", metavar="BASE..HEAD", help="scan what each commit in a range changes")
 FAIL_ON_OPTION = typer.Option(None, "--fail-on", metavar="LEVEL", help="with --pr, --base, --commit or --range: exit 1 on an introduced finding at this level or above: critical | high | medium | low | never (default: never)")
-ALLOW_PARTIAL_OPTION = typer.Option(False, "--allow-partial", help="with --pr, --base, --commit or --range: exit 0, not 6, when only part of the change was compared")
+ALLOW_PARTIAL_OPTION = typer.Option(False, "--allow-partial", help="with --pr, --base, --commit or --range: exit 0, not 6, when the change was compared only in part")
 
 
 @dataclass
