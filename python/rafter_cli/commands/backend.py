@@ -23,6 +23,7 @@ from ..utils.api import (
     EXIT_QUOTA_EXHAUSTED,
     EXIT_SCAN_NOT_FOUND,
     handle_403,
+    request_error_text,
     resolve_key,
     write_payload,
 )
@@ -37,20 +38,18 @@ from .commit_target import (
     PR_OPTION,
     RANGE_OPTION,
     TargetError,
-    TargetGate,
     TargetOpts,
     clean,
     describe_submit_failure,
     has_target,
-    is_fail_on,
-    is_target_scan,
     printable,
-    report_target_scan,
     resolve_target,
     response_body,
-    skipped_merges,
+    single,
     target_ignored,
+    whole,
 )
+from .target_report import TargetGate, is_fail_on, is_target_scan, report_target_scan, skipped_merges
 
 
 def _plus_approval_gate_enabled() -> bool:
@@ -364,6 +363,9 @@ def _poll_until_readable(
             )
             # Any 2xx is a success, matching the Node runtime's axios default.
             if 200 <= resp.status_code < 300:
+                # A login page or a proxy's text is not a result, whatever its status code.
+                if not isinstance(response_body(resp), dict):
+                    raise PollFatalError("The server's answer is not a scan result: it is not a JSON object.")
                 budget.reset()
                 return resp
             # Non-None only for a 429 that carried a usable Retry-After — the
@@ -382,7 +384,7 @@ def _poll_until_readable(
             reached_server = True
         except requests.RequestException as e:
             # Transport error (DNS, reset, timeout) — as retryable as a 5xx.
-            detail = _truncate(str(e))
+            detail = _truncate(request_error_text(e))
             reached_server = False
             retry_after = None
 
@@ -465,6 +467,9 @@ def _handle_scan_status_interactive(
     data = poll.json()
     status = data.get("status")
 
+    def show_status() -> str:
+        return clean(status) if gate is not None or is_target_scan(data) else str(status)
+
     if status in IN_PROGRESS:
         if not quiet:
             print(
@@ -489,13 +494,13 @@ def _handle_scan_status_interactive(
             elif status == "failed":
                 return _report_scan(data, fmt, quiet, gate)
         if not quiet:
-            print(f"Scan status: {show(str(status))}", file=sys.stderr)
+            print(f"Scan status: {show_status()}", file=sys.stderr)
     elif status == "completed":
         if not quiet:
             print("Scan completed!", file=sys.stderr)
     elif status != "failed":
         if not quiet:
-            print(f"Scan status: {show(str(status))}", file=sys.stderr)
+            print(f"Scan status: {show_status()}", file=sys.stderr)
 
     return _report_scan(data, fmt, quiet, gate)
 
@@ -551,16 +556,26 @@ def _do_remote_scan(
     provider: "str | None" = None,
     repo_url: "str | None" = None,
     yes: bool = False,
-    pr: "str | None" = None,
-    base: "str | None" = None,
-    head: "str | None" = None,
+    pr: "list[str] | str | None" = None,
+    base: "list[str] | str | None" = None,
+    head: "list[str] | str | None" = None,
     commit: "list[str] | None" = None,
-    range_: "str | None" = None,
+    range_: "list[str] | str | None" = None,
     fail_on: "str | None" = None,
     allow_partial: bool = False,
 ) -> None:
     """Shared implementation for remote backend scan — used by both `rafter run` and `rafter scan`."""
     import os as _os
+
+    try:
+        # sable-aytn — a pull request, diff, commit list or range instead of a branch.
+        target_opts = TargetOpts(
+            repo, branch, provider, repo_url, quiet,
+            single("--pr", pr), single("--base", base), single("--head", head), commit or None, single("--range", range_),
+        )
+    except TargetError as e:
+        print(str(e), file=sys.stderr)
+        raise typer.Exit(code=EXIT_SCAN_NOT_FOUND)
 
     # sable-9ddf — gate paid Plus scans before doing any work (key resolution,
     # repo detection, or the billable API call).
@@ -569,10 +584,8 @@ def _do_remote_scan(
     key = resolve_key(api_key)
     gh_token = github_token or _os.environ.get("RAFTER_GITHUB_TOKEN")
 
-    # sable-aytn — a pull request, diff, commit list or range instead of a branch.
-    target_opts = TargetOpts(repo, branch, provider, repo_url, quiet, pr, base, head, commit or None, range_)
     if has_target(target_opts) or fail_on is not None or allow_partial:
-        _do_target_scan(target_opts, key, gh_token, mode, fmt, skip_interactive, fail_on or "never", allow_partial)
+        _do_target_scan(target_opts, key, gh_token, mode, fmt, skip_interactive, "never" if fail_on is None else fail_on, allow_partial)
         return
 
     try:
@@ -681,7 +694,7 @@ def _do_target_scan(
     try:
         resp = api_post(api_url("static/scan"), headers=headers, json=body, timeout=API_TIMEOUT)
     except requests.RequestException as e:
-        _print_error(_truncate(str(e)))
+        _print_error(_truncate(request_error_text(e)))
         raise typer.Exit(code=EXIT_GENERAL_ERROR)
 
     data = response_body(resp)
@@ -696,8 +709,8 @@ def _do_target_scan(
 
     if not opts.quiet:
         print(f"Scan ID: {clean(data['scan_id'])}", file=sys.stderr)
-        if isinstance(data.get("scans_charged"), int):
-            print(f"Scans charged: {data['scans_charged']}", file=sys.stderr)
+        if whole(data.get("scans_charged")) is not None:
+            print(f"Scans charged: {whole(data['scans_charged'])}", file=sys.stderr)
     if skip_interactive:
         merges = skipped_merges(data)
         if merges:
@@ -721,11 +734,11 @@ def register_backend_commands(app: typer.Typer) -> None:
         repo_url: str = typer.Option(None, "--repo-url", help="full https clone URL for non-github remotes (default: auto-detected)"),
         skip_interactive: bool = typer.Option(False, "--skip-interactive", help="do not wait for scan to complete"),
         yes: bool = typer.Option(False, "--yes", "-y", help="confirm a paid Plus scan without prompting (when scan.plus_requires_approval is on)"),
-        pr: str = PR_OPTION,
-        base: str = BASE_OPTION,
-        head: str = HEAD_OPTION,
+        pr: List[str] = PR_OPTION,
+        base: List[str] = BASE_OPTION,
+        head: List[str] = HEAD_OPTION,
         commit: List[str] = COMMIT_OPTION,
-        range_: str = RANGE_OPTION,
+        range_: List[str] = RANGE_OPTION,
         fail_on: str = FAIL_ON_OPTION,
         allow_partial: bool = ALLOW_PARTIAL_OPTION,
         quiet: bool = typer.Option(False, "--quiet", help="suppress status messages"),

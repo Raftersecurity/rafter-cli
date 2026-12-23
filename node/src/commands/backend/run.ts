@@ -20,13 +20,12 @@ import {
   clean,
   describeSubmitFailure,
   hasTarget,
-  isFailOn,
   resolveTarget,
-  skippedMerges,
   targetIgnored,
+  whole,
   TargetError,
-  TargetGate,
 } from "./commit-target.js";
+import { isFailOn, skippedMerges, TargetGate } from "./target-report.js";
 
 export interface RunOpts {
   repo?: string;
@@ -107,7 +106,7 @@ export async function confirmPlusScan(opts: RunOpts): Promise<void> {
 /**
  * Shared handler for the remote backend scan (used by both `rafter run` and `rafter scan` / `rafter scan remote`).
  */
-export async function runRemoteScan(opts: RunOpts): Promise<void> {
+export async function runRemoteScan(opts: RunOpts, extraArgs: string[] = []): Promise<void> {
   // sable-9ddf — gate paid Plus scans before doing any work (key resolution,
   // repo detection, or the billable API call).
   await confirmPlusScan(opts);
@@ -116,7 +115,7 @@ export async function runRemoteScan(opts: RunOpts): Promise<void> {
   const ghToken = opts.githubToken || process.env.RAFTER_GITHUB_TOKEN;
 
   if (hasTarget(opts) || opts.failOn !== undefined || opts.allowPartial) {
-    return runTargetScan(opts, key, ghToken);
+    return runTargetScan(opts, extraArgs, key, ghToken);
   }
 
   let repo: string | undefined, branch: string | undefined;
@@ -182,8 +181,9 @@ export async function runRemoteScan(opts: RunOpts): Promise<void> {
 }
 
 /** A pull request, diff, commit list or commit range scan (sable-aytn). */
-async function runTargetScan(opts: RunOpts, key: string, ghToken?: string): Promise<void> {
+async function runTargetScan(opts: RunOpts, extraArgs: string[], key: string, ghToken?: string): Promise<void> {
   try {
+    if (extraArgs.length) throw new TargetError(`Unexpected argument "${extraArgs[0]}".`);
     if (!hasTarget(opts)) {
       throw new TargetError("--fail-on and --allow-partial need --pr, --base/--head, --commit or --range.");
     }
@@ -221,7 +221,7 @@ async function submitScan(opts: RunOpts, key: string, body: Record<string, unkno
       process.exit(EXIT_GENERAL_ERROR);
     }
     spinner?.succeed(`Scan ID: ${gate ? clean(data.scan_id) : data.scan_id}`);
-    if (gate && !opts.quiet && Number.isInteger(data.scans_charged)) console.error(`Scans charged: ${data.scans_charged}`);
+    if (gate && !opts.quiet && whole(data.scans_charged) !== undefined) console.error(`Scans charged: ${data.scans_charged}`);
     if (opts.skipInteractive) {
       const merges = gate && skippedMerges(data);
       if (merges) console.error(merges);
@@ -232,6 +232,8 @@ async function submitScan(opts: RunOpts, key: string, body: Record<string, unkno
   } catch (e: any) {
     spinner?.fail("Request failed");
     if (gate && e.response) {
+      // The client explains a refused redirect in the error's message.
+      if (e.response.status >= 300 && e.response.status < 400) console.error(e.message);
       const failure = describeSubmitFailure(e.response.status, e.response.data, true);
       console.error(failure.message);
       process.exit(failure.exitCode);
@@ -249,6 +251,26 @@ async function submitScan(opts: RunOpts, key: string, body: Record<string, unkno
   }
 }
 
+/** An option parser that refuses a second value, which would silently replace the first. */
+const once = (flag: string) => (value: string, previous?: string) => {
+  if (previous !== undefined) {
+    console.error(`${flag} was given more than once.`);
+    process.exit(EXIT_SCAN_NOT_FOUND);
+  }
+  return value;
+};
+
+/** Options that only make sense for a target scan, by commander's name for them. */
+export const TARGET_FLAGS: Record<string, string> = {
+  pr: "--pr",
+  base: "--base",
+  head: "--head",
+  commit: "--commit",
+  range: "--range",
+  failOn: "--fail-on",
+  allowPartial: "--allow-partial",
+};
+
 /** The options `rafter run`, `rafter scan` and `rafter scan remote` share. */
 export function addRunOptions(cmd: Command): Command {
   return cmd
@@ -262,13 +284,13 @@ export function addRunOptions(cmd: Command): Command {
     .option("--repo-url <url>", "full https clone URL for non-github remotes (default: auto-detected)")
     .option("--skip-interactive", "do not wait for scan to complete")
     .option("-y, --yes", "confirm a paid Plus scan without prompting (when scan.plus_requires_approval is on)")
-    .option("--pr <number|url|auto>", "scan what a GitHub pull request changes (auto: the pull request of this GitHub Actions run)")
-    .option("--base <branch|sha>", "scan what --head changes relative to this branch or commit")
-    .option("--head <branch|sha>", "with --base: the branch or commit to scan (default: current branch)")
+    .option("--pr <number|url|auto>", "scan what a GitHub pull request changes (auto: the pull request of this GitHub Actions run)", once("--pr"))
+    .option("--base <branch|sha>", "scan what --head changes relative to this branch or commit", once("--base"))
+    .option("--head <branch|sha>", "with --base: the branch or commit to scan (default: current branch)", once("--head"))
     .option("--commit <rev>", "scan what one commit changes (repeatable)", (rev: string, revs?: string[]) => [...(revs ?? []), rev])
-    .option("--range <base..head>", "scan what each commit in a range changes")
-    .option("--fail-on <level>", "with a pull request or commit scan: exit 1 on an introduced finding at this level or above: critical | high | medium | low | never (default: never)")
-    .option("--allow-partial", "with --fail-on: accept a scan that did not cover every commit completely")
+    .option("--range <base..head>", "scan what each commit in a range changes", once("--range"))
+    .option("--fail-on <level>", "with --pr, --base, --commit or --range: exit 1 on an introduced finding at this level or above: critical | high | medium | low | never (default: never)")
+    .option("--allow-partial", "with --pr, --base, --commit or --range: exit 0, not 6, when only part of the change was compared")
     .option("--quiet", "suppress status messages");
 }
 
@@ -276,7 +298,7 @@ export function createRunCommand(): Command {
   return addRunOptions(
     new Command("run")
       .description("Trigger a remote security scan")
-  ).action(async (opts) => {
-    await runRemoteScan(opts);
+  ).action(async (opts, command) => {
+    await runRemoteScan(opts, command.args);
   });
 }

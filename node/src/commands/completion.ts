@@ -232,7 +232,7 @@ _rafter() {
             '*--commit[Scan what one commit changes]:commit:' \\
             '--range[Scan what each commit in a range changes]:base..head:' \\
             '--fail-on[Exit 1 on introduced findings at this level or above]:level:(critical high medium low never)' \\
-            '--allow-partial[With --fail-on, accept an incomplete scan]' \\
+            '--allow-partial[Accept an incomplete scan of a change]' \\
             '--skip-interactive[Do not wait for scan]' \\
             '--quiet[Suppress status messages]'
           ;;
@@ -314,7 +314,7 @@ complete -c rafter -n '__fish_seen_subcommand_from run scan' -l head -d 'Branch 
 complete -c rafter -n '__fish_seen_subcommand_from run scan' -l commit -d 'Scan what one commit changes' -r
 complete -c rafter -n '__fish_seen_subcommand_from run scan' -l range -d 'Scan what each commit in a range changes' -r
 complete -c rafter -n '__fish_seen_subcommand_from run scan' -l fail-on -d 'Exit 1 on introduced findings at this level or above' -ra 'critical high medium low never'
-complete -c rafter -n '__fish_seen_subcommand_from run scan' -l allow-partial -d 'With --fail-on, accept an incomplete scan'
+complete -c rafter -n '__fish_seen_subcommand_from run scan' -l allow-partial -d 'Accept an incomplete scan of a change'
 complete -c rafter -n '__fish_seen_subcommand_from run scan' -l skip-interactive -d 'Do not wait for scan'
 complete -c rafter -n '__fish_seen_subcommand_from run scan' -l quiet -d 'Suppress status messages'
 

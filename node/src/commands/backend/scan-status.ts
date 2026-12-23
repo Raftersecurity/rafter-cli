@@ -10,7 +10,8 @@ import {
   apiClient,
   apiUrl} from "../../utils/api.js";
 import { fmt as output } from "../../utils/formatter.js";
-import { isTargetScan, printable, reportTargetScan, TargetGate } from "./commit-target.js";
+import { clean, printable } from "./commit-target.js";
+import { isTargetScan, reportTargetScan, TargetGate } from "./target-report.js";
 
 /**
  * sable-l10k — the report a scan writes is not durable the instant the scan
@@ -213,6 +214,8 @@ export function backoffMs(consecutiveFailures: number): number {
  */
 export class PollGaveUpError extends Error {}
 
+const NOT_A_RESULT = "The server's answer is not a scan result: it is not a JSON object.";
+
 /**
  * A failure budget shared across every poll in one `handleScanStatus` call.
  *
@@ -298,6 +301,8 @@ async function pollUntilReadable(
         // retry loop can only notice between attempts.
         timeout: API_TIMEOUT_SHORT_MS,
       });
+      // A login page or a proxy's text is not a result, whatever its status code.
+      if (!res.data || typeof res.data !== "object" || Array.isArray(res.data)) throw new PollGaveUpError(NOT_A_RESULT);
       budget.reset();
       return res;
     } catch (e: any) {
@@ -382,7 +387,7 @@ export async function handleScanStatus(
   // First poll. A 404 here really does mean "no such scan" — do not retry it.
   // Transient 5xx IS retried, so that the `rafter get <id>` this command
   // recommends on failure is not itself defeated by one bad read.
-  let poll;
+  let poll: any;
   try {
     poll = await pollUntilReadable(scan_id, headers, fmt, budget, false, onRetry);
   } catch (e: any) {
@@ -396,6 +401,7 @@ export async function handleScanStatus(
     return EXIT_GENERAL_ERROR;
   }
 
+  const showStatus = (value: unknown) => (gate || isTargetScan(poll.data) ? clean(value) : value);
   let status = poll.data.status;
   if (IN_PROGRESS.includes(status)) {
     const spinner = quiet
@@ -423,7 +429,7 @@ export async function handleScanStatus(
       return EXIT_GENERAL_ERROR;
     }
     if (!quiet) {
-      console.error(`Scan status: ${show(String(status))}`);
+      console.error(`Scan status: ${showStatus(status)}`);
     }
   } else if (status === "completed") {
     if (!quiet) {
@@ -431,7 +437,7 @@ export async function handleScanStatus(
     }
   } else if (status !== "failed") {
     if (!quiet) {
-      console.error(`Scan status: ${show(String(status))}`);
+      console.error(`Scan status: ${showStatus(status)}`);
     }
   }
 

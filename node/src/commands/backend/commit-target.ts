@@ -1,19 +1,17 @@
 import { execFileSync } from "child_process";
 import fs from "fs";
 import {
-  EXIT_SUCCESS,
   EXIT_GENERAL_ERROR,
   EXIT_SCAN_NOT_FOUND,
   EXIT_QUOTA_EXHAUSTED,
   EXIT_INSUFFICIENT_SCOPE,
-  EXIT_INCOMPLETE,
-  writePayload,
 } from "../../utils/api.js";
 import { detectRepo, inferRemote, parseRemote, remoteBranchSha } from "../../utils/git.js";
 
 /**
  * Scanning a change instead of a branch: a pull request, the difference
  * between two branches, a list of commits, or a commit range (sable-aytn).
+ * What such a scan found is in target-report.ts.
  * Mirror of python/rafter_cli/commands/commit_target.py.
  */
 
@@ -33,12 +31,6 @@ export interface TargetOpts {
   range?: string;
 }
 
-/** Decides the exit code of a finished target scan. */
-export interface TargetGate {
-  failOn: string;
-  allowPartial: boolean;
-}
-
 export interface ResolvedTarget {
   repo: string;
   /** The one request field that names the target. */
@@ -48,14 +40,18 @@ export interface ResolvedTarget {
 /** Input the CLI rejects before the API is called; exits 2. */
 export class TargetError extends Error {}
 
-const FULL_SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i;
+export const FULL_SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i;
 const SHORT_SHA = /^[0-9a-f]{4,64}$/i;
-const PR_URL = /^https?:\/\/(?:www\.)?github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\/pull\/([0-9]+)(?:[/?#].*)?$/i;
+const GITHUB_URL = String.raw`https?:\/\/(?:[^/]*@)?(?:www\.)?github\.com\/`;
+const REPO = new RegExp(String.raw`^(?:${GITHUB_URL}|git@github\.com:)?([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/*$`, "i");
+const PR_URL = new RegExp(String.raw`^${GITHUB_URL}([^/]+\/[^/]+)\/pull\/([0-9]+)(?:[/?#].*)?$`, "i");
+const ONLY_GITHUB = "--pr, --base/--head, --commit and --range work with GitHub repositories only";
 // What `git check-ref-format` never allows in a branch name. `*`, `?` and `[`
 // would also act as patterns in `git ls-remote`.
 const NOT_A_REF = /[\x00-\x20\x7f~^:?*[\\]|\.\.|@\{/;
 
-const SHORT = 12;
+export const SHORT = 12;
+const HEADS = "refs/heads/";
 
 function tryGit(args: string[]): string | undefined {
   try {
@@ -70,9 +66,25 @@ export function hasTarget(opts: TargetOpts): boolean {
   return [opts.pr, opts.base, opts.head, opts.commit, opts.range].some((v) => v !== undefined);
 }
 
-/** `owner/repo` for comparison; --repo also takes a github.com URL. */
-function repoKey(repo: string): string {
-  return repo.replace(/^https?:\/\/(?:www\.)?github\.com\//i, "").replace(/\/+$/, "").replace(/\.git$/i, "").toLowerCase();
+/** `owner/repo` from that form or a GitHub URL, or undefined when it is neither. */
+function repoSlug(repo: string): string | undefined {
+  const [, owner, name] = repo.match(REPO) ?? [];
+  return !owner || [owner, name].some((part) => part === "." || part === "..") ? undefined : `${owner}/${name}`;
+}
+
+const sameRepo = (a: string, b: string) => (repoSlug(a) ?? a).toLowerCase() === (repoSlug(b) ?? b).toLowerCase();
+
+/** Input to quote in an error, without any credentials in a URL. */
+const shown = (value: string) => value.replace(/\/\/[^/]*@/, "//***@");
+
+/** The repository a remote names, or undefined when it is not on github.com. */
+function githubRemote(url: string): string | undefined {
+  if (inferRemote(url).provider !== "github") return undefined;
+  try {
+    return parseRemote(url);
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -81,12 +93,18 @@ function repoKey(repo: string): string {
  */
 function isCheckoutOf(repo: string): boolean {
   if (tryGit(["rev-parse", "--is-inside-work-tree"]) !== "true") return false;
-  const url = tryGit(["remote", "get-url", "origin"]);
-  if (!url || inferRemote(url).provider !== "github") return false;
-  try {
-    return repoKey(parseRemote(url)) === repoKey(repo);
-  } catch {
-    return false;
+  const origin = githubRemote(tryGit(["remote", "get-url", "origin"]) ?? "");
+  return origin !== undefined && sameRepo(origin, repo);
+}
+
+const isRef = (ref: string) => tryGit(["rev-parse", "--verify", "--quiet", ref]) !== undefined;
+
+/** Reject a name git would read as a tag while the caller may mean the branch. */
+function checkAmbiguous(rev: string): void {
+  const name = rev.split(/[~^:]|@\{/)[0];
+  if (!name || name.startsWith("refs/") || !isRef(`refs/tags/${name}`)) return;
+  if (["heads", "remotes", "remotes/origin"].some((kind) => isRef(`refs/${kind}/${name}`))) {
+    throw new TargetError(`"${name}" is both a branch and a tag. Pass the full SHA, or refs/heads/${name} for the branch.`);
   }
 }
 
@@ -114,6 +132,7 @@ function resolveCommit(rev: string, repo: string, local: boolean): string {
     if (full) return rev.toLowerCase();
     throw new TargetError(`"${rev}" is not a full commit SHA. Outside a checkout of ${repo}, pass full 40-character SHAs.`);
   }
+  if (!full) checkAmbiguous(rev);
   const shallow = tryGit(["rev-parse", "--is-shallow-repository"]) === "true";
   const sha = tryGit(["rev-parse", "--verify", "--quiet", `${rev}^{commit}`]);
   if (!sha) {
@@ -124,7 +143,7 @@ function resolveCommit(rev: string, repo: string, local: boolean): string {
         : `Cannot resolve "${rev}" to a commit in this checkout.`
     );
   }
-  if (tryGit(["branch", "-r", "--contains", sha])) return sha;
+  if (tryGit(["for-each-ref", "--count=1", "--contains", sha, "refs/remotes"])) return sha;
   if (shallow) {
     if (full) return sha;
     throw new TargetError(
@@ -138,52 +157,118 @@ function resolveCommit(rev: string, repo: string, local: boolean): string {
   );
 }
 
-/** One side of --base/--head: a branch name as typed, or a full SHA. */
-function resolveEndpoint(flag: string, value: string, repo: string, local: boolean, quiet: boolean, hint = ""): string {
+/** One side of --base/--head, as the server takes it: a branch, a refs/heads/ or refs/tags/ name, or a full SHA. */
+function resolveEndpoint(flag: string, value: string, repo: string, local: boolean, quiet: boolean): string {
   checkRev(flag, value);
-  if (NOT_A_REF.test(value)) throw new TargetError(`"${value}" is not a commit or branch name.`);
-  if (FULL_SHA.test(value)) return resolveCommit(value, repo, local);
-  if (!local) return value;
+  const isBranchRef = value.startsWith(HEADS);
+  let name = isBranchRef ? value.slice(HEADS.length) : value;
+  if (!name || NOT_A_REF.test(name)) throw new TargetError(`"${value}" is not a commit or branch name.`);
+  if (name === "HEAD" || name === "@") throw new TargetError(`${flag} takes a branch name or a full SHA, not "${name}".`);
+  if (!isBranchRef && FULL_SHA.test(name)) return resolveCommit(name, repo, local);
+  if (!local || name.startsWith("refs/tags/")) return value;
 
-  let name = value;
-  if (name.startsWith("origin/") && tryGit(["rev-parse", "--verify", "--quiet", `refs/remotes/${name}`])) {
-    name = name.slice("origin/".length);
+  if (!isBranchRef) {
+    checkAmbiguous(name);
+    if (name.startsWith("origin/") && isRef(`refs/remotes/${name}`)) name = name.slice("origin/".length);
   }
   const remote = remoteBranchSha(name);
-  const localSha = tryGit(["rev-parse", "--verify", "--quiet", `refs/heads/${name}`]);
+  const localSha = tryGit(["rev-parse", "--verify", "--quiet", HEADS + name]);
   if (!remote) {
-    const isBranch = localSha || tryGit(["rev-parse", "--verify", "--quiet", `refs/remotes/origin/${name}`]);
-    if (!isBranch && SHORT_SHA.test(name) && tryGit(["rev-parse", "--verify", "--quiet", `${name}^{commit}`])) {
-      return resolveCommit(name, repo, local);
-    }
+    const known = isBranchRef || localSha || isRef(`refs/remotes/origin/${name}`);
+    if (!known && SHORT_SHA.test(name) && isRef(`${name}^{commit}`)) return resolveCommit(name, repo, local);
     if (remote === null) {
       throw new TargetError(
         `Branch "${name}" does not exist on the remote (origin). Rafter scans the remote ` +
-          `repository: push the branch first, or pass ${flag} with one that exists.${hint}`
+          `repository: push the branch first, or pass ${flag} with one that exists.` +
+          (isRef(`refs/tags/${name}`) ? ` For the tag, pass refs/tags/${name}.` : "")
       );
     }
-    return name;
+    return isBranchRef ? value : name;
   }
   if (flag === "--head" && localSha && localSha !== remote && !quiet) {
     console.error(`Note: local ${name} differs from origin/${name}; the scan covers the pushed commit ${remote.slice(0, 7)}.`);
   }
-  return name;
+  return isBranchRef ? value : name;
 }
+
+/** The event that started this GitHub Actions run, or undefined when it cannot be read. */
+function actionsEvent(): any {
+  try {
+    return JSON.parse(fs.readFileSync(process.env.GITHUB_EVENT_PATH ?? "", "utf-8"));
+  } catch {
+    return undefined;
+  }
+}
+
+const isPrNumber = (n: unknown) => Number.isInteger(n) && (n as number) >= 1 && (n as number) < 2 ** 31;
 
 /** The pull request a GitHub Actions run is for. */
 function pullRequestFromActions(): number {
   if (process.env.GITHUB_ACTIONS !== "true") {
     throw new TargetError("--pr auto works only inside GitHub Actions. Pass the pull request number or URL.");
   }
-  try {
-    const n = JSON.parse(fs.readFileSync(process.env.GITHUB_EVENT_PATH ?? "", "utf-8"))?.pull_request?.number;
-    if (Number.isInteger(n) && n > 0) return n;
-  } catch {
-    // No readable event file; the ref below may still name the pull request.
-  }
-  const ref = (process.env.GITHUB_REF ?? "").match(/^refs\/pull\/([0-9]+)\//);
-  if (ref) return Number(ref[1]);
+  const number = actionsEvent()?.pull_request?.number;
+  if (isPrNumber(number)) return number;
+  const ref = Number((process.env.GITHUB_REF ?? "").match(/^refs\/pull\/([0-9]+)\//)?.[1]);
+  if (isPrNumber(ref)) return ref;
   throw new TargetError("--pr auto found no pull request in this GitHub Actions run. Use it on pull_request events, or pass the number.");
+}
+
+/** The number --pr names, and the repository when it is a URL. */
+function parsePr(pr: string): { number: number; repo?: string } {
+  if (pr === "auto") return { number: pullRequestFromActions() };
+  const url = pr.match(PR_URL);
+  if (/^https?:\/\//i.test(pr) && !new RegExp(`^${GITHUB_URL}`, "i").test(pr)) {
+    throw new TargetError(`--pr works with GitHub pull requests only, not "${shown(pr)}".`);
+  }
+  const digits = url ? url[2] : pr;
+  const number = /^0*[1-9][0-9]{0,9}$/.test(digits) ? Number(digits) : 0;
+  const repo = url ? repoSlug(url[1]) : undefined;
+  if (!isPrNumber(number) || (url && !repo)) {
+    throw new TargetError(`--pr takes a pull request number, a github.com pull request URL or "auto", not "${shown(pr)}".`);
+  }
+  return { number, repo };
+}
+
+/** The repository to scan as owner/repo: the one named, else the environment's or the checkout's. */
+function targetRepo(opts: TargetOpts, prRepo?: string): string {
+  const server = process.env.GITHUB_SERVER_URL;
+  if (server && !/^https:\/\/github\.com\/*$/i.test(server)) {
+    throw new TargetError(`${ONLY_GITHUB}, and this workflow runs on another server.`);
+  }
+  const named = prRepo || opts.repo;
+  const origin = named ? undefined : tryGit(["remote", "get-url", "origin"]);
+  if (origin && !githubRemote(origin)) {
+    const provider = inferRemote(origin).provider;
+    throw new TargetError(`${ONLY_GITHUB}, not ${provider === "github" ? "this checkout's origin" : provider}. Pass --repo <owner/repo>.`);
+  }
+  let repo: string;
+  try {
+    repo = detectRepo({ repo: named, quiet: opts.quiet, repoOnly: true }).repo!;
+  } catch {
+    throw new TargetError("Could not tell which GitHub repository to scan from this directory. Pass --repo <owner/repo>.");
+  }
+  const url = opts.repoUrl || (repo.includes("://") ? repo : "");
+  const provider = opts.provider || (url ? inferRemote(url).provider : "github");
+  if (provider !== "github") throw new TargetError(`${ONLY_GITHUB}, not ${provider}.`);
+  const slug = repoSlug(repo);
+  if (!slug) throw new TargetError("The repository must be owner/repo or a github.com URL.");
+  return slug;
+}
+
+/** The head branch of the workflow's pull request, which must be in the repository being scanned. */
+function workflowHead(repo: string): string | undefined {
+  const branch = process.env.GITHUB_HEAD_REF;
+  if (!branch) return undefined;
+  const from = actionsEvent()?.pull_request?.head?.repo?.full_name;
+  if (typeof from === "string" && from) {
+    if (!sameRepo(from, repo)) {
+      throw new TargetError(`The pull request's branch "${branch}" is in ${clean(from)}, not ${repo}. Use --pr auto.`);
+    }
+  } else if ((process.env.GITHUB_EVENT_NAME ?? "").startsWith("pull_request")) {
+    throw new TargetError(`Cannot tell which repository the pull request's branch "${branch}" is in. Use --pr auto.`);
+  }
+  return HEADS + branch;
 }
 
 /** Turn the flags into the repository and the one request field that names the target. */
@@ -199,49 +284,19 @@ export function resolveTarget(opts: TargetOpts): ResolvedTarget {
     throw new TargetError(`Pass only one of --pr, --base/--head, --commit, --range or --branch (got ${kinds.join(", ")}).`);
   }
 
-  let number: number | undefined;
-  let prRepo: string | undefined;
-  if (opts.pr === "auto") {
-    number = pullRequestFromActions();
-  } else if (opts.pr !== undefined) {
-    const url = opts.pr.match(PR_URL);
-    if (!url && /^https?:\/\//i.test(opts.pr) && !/^https?:\/\/(?:www\.)?github\.com\//i.test(opts.pr)) {
-      throw new TargetError(`--pr works with GitHub pull requests only, not "${opts.pr}".`);
-    }
-    const digits = url ? url[2] : opts.pr;
-    number = /^[0-9]+$/.test(digits) ? Number(digits) : 0;
-    if (number < 1 || number > 2 ** 31 - 1) {
-      throw new TargetError(`--pr takes a pull request number, a github.com pull request URL or "auto", not "${opts.pr}".`);
-    }
-    prRepo = url?.[1];
-    if (prRepo && opts.repo && repoKey(prRepo) !== repoKey(opts.repo)) {
-      throw new TargetError(`--pr names ${prRepo}, but --repo names ${opts.repo}.`);
-    }
+  const pr = opts.pr === undefined ? undefined : parsePr(opts.pr);
+  if (pr?.repo && opts.repo && !sameRepo(pr.repo, opts.repo)) {
+    throw new TargetError(`--pr names ${pr.repo}, but --repo names ${repoSlug(opts.repo) ?? "another repository"}.`);
   }
-
-  let repo: string;
-  let detectedUrl: string | undefined;
-  try {
-    const detected = detectRepo({ repo: prRepo ?? opts.repo, quiet: opts.quiet, repoOnly: true });
-    repo = detected.repo!;
-    detectedUrl = detected.repo_url;
-  } catch {
-    throw new TargetError("Could not tell which GitHub repository to scan from this directory. Pass --repo <owner/repo>.");
-  }
-  const url = opts.repoUrl ?? (repo.includes("://") ? repo : detectedUrl);
-  const provider = opts.provider ?? (url ? inferRemote(url).provider : "github");
-  if (provider !== "github") {
-    throw new TargetError(`--pr, --base/--head, --commit and --range work with GitHub repositories only, not ${provider}.`);
-  }
+  const repo = targetRepo(opts, pr?.repo);
 
   // The workflow's pull request and branches belong to the workflow's repository.
   const workflowRepo = process.env.GITHUB_REPOSITORY;
-  const inWorkflow = !workflowRepo || repoKey(workflowRepo) === repoKey(repo);
-
+  const inWorkflow = !workflowRepo || sameRepo(workflowRepo, repo);
   if (opts.pr === "auto" && !inWorkflow) {
     throw new TargetError(`--pr auto reads a pull request of ${workflowRepo}, but --repo names ${repo}.`);
   }
-  if (number !== undefined) return { repo, target: { pull_request: number } };
+  if (pr) return { repo, target: { pull_request: pr.number } };
 
   const local = isCheckoutOf(repo);
 
@@ -270,13 +325,18 @@ export function resolveTarget(opts: TargetOpts): ResolvedTarget {
     return { repo, target: { range: { base, head } } };
   }
 
-  const envHead = inWorkflow ? process.env.GITHUB_HEAD_REF || undefined : undefined;
-  const envBase = inWorkflow ? process.env.GITHUB_BASE_REF || undefined : undefined;
-  const base = opts.base ?? envBase;
+  // A branch known from the workflow or from HEAD is looked up as refs/heads/,
+  // where a tag of the same name does not matter, and sent by its plain name.
+  const baseRef = inWorkflow ? process.env.GITHUB_BASE_REF : undefined;
+  const base = opts.base ?? (baseRef ? HEADS + baseRef : undefined);
   if (base === undefined) {
     throw new TargetError("--base is required: it names the branch or commit to compare with.");
   }
-  const head = opts.head ?? envHead ?? (local ? tryGit(["symbolic-ref", "--quiet", "--short", "HEAD"]) : undefined);
+  let head = opts.head ?? (inWorkflow ? workflowHead(repo) : undefined);
+  if (head === undefined && local) {
+    const current = tryGit(["symbolic-ref", "--quiet", "HEAD"]);
+    if (current?.startsWith(HEADS)) head = current;
+  }
   if (head === undefined) {
     throw new TargetError(
       local
@@ -284,14 +344,16 @@ export function resolveTarget(opts: TargetOpts): ResolvedTarget {
         : `Pass --head explicitly: this directory is not a checkout of ${repo}.`
     );
   }
+  const plain = (ref: string) => (ref.startsWith(HEADS) ? ref.slice(HEADS.length) : ref);
   const quiet = opts.quiet === true;
-  const fork = opts.head === undefined && envHead ? " For a pull request from a fork, use --pr." : "";
   const diff = {
     base: resolveEndpoint("--base", base, repo, local, quiet),
-    head: resolveEndpoint("--head", head, repo, local, quiet, fork),
+    head: resolveEndpoint("--head", head, repo, local, quiet),
   };
-  if (diff.base === diff.head) {
-    throw new TargetError(`--base and --head are both "${diff.head}", so there is nothing to compare.`);
+  if (opts.base === undefined) diff.base = plain(diff.base);
+  if (opts.head === undefined) diff.head = plain(diff.head);
+  if (plain(diff.base) === plain(diff.head)) {
+    throw new TargetError(`--base and --head are both "${plain(diff.head)}", so there is nothing to compare.`);
   }
   return { repo, target: { [DIFF_FIELD]: diff } };
 }
@@ -299,7 +361,7 @@ export function resolveTarget(opts: TargetOpts): ResolvedTarget {
 // ── Submitting ─────────────────────────────────────────────────────────
 
 /** Refusals the caller can fix by asking for something else. */
-const INPUT_CODES = new Set([
+export const INPUT_CODES = new Set([
   "TOO_MANY_COMMITS",
   "PR_NOT_FOUND",
   "COMMIT_NOT_FOUND",
@@ -313,19 +375,26 @@ const INPUT_CODES = new Set([
   "REPO_NOT_FOUND",
   "INVALID_SCAN_MODE",
   "CREDENTIAL_IN_REF",
+  "NO_COMMON_HISTORY",
 ]);
 
-// Control, line-separator and text-direction characters, and lone surrogates.
-const UNPRINTABLE = /[\u0000-\u001f\u007f-\u009f\u200e\u200f\u2028-\u202e\u2066-\u2069]|\p{Cs}/gu;
+// Control, invisible, line-separator, text-direction and tag characters, and lone surrogates.
+const UNPRINTABLE =
+  /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff\u{e0000}-\u{e007f}]|\p{Cs}/gu;
 
 /** Server text that keeps its lines, safe to print to a terminal. */
 export function printable(text: string): string {
   return text.replace(UNPRINTABLE, (c) => (c === "\n" || c === "\t" ? c : ""));
 }
 
+/** A whole number, or undefined for anything else. */
+export function whole(value: unknown): number | undefined {
+  return Number.isSafeInteger(value) ? (value as number) : undefined;
+}
+
 /** Server text on one line, safe to print to a terminal. Empty for anything but text and whole numbers. */
 export function clean(value: unknown): string {
-  if (Number.isInteger(value)) return String(value);
+  if (whole(value) !== undefined) return String(value);
   if (typeof value !== "string") return "";
   return value.replace(/[\t\r\n]+/g, " ").replace(UNPRINTABLE, "").trim();
 }
@@ -337,7 +406,7 @@ function serverWords(data: any): string {
   return chars.length > 500 ? `${chars.slice(0, 500).join("")}...` : raw;
 }
 
-function refusal(code: string, data: any): string {
+export function refusal(code: string, data: any): string {
   let message = `Scan refused (${code}): ${serverWords(data) || "no reason given"}`;
   if (code === "NOTHING_TO_SCAN") message += "\nNo scan ran, so this is not a clean result.";
   if (code === "GITHUB_TOKEN_REQUIRED") {
@@ -376,7 +445,8 @@ export function describeSubmitFailure(status: number, data: any, isTarget: boole
     }
     return { message: `Forbidden (403): ${words || "access denied"}`, exitCode: EXIT_INSUFFICIENT_SCOPE };
   }
-  if (status === 429 && (!words || data?.scan_mode || /quota|scan limit/i.test(`${code} ${words}`))) {
+  const empty = !data || (typeof data === "object" && Object.keys(data).length === 0);
+  if (status === 429 && (empty || data.scan_mode || code === "QUOTA_EXCEEDED")) {
     return { message: "Quota exhausted", exitCode: EXIT_QUOTA_EXHAUSTED };
   }
   const label = code ? `HTTP ${status}, ${code}` : `HTTP ${status}`;
@@ -391,258 +461,9 @@ export function describeSubmitFailure(status: number, data: any, isTarget: boole
 export function targetIgnored(data: any): string | undefined {
   const id = clean(data?.scan_id);
   if (!id) return "The server's reply has no scan id, so there is no result to wait for.";
-  if (isTargetScan(data)) return undefined;
+  if (!["", "branch"].includes(clean(data.kind))) return undefined;
   return (
     `The server started scan ${id}, but not as a pull request or commit scan. ` +
     "It may not support them yet. That scan does not describe this change."
   );
-}
-
-// ── Results ────────────────────────────────────────────────────────────
-
-/** True for the payload of a pull request, diff, commits or range scan. */
-export function isTargetScan(data: any): boolean {
-  const kind = clean(data?.kind);
-  return (kind !== "" && kind !== "branch") || Array.isArray(data?.comparisons);
-}
-
-const IN_PROGRESS = ["queued", "pending", "processing"];
-
-const THRESHOLD = new Map([["note", 1], ["low", 1], ["warning", 2], ["medium", 2], ["error", 3], ["high", 3], ["critical", 4]]);
-
-/** True for a level --fail-on takes. */
-export function isFailOn(level: string): boolean {
-  return level === "never" || THRESHOLD.has(level);
-}
-
-// `error` without a more precise label may be a critical finding.
-const FINDING_RANK = new Map([...THRESHOLD, ["error", 4], ["moderate", 2]] as [string, number][]);
-
-function severityRank(f: any): number {
-  for (const s of [f?.severity_label, f?.severity]) {
-    const rank = FINDING_RANK.get(clean(s).toLowerCase());
-    if (rank !== undefined) return rank;
-  }
-  return Infinity;
-}
-
-const list = (v: unknown): any[] => (Array.isArray(v) ? v : []);
-
-/** How many findings a result reports, or undefined when it does not say. */
-function count(data: any, field: string): number | undefined {
-  const n = data?.comparison_summary?.[field];
-  if (Number.isInteger(n)) return n;
-  return Array.isArray(data?.[field]) ? data[field].length : undefined;
-}
-
-/**
- * A later commit in a range can remove what an earlier one added. A secret is
- * still in the history, so it counts; other findings are gone.
- */
-function countsTowardGate(f: any): boolean {
-  const category = clean(f?.category).toLowerCase();
-  return !clean(f?.resolved_in) || category === "" || category === "secret";
-}
-
-function isIncomplete(data: any): boolean {
-  return (
-    data?.status !== "completed" ||
-    data?.partial === true ||
-    data?.warning_code === "SCAN_PARTIAL" ||
-    list(data?.units).some((u) => u?.status !== "completed" || u?.partial === true) ||
-    list(data?.comparisons).some((c) => c?.comparison !== undefined && c?.comparison !== "compared")
-  );
-}
-
-/**
- * True when a failed scan compared nothing in full, so it says nothing about
- * the change. --allow-partial accepts gaps, not that.
- */
-function comparedNothing(data: any): boolean {
-  if (data?.status !== "failed") return false;
-  if (Array.isArray(data?.comparisons)) return !data.comparisons.some((c: any) => c?.comparison === "compared");
-  return !list(data?.units).some((u) => u?.role !== "base" && u?.status === "completed" && u?.partial !== true);
-}
-
-const cell = (v: unknown) => clean(v).replace(/\|/g, "\\|");
-const short = (v: unknown) => clean(v).slice(0, SHORT);
-
-function endpoint(v: any): string {
-  const ref = clean(typeof v === "string" ? v : v?.ref);
-  const sha = short(v?.sha);
-  if (!ref || FULL_SHA.test(ref)) return sha || short(ref);
-  return sha ? `${ref} (${sha})` : ref;
-}
-
-function describeTarget(data: any): string {
-  const base = endpoint(data?.base);
-  const head = endpoint(data?.head);
-  const ends = base && head ? `${base}${data?.kind === "range" ? ".." : "..."}${head}` : "";
-  const pr = clean(data?.pr_number);
-  if (pr) return `pull request #${pr}${ends ? `, ${ends}` : ""}`;
-  return ends || clean(data?.label) || clean(data?.kind) || "commits";
-}
-
-function findingLine(f: any, note = ""): string {
-  const line = clean(f?.line_start);
-  const file = clean(f?.file_path);
-  const parts = [
-    `**${clean(f?.severity_label) || clean(f?.severity) || "unknown severity"}**`,
-    clean(f?.rule_id),
-    file && (line ? `${file}:${line}` : file),
-  ].filter(Boolean);
-  const title = clean(f?.title);
-  return `- ${parts.join(" ")}${title ? `: ${title}` : ""}${note}`;
-}
-
-/** Says which merge commits were left out, or "" when none were. */
-export function skippedMerges(data: any): string {
-  const shas = list(data?.skipped_merges).map(short);
-  if (!shas.length) return "";
-  return (
-    `${shas.length} merge commit(s) were not scanned on their own: ${shas.join(", ")}. ` +
-    "Use --base and --head to cover changes made in a merge."
-  );
-}
-
-/** Markdown for a target scan, for when the server sends none. */
-export function renderTargetScan(data: any): string {
-  const out = [`# Rafter scan: ${describeTarget(data)}`, ""];
-  if (IN_PROGRESS.includes(data?.status)) {
-    out.push(`Status: ${data.status}. There are no results yet.`, "");
-    return out.join("\n");
-  }
-
-  const incomplete = isIncomplete(data);
-  const said = (field: string) => count(data, field) ?? "unknown";
-  out.push(
-    `${said("introduced")} introduced, ${said("resolved")} resolved, ${count(data, "suppressed") ?? 0} suppressed by .rafter.yml` +
-      `${incomplete ? " (INCOMPLETE)" : ""}.`,
-    "",
-    "This covers only the change. It is not a scan of the whole repository.",
-    ""
-  );
-  const moved = count(data, "moved") ?? 0;
-  if (moved > 0) out.push(`${moved} finding(s) moved to another place, which is neither introduced nor resolved.`, "");
-  const merges = skippedMerges(data);
-  if (merges) out.push(merges, "");
-  if (incomplete) {
-    out.push("**Not all of the change was scanned completely. Findings may be missing, so do not treat this result as clean.**", "");
-  }
-
-  const units = list(data?.units);
-  if (units.length) {
-    out.push("| Commit | Role | Status |", "|---|---|---|");
-    for (const u of units) {
-      const status = u?.status === "completed" && u?.partial === true ? "PARTIAL" : (cell(u?.status) || "unknown").toUpperCase();
-      out.push(`| ${short(u?.sha)} | ${cell(u?.role)} | ${status} |`);
-    }
-    out.push("");
-  }
-
-  const byCommit = new Map<string, any[]>();
-  for (const f of list(data?.introduced)) {
-    const sha = short(f?.introduced_in);
-    byCommit.set(sha, [...(byCommit.get(sha) ?? []), f]);
-  }
-  for (const [sha, findings] of byCommit) {
-    out.push(sha ? `## Introduced in ${sha}` : "## Introduced", "");
-    for (const f of findings) {
-      const later = short(f?.resolved_in);
-      out.push(findingLine(f, later ? ` (resolved later in ${later})` : ""));
-    }
-    out.push("");
-  }
-  const resolved = list(data?.resolved);
-  if (resolved.length) {
-    out.push("## Resolved", "");
-    for (const f of resolved) {
-      const sha = short(f?.resolved_in);
-      out.push(findingLine(f, sha ? ` (in ${sha})` : ""));
-    }
-    out.push("");
-  }
-  const suppressed = list(data?.suppressed);
-  if (suppressed.length) {
-    out.push("## Suppressed by .rafter.yml", "");
-    for (const f of suppressed) {
-      const sha = short(f?.suppressed_in);
-      out.push(findingLine(f, sha ? ` (in ${sha})` : ""));
-    }
-    out.push("");
-  }
-  return out.join("\n");
-}
-
-function printTargetFailure(data: any): void {
-  const code = clean(data?.error_code) || clean(data?.code);
-  const words = clean(data?.error);
-  console.error(`Scan failed${code ? ` (${code})` : ""}${words ? `: ${words}` : ""}`);
-  if (data?.retryable === true) console.error("This failure is retryable: start a new scan with `rafter run`.");
-}
-
-/**
- * Print a target scan and return its exit code. Without --fail-on: 1 when the
- * scan failed, else 0. With it: 1 when the change introduced a finding at or
- * above the level, EXIT_INCOMPLETE when the result cannot rule that out.
- */
-export function reportTargetScan(data: any, fmt: string, quiet?: boolean, gate?: TargetGate): number {
-  const failed = data?.status === "failed";
-  const empty = failed && !Array.isArray(data?.units) && !Array.isArray(data?.introduced);
-  if (!empty && fmt === "md") {
-    const md = typeof data?.markdown === "string" && data.markdown
-      ? printable(data.markdown)
-      : renderTargetScan(data);
-    process.stdout.write(md.endsWith("\n") ? md : `${md}\n`);
-  } else if (fmt !== "md") {
-    writePayload(data, fmt, quiet);
-  }
-  if (IN_PROGRESS.includes(data?.status)) return EXIT_SUCCESS;
-
-  const suppressed = count(data, "suppressed") ?? 0;
-  if (suppressed > 0) console.error(`${suppressed} finding(s) in this change are suppressed by .rafter.yml.`);
-  const merges = skippedMerges(data);
-  if (merges) console.error(merges);
-
-  if (empty) {
-    const code = clean(data?.error_code) || clean(data?.code);
-    if (INPUT_CODES.has(code)) {
-      console.error(refusal(code, data));
-      return EXIT_SCAN_NOT_FOUND;
-    }
-    printTargetFailure(data);
-    return EXIT_GENERAL_ERROR;
-  }
-
-  const incomplete = isIncomplete(data);
-  if (failed) printTargetFailure(data);
-  if (incomplete) {
-    const missing = list(data?.missing_scanners).map(clean).filter(Boolean);
-    console.error(
-      "Warning: Not all of the change was scanned completely, so findings may be missing." +
-        (missing.length ? ` Scanners that did not finish: ${missing.join(", ")}.` : "") +
-        " Do not treat this result as clean."
-    );
-  }
-  if (!gate || gate.failOn === "never") return failed ? EXIT_GENERAL_ERROR : EXIT_SUCCESS;
-
-  const introduced = list(data?.introduced);
-  const failing = introduced.filter((f) => countsTowardGate(f) && severityRank(f) >= THRESHOLD.get(gate.failOn)!).length;
-  if (failing > 0) {
-    console.error(`${failing} introduced finding(s) at or above --fail-on ${gate.failOn}.`);
-    return EXIT_GENERAL_ERROR;
-  }
-  if (!Array.isArray(data?.introduced) || (count(data, "introduced") ?? 0) > introduced.length) {
-    console.error("The result does not list every introduced finding, so --fail-on cannot be checked (exit 6).");
-    return EXIT_INCOMPLETE;
-  }
-  if (comparedNothing(data)) {
-    console.error("Nothing in this change was compared completely, so --fail-on cannot be checked (exit 6).");
-    return EXIT_INCOMPLETE;
-  }
-  if (incomplete && !gate.allowPartial) {
-    console.error("An incomplete scan cannot pass --fail-on (exit 6). Pass --allow-partial to accept it.");
-    return EXIT_INCOMPLETE;
-  }
-  return EXIT_SUCCESS;
 }
