@@ -166,6 +166,33 @@ def _resolve_rafter_path() -> str:
     return "rafter"
 
 
+_SAFE_HOOK_PATH = re.compile(r"^[A-Za-z0-9_@+=:,./-]+$")
+
+
+def _quote_hook_path(p: str, plat: str | None = None) -> str:
+    """Quote a path for the ``sh -c`` that runs a hook command.
+
+    An unquoted path with a space (``C:\\Program Files``, ``C:\\Users\\First Last``)
+    splits under sh, and sh eats its backslashes (GH #389). On Windows, forward
+    slashes in double quotes parse the same in Git Bash's sh and in cmd.exe,
+    where single quotes are not quotes.
+    """
+    if (plat or sys.platform) == "win32":
+        p = p.replace("\\", "/")
+        if _SAFE_HOOK_PATH.match(p):
+            return p
+        if not re.search(r'[$`"]', p):
+            return f'"{p}"'
+    if _SAFE_HOOK_PATH.match(p):
+        return p
+    return "'" + p.replace("'", "'\\''") + "'"
+
+
+def _hook_bin() -> str:
+    """The rafter executable as it goes into a hook command."""
+    return _quote_hook_path(_resolve_rafter_path())
+
+
 def _own_session(root: Path, quiet: bool, session: InstallSession | None) -> tuple[InstallSession, bool]:
     """The caller's session, or a fresh one the caller must save (direct calls from tests)."""
     if session is not None:
@@ -194,7 +221,7 @@ def _install_claude_code_hooks(root: Path, quiet: bool = False) -> None:
     if "PreToolUse" not in settings["hooks"]:
         settings["hooks"]["PreToolUse"] = []
 
-    rafter_bin = _resolve_rafter_path()
+    rafter_bin = _hook_bin()
     pre_command = f"{rafter_bin} hook pretool"
     post_command = f"{rafter_bin} hook posttool"
 
@@ -210,7 +237,7 @@ def _install_claude_code_hooks(root: Path, quiet: bool = False) -> None:
         entry for entry in settings["hooks"]["PreToolUse"]
         if not any(
             h.get("command", "") in (pre_command, _old_pre)
-            or "rafter hook pretool" in h.get("command", "")
+            or "hook pretool" in h.get("command", "")
             for h in (entry.get("hooks") or [])
         )
     ]
@@ -218,7 +245,7 @@ def _install_claude_code_hooks(root: Path, quiet: bool = False) -> None:
         entry for entry in settings["hooks"]["PostToolUse"]
         if not any(
             h.get("command", "") in (post_command, _old_post)
-            or "rafter hook posttool" in h.get("command", "")
+            or "hook posttool" in h.get("command", "")
             for h in (entry.get("hooks") or [])
         )
     ]
@@ -723,7 +750,7 @@ def _install_codex_hooks(root: Path, quiet: bool = False) -> None:
             _init_alert(quiet, fmt.warning("Existing Codex hooks.json was unreadable, creating new one"))
 
     hooks = config.setdefault("hooks", {})
-    rafter_bin = _resolve_rafter_path()
+    rafter_bin = _hook_bin()
     for event, sub in (("PreToolUse", "pretool"), ("PostToolUse", "posttool")):
         entries = hooks.get(event) or []
         entries = [
@@ -759,7 +786,7 @@ def _install_gemini_hooks(root: Path, quiet: bool = False) -> None:
             _init_alert(quiet, fmt.warning("Existing Gemini settings.json was unreadable, creating new one"))
 
     hooks = settings.setdefault("hooks", {})
-    rafter_bin = _resolve_rafter_path()
+    rafter_bin = _hook_bin()
     for event, sub, matcher in (
         ("BeforeTool", "pretool", "run_shell_command|write_file|replace"),
         ("AfterTool", "posttool", ".*"),
@@ -802,7 +829,7 @@ def _install_cursor_hooks(root: Path, quiet: bool = False) -> None:
 
     # The resolved path, as for the Claude Code and Codex hooks: Cursor runs
     # hooks without the user's shell PATH, where a bare `rafter` may not resolve.
-    rafter_bin = _resolve_rafter_path()
+    rafter_bin = _hook_bin()
     for event, args in _CURSOR_HOOK_EVENTS:
         command = f"{rafter_bin} {args}"
         entries = config["hooks"].get(event)
@@ -810,7 +837,7 @@ def _install_cursor_hooks(root: Path, quiet: bool = False) -> None:
             entries = []
         entries = [
             e for e in entries
-            if "rafter hook" not in (e or {}).get("command", "")
+            if not any(m in (e or {}).get("command", "") for m in ("hook pretool", "hook posttool"))
         ]
         entries.append({"command": command, "type": "command", "timeout": 5000})
         config["hooks"][event] = entries
@@ -3170,12 +3197,11 @@ def _check_claude_code() -> _CheckResult:
     except (json.JSONDecodeError, OSError) as e:
         return _CheckResult(name, False, f"Cannot read settings: {e}", optional=True)
 
-    # Python install writes an absolute path (/home/foo/bin/rafter hook
-    # pretool), Node writes the bare `rafter hook pretool`. Substring match
-    # accepts both.
+    # Python writes `<rafter path> hook pretool` and Node writes
+    # `<node> <entrypoint> hook pretool`, either path possibly quoted.
     hooks = settings.get("hooks", {}).get("PreToolUse", [])
     has_rafter = any(
-        any("rafter hook pretool" in str(h.get("command", "")) for h in (entry.get("hooks") or []))
+        any("hook pretool" in str(h.get("command", "")) for h in (entry.get("hooks") or []))
         for entry in hooks
     )
     if not has_rafter:
@@ -4139,11 +4165,11 @@ def status(
             hooks = settings.get("hooks", {})
             for hook_entry in hooks.get("PreToolUse", []):
                 for h in hook_entry.get("hooks", []):
-                    if "rafter hook pretool" in h.get("command", ""):
+                    if "hook pretool" in h.get("command", ""):
                         pretool_ok = True
             for hook_entry in hooks.get("PostToolUse", []):
                 for h in hook_entry.get("hooks", []):
-                    if "rafter hook posttool" in h.get("command", ""):
+                    if "hook posttool" in h.get("command", ""):
                         posttool_ok = True
         except Exception:
             pass
