@@ -53,6 +53,9 @@ EXIT_INSUFFICIENT_SCOPE = 4
 # sable-9ddf — a paid Plus scan was refused because approval is required and no
 # explicit confirmation (--yes / RAFTER_CONFIRM=1 / interactive yes) was given.
 EXIT_CONFIRMATION_REQUIRED = 5
+# sable-aytn — a commit/PR scan finished without covering every commit
+# completely (a unit failed or was partial). Never read as clean in CI.
+EXIT_INCOMPLETE = 6
 
 
 def handle_403(resp: "requests.Response") -> int:

@@ -15,6 +15,7 @@ import pytest
 from rafter_cli.commands.backend import _do_remote_scan, _handle_scan_status_interactive
 from rafter_cli.utils.api import (
     EXIT_GENERAL_ERROR,
+    EXIT_INCOMPLETE,
     EXIT_INSUFFICIENT_SCOPE,
     EXIT_QUOTA_EXHAUSTED,
     EXIT_SUCCESS,
@@ -713,3 +714,35 @@ class TestLiveAPI:
         assert status_resp.json()["status"] in (
             "queued", "pending", "processing", "completed", "failed"
         )
+
+
+# sable-aytn — a PR/commit scan exits on what the change introduced, and an
+# incomplete result is never read as clean.
+_UNIT = lambda status, partial=False: {"sha": "a" * 40, "role": "head", "status": status, "partial": partial}
+_WARNING = {"rule_id": "r1", "severity": "warning", "file_path": "a.go", "line_start": 3, "title": "t", "introduced_in": "a" * 40}
+
+
+@pytest.mark.parametrize("data,fail_on,allow_partial,expected", [
+    ({"status": "completed", "units": [_UNIT("completed")], "introduced": [_WARNING]}, "warning", False, EXIT_GENERAL_ERROR),
+    ({"status": "completed", "units": [_UNIT("completed")], "introduced": [_WARNING]}, "error", False, EXIT_SUCCESS),
+    ({"status": "completed", "partial": True, "units": [_UNIT("completed", True)], "introduced": []}, "error", False, EXIT_INCOMPLETE),
+    ({"status": "completed", "partial": True, "units": [_UNIT("completed", True)], "introduced": []}, "error", True, EXIT_SUCCESS),
+    ({"status": "failed", "error_code": "UNITS_FAILED", "units": [_UNIT("completed"), _UNIT("failed")], "introduced": []}, "error", False, EXIT_INCOMPLETE),
+], ids=["warning-fail-on-warning", "warning-fail-on-error", "partial", "partial-allowed", "units-failed"])
+@patch("rafter_cli.commands.backend.api_get")
+def test_commit_scan_exit_codes(mock_get, data, fail_on, allow_partial, expected, capsys):
+    mock_get.return_value = _mock_response(200, json_body=data)
+    with pytest.raises(click.exceptions.Exit) as exc:
+        _handle_scan_status_interactive("s1", {"x-api-key": "k"}, "md", True, {"fail_on": fail_on, "allow_partial": allow_partial})
+    assert exc.value.exit_code == expected
+    assert "| Commit | Role | Status |" in capsys.readouterr().out
+
+
+@patch("rafter_cli.commands.backend.api_post")
+def test_pr_url_sends_pull_request_on_that_repo_without_branch(mock_post):
+    mock_post.return_value = _mock_response(200, json_body={"scan_id": "scan-pr"})
+    _do_remote_scan(repo=None, branch=None, api_key="k", fmt="json", skip_interactive=True, quiet=True,
+                    pr="https://github.com/acme/app/pull/42")
+    body = mock_post.call_args.kwargs["json"]
+    assert body["repository_name"] == "acme/app" and body["pull_request"] == 42
+    assert "branch_name" not in body

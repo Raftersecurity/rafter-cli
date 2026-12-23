@@ -19,6 +19,7 @@ from ..utils.api import (
     API_TIMEOUT_SHORT,
     EXIT_CONFIRMATION_REQUIRED,
     EXIT_GENERAL_ERROR,
+    EXIT_INCOMPLETE,
     EXIT_QUOTA_EXHAUSTED,
     EXIT_SCAN_NOT_FOUND,
     EXIT_SUCCESS,
@@ -28,6 +29,17 @@ from ..utils.api import (
 )
 from ..utils.formatter import fmt as output_fmt, is_agent_mode, print_stderr
 from ..utils.git import _run, branch_from_env, detect_repo, remote_branch_sha
+from .commit_target import (
+    TargetError,
+    commit_scan_verdict,
+    has_commit_target,
+    render_commit_scan_md,
+    resolve_commit_target,
+)
+
+# Server-side rejections of a commit target are bad input, like a bad flag.
+_TARGET_ERROR_CODES = {"TOO_MANY_COMMITS", "PR_NOT_FOUND", "COMMIT_NOT_FOUND", "GITHUB_TOKEN_REQUIRED", "INVALID_REF"}
+_FAIL_ON = ("error", "warning", "note", "never")
 
 
 def _plus_approval_gate_enabled() -> bool:
@@ -416,7 +428,7 @@ def _print_error(message: str) -> None:
 
 
 def _handle_scan_status_interactive(
-    scan_id: str, headers: dict, fmt: str, quiet: bool
+    scan_id: str, headers: dict, fmt: str, quiet: bool, commit_opts: "dict | None" = None
 ) -> int:
     budget = _FailureBudget()
 
@@ -460,18 +472,26 @@ def _handle_scan_status_interactive(
             if status == "completed":
                 if not quiet:
                     print("Scan completed!", file=sys.stderr)
+                if commit_opts is not None:
+                    _finish_commit_scan(data, fmt, quiet, commit_opts)
                 _warn_if_partial(data)
                 return write_payload(data, fmt, quiet)
             elif status == "failed":
+                if commit_opts is not None:
+                    _finish_commit_scan(data, fmt, quiet, commit_opts)
                 _report_failed_scan(data, fmt)
         if not quiet:
             print(f"Scan status: {status}", file=sys.stderr)
     elif status == "completed":
         if not quiet:
             print("Scan completed!", file=sys.stderr)
+        if commit_opts is not None:
+            _finish_commit_scan(data, fmt, quiet, commit_opts)
         _warn_if_partial(data)
         return write_payload(data, fmt, quiet)
     elif status == "failed":
+        if commit_opts is not None:
+            _finish_commit_scan(data, fmt, quiet, commit_opts)
         _report_failed_scan(data, fmt)
     else:
         if not quiet:
@@ -496,14 +516,48 @@ def _warn_if_partial(data: dict) -> None:
     )
 
 
-def _report_failed_scan(data: dict, fmt: str) -> None:
-    """A failed scan: say why on stderr, as the API explains it, and in JSON
-    mode hand the payload to stdout so an agent can read error_code/retryable."""
+def _print_failure(data: dict) -> None:
     code = f" ({data['error_code']})" if isinstance(data.get("error_code"), str) else ""
     reason = f": {data['error']}" if isinstance(data.get("error"), str) and data["error"] else ""
     print(f"Scan failed{code}{reason}", file=sys.stderr)
     if data.get("retryable") is True:
         print("This failure is retryable: start a new scan with `rafter run`.", file=sys.stderr)
+
+
+def _finish_commit_scan(data: dict, fmt: str, quiet: bool, opts: dict) -> None:
+    """A finished PR/commit/range scan. A failure with no per-commit results is
+    an ordinary failed scan (returns, for the caller to report); otherwise
+    whatever arrived is shown and this exits: 1 when the change introduced
+    findings at or above --fail-on, EXIT_INCOMPLETE when some commit was not
+    scanned completely unless --allow-partial, else 0."""
+    if data.get("status") == "failed" and not isinstance(data.get("units"), list):
+        return
+    if data.get("status") == "failed":
+        _print_failure(data)
+    else:
+        _warn_if_partial(data)
+    if fmt == "md" and not data.get("markdown"):
+        sys.stdout.write(render_commit_scan_md(data))
+    else:
+        write_payload(data, fmt, quiet)
+    failing, incomplete = commit_scan_verdict(data, opts["fail_on"])
+    if failing:
+        print(f"{failing} introduced finding(s) at or above --fail-on {opts['fail_on']}.", file=sys.stderr)
+        raise typer.Exit(code=EXIT_GENERAL_ERROR)
+    if incomplete and not opts["allow_partial"]:
+        print(
+            "Warning: Not every commit was scanned completely, so this is not a clean result (exit 6). "
+            "Pass --allow-partial to accept it.",
+            file=sys.stderr,
+        )
+        raise typer.Exit(code=EXIT_INCOMPLETE)
+    raise typer.Exit(code=EXIT_SUCCESS)
+
+
+def _report_failed_scan(data: dict, fmt: str) -> None:
+    """A failed scan: say why on stderr, as the API explains it, and in JSON
+    mode hand the payload to stdout so an agent can read error_code/retryable."""
+    _print_failure(data)
     if fmt == "json":
         write_payload(data, fmt)
     raise typer.Exit(code=EXIT_GENERAL_ERROR)
@@ -521,6 +575,12 @@ def _do_remote_scan(
     provider: "str | None" = None,
     repo_url: "str | None" = None,
     yes: bool = False,
+    pr: "str | None" = None,
+    commit: "str | None" = None,
+    commits: "str | None" = None,
+    range_: "str | None" = None,
+    fail_on: str = "error",
+    allow_partial: bool = False,
 ) -> None:
     """Shared implementation for remote backend scan — used by both `rafter run` and `rafter scan`."""
     import os as _os
@@ -531,19 +591,35 @@ def _do_remote_scan(
 
     key = resolve_key(api_key)
     gh_token = github_token or _os.environ.get("RAFTER_GITHUB_TOKEN")
+
+    # sable-aytn — a PR, commit, commit list or range instead of a branch.
+    commit_scan = has_commit_target(pr, commit, commits, range_)
+    target: dict = {}
+    if commit_scan:
+        if fail_on not in _FAIL_ON:
+            print(f'--fail-on takes error, warning, note or never, not "{fail_on}".', file=sys.stderr)
+            raise typer.Exit(code=EXIT_SCAN_NOT_FOUND)
+        try:
+            target, target_repo = resolve_commit_target(pr, commit, commits, range_)
+        except TargetError as e:
+            print(str(e), file=sys.stderr)
+            raise typer.Exit(code=EXIT_SCAN_NOT_FOUND)
+        repo = target_repo or repo
+
     try:
-        repo_slug, branch_name, detected_provider, detected_repo_url = detect_repo(repo, branch)
+        repo_slug, branch_name, detected_provider, detected_repo_url = detect_repo(repo, branch, branch_optional=commit_scan)
     except RuntimeError as e:
         _print_error(str(e))
         raise typer.Exit(code=EXIT_GENERAL_ERROR)
 
     if not (repo and branch) and not quiet:
-        print(f"Repo auto-detected: {repo_slug} @ {branch_name} (note: scanning remote)", file=sys.stderr)
+        at = f" @ {branch_name}" if branch_name else ""
+        print(f"Repo auto-detected: {repo_slug}{at} (note: scanning remote)", file=sys.stderr)
 
     # The backend clones the remote, so an auto-detected branch that was never
     # pushed can only fail there. Say so now instead of queueing that scan.
     # A repo_url is inferred only when the slug came from the origin remote.
-    if detected_repo_url and not branch and not branch_from_env():
+    if detected_repo_url and not branch and not branch_from_env() and not commit_scan:
         remote_sha = remote_branch_sha(branch_name)
         if remote_sha is None:
             _print_error(
@@ -569,7 +645,13 @@ def _do_remote_scan(
 
     headers = {"x-api-key": key, "Content-Type": "application/json"}
 
-    body: dict = {"repository_name": repo_slug, "branch_name": branch_name, "scan_mode": mode}
+    if commit_scan and resolved_provider and resolved_provider != "github":
+        print(f"--pr/--commit/--commits/--range work with GitHub repositories only, not {resolved_provider}.", file=sys.stderr)
+        raise typer.Exit(code=EXIT_SCAN_NOT_FOUND)
+
+    body: dict = {"repository_name": repo_slug, "scan_mode": mode, **target}
+    if branch_name:
+        body["branch_name"] = branch_name
     if gh_token:
         body["github_token"] = gh_token
 
@@ -586,6 +668,17 @@ def _do_remote_scan(
         json=body,
         timeout=API_TIMEOUT,
     )
+
+    try:
+        rejected = resp.json() if resp.status_code != 200 else None
+    except ValueError:
+        rejected = None
+    if isinstance(rejected, dict) and rejected.get("error_code") in _TARGET_ERROR_CODES:
+        msg = rejected.get("error") if isinstance(rejected.get("error"), str) else rejected.get("message", rejected["error_code"])
+        print(f"Scan refused ({rejected['error_code']}): {msg}", file=sys.stderr)
+        if rejected["error_code"] == "GITHUB_TOKEN_REQUIRED":
+            print("Pass --github-token (or set RAFTER_GITHUB_TOKEN) with read access to the repository.", file=sys.stderr)
+        raise typer.Exit(code=EXIT_SCAN_NOT_FOUND)
 
     forbidden_code = handle_403(resp)
     if forbidden_code >= 0:
@@ -604,7 +697,10 @@ def _do_remote_scan(
     if skip_interactive:
         return
 
-    _handle_scan_status_interactive(scan_id, headers, fmt, quiet)
+    if commit_scan:
+        _handle_scan_status_interactive(scan_id, headers, fmt, quiet, {"fail_on": fail_on, "allow_partial": allow_partial})
+    else:
+        _handle_scan_status_interactive(scan_id, headers, fmt, quiet)
 
 
 def register_backend_commands(app: typer.Typer) -> None:
@@ -622,10 +718,17 @@ def register_backend_commands(app: typer.Typer) -> None:
         repo_url: str = typer.Option(None, "--repo-url", help="full https clone URL for non-github remotes (default: auto-detected)"),
         skip_interactive: bool = typer.Option(False, "--skip-interactive", help="do not wait for scan to complete"),
         yes: bool = typer.Option(False, "--yes", "-y", help="confirm a paid Plus scan without prompting (when scan.plus_requires_approval is on)"),
+        pr: str = typer.Option(None, "--pr", help="scan what a GitHub pull request changes (number or URL)"),
+        commit: str = typer.Option(None, "--commit", help="scan the tree at one commit"),
+        commits: str = typer.Option(None, "--commits", help="scan what each listed commit changes (sha,sha,...)"),
+        range_: str = typer.Option(None, "--range", help="scan what each commit in a range changes (base..head)"),
+        fail_on: str = typer.Option("error", "--fail-on", help="with --pr/--commit/--commits/--range: exit 1 on introduced findings at this level or above: error | warning | note | never"),
+        allow_partial: bool = typer.Option(False, "--allow-partial", help="with --pr/--commit/--commits/--range: exit 0 even if some commit was not scanned completely"),
         quiet: bool = typer.Option(False, "--quiet", help="suppress status messages"),
     ):
         """Trigger a security scan."""
-        _do_remote_scan(repo, branch, api_key, fmt, skip_interactive, quiet, mode, github_token=github_token, provider=provider, repo_url=repo_url, yes=yes)
+        _do_remote_scan(repo, branch, api_key, fmt, skip_interactive, quiet, mode, github_token=github_token, provider=provider, repo_url=repo_url, yes=yes,
+                        pr=pr, commit=commit, commits=commits, range_=range_, fail_on=fail_on, allow_partial=allow_partial)
 
     @app.command()
     def get(

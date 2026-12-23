@@ -214,7 +214,8 @@ def infer_remote(url: str) -> tuple[str, str | None]:
 def detect_repo(
     repo: str | None = None,
     branch: str | None = None,
-) -> tuple[str, str, str | None, str | None]:
+    branch_optional: bool = False,
+) -> tuple[str, str | None, str | None, str | None]:
     """Auto-detect repo slug and branch from git or CI env vars.
 
     Returns (repo_slug, branch, provider, repo_url). provider/repo_url are
@@ -230,7 +231,7 @@ def detect_repo(
     provider: str | None = None
     repo_url: str | None = None
 
-    if repo_slug and branch_name:
+    if repo_slug and (branch_name or branch_optional):
         return repo_slug, branch_name, provider, repo_url
 
     if not is_inside_repo():
@@ -250,7 +251,7 @@ def detect_repo(
         repo_slug = parse_remote(remote_url)
         provider, repo_url = infer_remote(remote_url)
 
-    if not branch_name:
+    if not branch_name and not branch_optional:
         branch_name = safe_branch()
 
     return repo_slug, branch_name, provider, repo_url
