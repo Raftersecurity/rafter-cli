@@ -117,6 +117,12 @@ describe("scanText — real pattern matching", () => {
     expect(matches.some(m => m.pattern.name === "Google API Key")).toBe(true);
   });
 
+  it("detects a Google auth key in plain text (sable-f109)", () => {
+    const key = "AQ.Ab8RN6" + "aZ9_".repeat(11);
+    expect(scanText(`trace cred=${key} ok`).some(m => m.pattern.name === "Google Auth Key")).toBe(true);
+    expect(scanText(`too long ${key}Q`).some(m => m.pattern.name === "Google Auth Key")).toBe(false);
+  });
+
   it("detects npm token", () => {
     const text = 'NPM_TOKEN=npm_aB3dEfGhIjKlMnOpQrStUvWxYz0123456789';
     const matches = scanText(text);

@@ -1,0 +1,57 @@
+[
+  {
+    "label": "auth key alone in a chat message",
+    "prefix": "hey, use this for the demo AQ.Ab8RN6", "fill": "aZ9_", "len": 11, "suffix": " and tell me if it works",
+    "expect": "Google Auth Key"
+  },
+  {
+    "label": "auth key in an LLM trace line with no key-like name",
+    "prefix": "trace: model=gemini-2.5 cred=AQ.Ab8RN6", "fill": "Qw-7", "len": 11, "suffix": " status=ok",
+    "expect": "Google Auth Key"
+  },
+  {
+    "label": "auth key in a curl header",
+    "prefix": "curl -H \"x-goog-api-key: AQ.Ab8RN6", "fill": "k2_P", "len": 11, "suffix": "\" https://generativelanguage.googleapis.com/v1beta/models",
+    "expect": "Google Auth Key"
+  },
+  {
+    "label": "auth key in code",
+    "prefix": "client = genai.Client(api_key=\"AQ.Ab8RN6", "fill": "mN0-", "len": 11, "suffix": "\")",
+    "expect": "Google Auth Key"
+  },
+  {
+    "label": "auth key at end of text",
+    "prefix": "AQ.Ab8RN6", "fill": "Zz00", "len": 11, "suffix": "",
+    "expect": "Google Auth Key"
+  },
+  {
+    "label": "CONTROL legacy AIza key in plain text",
+    "prefix": "old key AIzaSy", "fill": "Dd0-", "len": 8, "suffix": "Abc in chat",
+    "expect": "Google API Key"
+  },
+  {
+    "label": "prose mentioning AQ. stays quiet",
+    "prefix": "See section AQ. Above, the AQ.Ab8RN6 note and AQ.short are fine.", "fill": "", "len": 0, "suffix": "",
+    "expect": null
+  },
+  {
+    "label": "wrong fixed prefix Ab8RN5 stays quiet",
+    "prefix": "AQ.Ab8RN5", "fill": "aZ9_", "len": 11, "suffix": "",
+    "expect": null
+  },
+  {
+    "label": "body one char short stays quiet",
+    "prefix": "AQ.Ab8RN6", "fill": "aZ9_", "len": 10, "suffix": "aZ9",
+    "expect": null
+  },
+  {
+    "label": "body one char long stays quiet",
+    "prefix": "AQ.Ab8RN6", "fill": "aZ9_", "len": 11, "suffix": "Q",
+    "expect": null
+  },
+  {
+    "label": "lowercase prefix stays quiet",
+    "prefix": "aq.ab8rn6", "fill": "aZ9_", "len": 11, "suffix": "",
+    "expect": null
+  }
+]

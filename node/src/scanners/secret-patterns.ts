@@ -62,6 +62,15 @@ export const DEFAULT_SECRET_PATTERNS: Pattern[] = [
     description: "Google API Key detected"
   },
   {
+    // AI Studio has issued only these since 2026-05-28. AQ.Ab8RN6 plus 44
+    // characters, as in betterleaks' gcp-gemini-api rule; the lookahead keeps
+    // a longer token from matching on its first 53 characters.
+    name: "Google Auth Key",
+    regex: "\\bAQ\\.Ab8RN6[A-Za-z0-9_-]{44}(?![A-Za-z0-9_-])",
+    severity: "critical",
+    description: "Google auth key (AI Studio / Gemini API) detected"
+  },
+  {
     name: "Google OAuth",
     regex: "[0-9]+-[0-9A-Za-z_]{32}\\.apps\\.googleusercontent\\.com",
     severity: "critical",
