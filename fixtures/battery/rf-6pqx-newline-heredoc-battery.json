@@ -1063,5 +1063,509 @@
     "want": [
       "low"
     ]
+  },
+  {
+    "label": "#405: grep 'done$' then ; ls",
+    "cmd": "grep 'done$' notes.txt; ls",
+    "want": [
+      "low"
+    ]
+  },
+  {
+    "label": "#405: grep 'done$' then && ls",
+    "cmd": "grep 'done$' notes.txt && ls",
+    "want": [
+      "low"
+    ]
+  },
+  {
+    "label": "#405: grep 'done$' piped to wc",
+    "cmd": "grep 'done$' notes.txt | wc -l",
+    "want": [
+      "low"
+    ]
+  },
+  {
+    "label": "#405: grep 'done$' alone",
+    "cmd": "grep 'done$' notes.txt",
+    "want": [
+      "low"
+    ]
+  },
+  {
+    "label": "#405: ls then grep 'done$'",
+    "cmd": "ls; grep 'done$' notes.txt",
+    "want": [
+      "low"
+    ]
+  },
+  {
+    "label": "#405: grep 'done' then ls",
+    "cmd": "grep 'done' notes.txt; ls",
+    "want": [
+      "low"
+    ]
+  },
+  {
+    "label": "#405: grep \"done$\" then ls",
+    "cmd": "grep \"done$\" notes.txt; ls",
+    "want": [
+      "low"
+    ]
+  },
+  {
+    "label": "#405: grep 'done[$]' then ls",
+    "cmd": "grep 'done[$]' notes.txt; ls",
+    "want": [
+      "low"
+    ]
+  },
+  {
+    "label": "#405: the same line in a heredoc body may stay flagged (its text can run later)",
+    "cmd": "cat <<'E'\ngrep 'done$' notes.txt; ls\nE",
+    "want": [
+      "low",
+      "high"
+    ]
+  },
+  {
+    "label": "#405: two quoted $ anchors then a pipe",
+    "cmd": "grep -E '^a$' f | grep -v 'b$' | sort",
+    "want": [
+      "low"
+    ]
+  },
+  {
+    "label": "#405: escaped quote before a quoted $ may stay flagged",
+    "cmd": "echo 'it'\\''s done$'; ls",
+    "want": [
+      "low",
+      "high"
+    ]
+  },
+  {
+    "label": "#405: $' in a heredoc with an odd quote may stay flagged",
+    "cmd": "cat > n.md <<'E'\ndon't write $'\nE\nls",
+    "want": [
+      "low",
+      "high"
+    ]
+  },
+  {
+    "label": "#405: an ANSI-C example in a heredoc body may stay flagged",
+    "cmd": "cat > n.md <<'E'\nQuote a tab with $'a\\tb c'.\nE",
+    "want": [
+      "low",
+      "high"
+    ]
+  },
+  {
+    "label": "#405: rm -rf / after a quoted $ stays critical",
+    "cmd": "grep 'done$' notes.txt; rm -rf /",
+    "want": [
+      "critical"
+    ]
+  },
+  {
+    "label": "#405: ANSI-C payload after a quoted $ stays critical",
+    "cmd": "echo 'a$' ; bash -c $'rm\\x20-rf\\x20/'",
+    "want": [
+      "critical"
+    ]
+  },
+  {
+    "label": "#405: ANSI-C payload after \"$'\" stays flagged",
+    "cmd": "echo \"$'\" ; bash -c $'rm\\x20-rf\\x20/'",
+    "want": [
+      "critical",
+      "high"
+    ]
+  },
+  {
+    "label": "#405: ANSI-C hiding words after a quoted $ stays high",
+    "cmd": "grep 'done$' notes.txt; bash -c $'echo\\x20hi'",
+    "want": [
+      "high"
+    ]
+  },
+  {
+    "label": "#405: ANSI-C payload inside $( ) in double quotes",
+    "cmd": "echo \"$(bash -c $'rm\\x20-rf\\x20/')\"",
+    "want": [
+      "critical"
+    ]
+  },
+  {
+    "label": "#405: odd quote in a comment does not hide ANSI-C",
+    "cmd": "# don't\nbash -c $'echo\\x20hi'",
+    "want": [
+      "high"
+    ]
+  },
+  {
+    "label": "#405: balanced quotes in comments do not hide ANSI-C",
+    "cmd": "# it's\nbash -c $'echo\\x20hi' # it's",
+    "want": [
+      "high"
+    ]
+  },
+  {
+    "label": "#405: ANSI-C in an executed heredoc body stays flagged",
+    "cmd": "bash <<'E'\ngrep 'x$' f; bash -c $'rm\\x20-rf\\x20/'\nE",
+    "want": [
+      "critical",
+      "high"
+    ]
+  },
+  {
+    "label": "#405: unterminated quote before ANSI-C",
+    "cmd": "echo 'oops ; bash -c $'echo\\x20hi'",
+    "want": [
+      "high"
+    ]
+  },
+  {
+    "label": "#405: unterminated ANSI-C string",
+    "cmd": "grep 'done$' f; bash -c $'rm\\x20-rf\\x20/",
+    "want": [
+      "critical",
+      "high"
+    ]
+  },
+  {
+    "label": "#405: bash -c over bash -c with a dq ANSI-C operand",
+    "cmd": "bash -c \"bash -c $'rm\\x20-rf\\x20/'\"",
+    "want": [
+      "critical"
+    ]
+  },
+  {
+    "label": "#405: eval over bash -c with a dq ANSI-C operand",
+    "cmd": "eval \"bash -c $'rm\\x20-rf\\x20/'\"",
+    "want": [
+      "critical"
+    ]
+  },
+  {
+    "label": "#405: eval over eval with a dq ANSI-C operand",
+    "cmd": "eval \"eval $'rm\\x20-rf\\x20/'\"",
+    "want": [
+      "critical"
+    ]
+  },
+  {
+    "label": "#405: env bash -c over bash -c with a dq ANSI-C operand",
+    "cmd": "env A=1 bash -c \"bash -c $'rm\\x20-rf\\x20/'\"",
+    "want": [
+      "critical"
+    ]
+  },
+  {
+    "label": "#405: # after a command substitution is not a comment",
+    "cmd": "echo $(echo)# ; bash -c $'rm\\x20-rf\\x20/'",
+    "want": [
+      "critical"
+    ]
+  },
+  {
+    "label": "#405: # after an arithmetic expansion is not a comment",
+    "cmd": "echo $((1))# ; bash -c $'rm\\x20-rf\\x20/'",
+    "want": [
+      "critical"
+    ]
+  },
+  {
+    "label": "#405: # after an escaped space is not a comment",
+    "cmd": "echo \\ # ; bash -c $'rm\\x20-rf\\x20/'",
+    "want": [
+      "critical"
+    ]
+  },
+  {
+    "label": "#405: # inside ${ } is not a comment",
+    "cmd": "echo ${x:- # }; bash -c $'rm\\x20-rf\\x20/'",
+    "want": [
+      "critical"
+    ]
+  },
+  {
+    "label": "#405: # after a carriage return is not a comment",
+    "cmd": "echo a\r# ; bash -c $'rm\\x20-rf\\x20/'",
+    "want": [
+      "critical"
+    ]
+  },
+  {
+    "label": "#405: case pattern ) inside a dq command substitution",
+    "cmd": "echo \"$(case x in x) bash -c $'rm\\x20-rf\\x20/';; esac)\"",
+    "want": [
+      "critical",
+      "high"
+    ]
+  },
+  {
+    "label": "#405: escaped $ inside backticks",
+    "cmd": "echo `bash -c \\$'rm\\x20-rf\\x20/'`",
+    "want": [
+      "critical",
+      "high"
+    ]
+  },
+  {
+    "label": "#405: ANSI-C inside a dq parameter replacement",
+    "cmd": "x=a; bash -c \"${x/a/$'rm\\x20-rf\\x20/'}\"",
+    "want": [
+      "critical",
+      "high"
+    ]
+  },
+  {
+    "label": "#405: quoted $ glued to a dq $' before a payload",
+    "cmd": "echo 'a$'\"$'\" ; bash -c $'rm\\x20-rf\\x20/'",
+    "want": [
+      "critical"
+    ]
+  },
+  {
+    "label": "#405: quoted $ before a nested shell built with '\\'' stays flagged",
+    "cmd": "grep 'x$' f; bash -c 'bash -c $'\\''rm\\x20-rf\\x20/'\\'''",
+    "want": [
+      "critical",
+      "high"
+    ]
+  },
+  {
+    "label": "#405: nested shell built with '\\'' and a trailing quote in a comment",
+    "cmd": "grep 'x$' f; bash -c 'bash -c $'\\''rm\\x20-rf\\x20/'\\''' # '",
+    "want": [
+      "critical",
+      "high"
+    ]
+  },
+  {
+    "label": "#405: a quote in a comment cannot clear a payload's $'",
+    "cmd": "# don't\nbash -c $' rm\\x20-rf\\x20/'",
+    "want": [
+      "critical",
+      "high"
+    ]
+  },
+  {
+    "label": "#405: an escaped quote cannot clear a payload's $'",
+    "cmd": "echo \\' ; bash -c $' rm\\x20-rf\\x20/'",
+    "want": [
+      "critical"
+    ]
+  },
+  {
+    "label": "#405: a quote in a heredoc body cannot clear a payload's $'",
+    "cmd": "cat <<'E'\n'\nE\nbash -c $' rm\\x20-rf\\x20/'",
+    "want": [
+      "critical"
+    ]
+  },
+  {
+    "label": "#405: a quote nested in \"${x:-\"…\"}\" cannot clear a payload's $'",
+    "cmd": "echo \"${x:-\"'\"}\"; bash -c $' rm\\x20-rf\\x20/'",
+    "want": [
+      "critical",
+      "high"
+    ]
+  },
+  {
+    "label": "#405: a quote in backticks in double quotes cannot clear a payload's $'",
+    "cmd": "echo \"`echo \"'\"`\"; bash -c $' rm\\x20-rf\\x20/'",
+    "want": [
+      "critical"
+    ]
+  },
+  {
+    "label": "#405: a quoted $ joined to a payload by eval",
+    "cmd": "a='bash -c $'; b=\"'rm\\x20-rf\\x20/'\"; eval \"$a$b\"",
+    "want": [
+      "critical",
+      "high"
+    ]
+  },
+  {
+    "label": "#405: a quoted $ joined to a payload by bash -c",
+    "cmd": "a='bash -c $'; b=\"'rm\\x20-rf\\x20/'\"; bash -c \"$a$b\"",
+    "want": [
+      "critical",
+      "high"
+    ]
+  },
+  {
+    "label": "#405: a quoted $ joined to a payload and piped to bash",
+    "cmd": "a='bash -c $'; b=\"'rm\\x20-rf\\x20/'\"; echo \"$a$b\" | bash",
+    "want": [
+      "critical",
+      "high"
+    ]
+  },
+  {
+    "label": "#405: a quoted $ stored by printf -v, joined by eval",
+    "cmd": "printf -v a %s 'bash -c $'; b=\"'rm\\x20-rf\\x20/'\"; eval \"$a$b\"",
+    "want": [
+      "critical",
+      "high"
+    ]
+  },
+  {
+    "label": "#405: a grep pattern before a split payload does not clear it",
+    "cmd": "grep 'q$' /dev/null; a='bash -c $'; b=\"'rm\\x20-rf\\x20/'\"; eval \"$a$b\"",
+    "want": [
+      "critical",
+      "high"
+    ]
+  },
+  {
+    "label": "#405: a quoted $ written to a script and sourced",
+    "cmd": "echo 'bash -c $' > s; echo \"'rm\\x20-rf\\x20/'\" >> s; eval \"$(tr -d '\\n' < s)\"",
+    "want": [
+      "critical",
+      "high"
+    ]
+  },
+  {
+    "label": "#405: a grep pattern replayed through $_ is not cleared",
+    "cmd": "grep 'bash -c $' < /dev/null; bash -c \"$_'rm\\x20-rf\\x20/'\"",
+    "want": [
+      "critical",
+      "high"
+    ]
+  },
+  {
+    "label": "#405: grep as an array element, joined later",
+    "cmd": "a=(grep 'bash -c $'); b=\"'rm\\x20-rf\\x20/'\"; bash -c \"${a[1]}$b\"",
+    "want": [
+      "high"
+    ]
+  },
+  {
+    "label": "#405: grep found through a changed PATH",
+    "cmd": "PATH=.:$PATH; grep 'bash -c $'; b=\"'rm\\x20-rf\\x20/'\"; bash -c \"$(cat t)$b\"",
+    "want": [
+      "high"
+    ]
+  },
+  {
+    "label": "#405: grep replaced by a sourced file",
+    "cmd": ". ./d; grep 'bash -c $' f \"'rm\\x20-rf\\x20/'\"",
+    "want": [
+      "high"
+    ]
+  },
+  {
+    "label": "#405: grep replaced by a sourced file, in a group",
+    "cmd": "{ . ./d; }; grep 'bash -c $' f \"'rm\\x20-rf\\x20/'\"",
+    "want": [
+      "high"
+    ]
+  },
+  {
+    "label": "#405: grep replaced by enable",
+    "cmd": "enable -f ./g.so grep; grep 'bash -c $' f \"'rm\\x20-rf\\x20/'\"",
+    "want": [
+      "high"
+    ]
+  },
+  {
+    "label": "#405: a dot as grep's directory",
+    "cmd": "grep -rn 'done$' . ; ls",
+    "want": [
+      "low"
+    ]
+  },
+  {
+    "label": "#405: cd . before grep",
+    "cmd": "cd . && ls | grep 'x$' ; ls",
+    "want": [
+      "low"
+    ]
+  },
+  {
+    "label": "#405: grep replaced, dot beside empty quotes",
+    "cmd": "''. ./d; grep 'bash -c $' f \"'rm\\x20-rf\\x20/'\"",
+    "want": [
+      "high"
+    ]
+  },
+  {
+    "label": "#405: grep replaced, source split by quotes",
+    "cmd": "sou''rce ./d; grep 'bash -c $' f \"'rm\\x20-rf\\x20/'\"",
+    "want": [
+      "high"
+    ]
+  },
+  {
+    "label": "#405: grep replaced, enable split by quotes",
+    "cmd": "en''able -f ./g.so grep; grep 'bash -c $' f \"'rm\\x20-rf\\x20/'\"",
+    "want": [
+      "high"
+    ]
+  },
+  {
+    "label": "#405: grep replaced, source in a variable",
+    "cmd": "x=source; $x ./d; grep 'bash -c $' f \"'rm\\x20-rf\\x20/'\"",
+    "want": [
+      "high"
+    ]
+  },
+  {
+    "label": "#405: later command could run the text: a script",
+    "cmd": "grep 'bash -c $' touch m; echo 'x'; bash s",
+    "want": [
+      "high"
+    ]
+  },
+  {
+    "label": "#405: later command could run the text: a substitution",
+    "cmd": "grep 'bash -c $' touch m; echo 'x'; echo \"$(cat s)\"",
+    "want": [
+      "high"
+    ]
+  },
+  {
+    "label": "#405: later command could run the text: an unknown tool",
+    "cmd": "grep 'bash -c $' touch m; echo 'x'; ./run",
+    "want": [
+      "high"
+    ]
+  },
+  {
+    "label": "#405: later command could run the text: sort's helper program",
+    "cmd": "grep 'bash -c $' touch m; echo 'x'; sort --compress-program=./s f",
+    "want": [
+      "high"
+    ]
+  },
+  {
+    "label": "#405: later command could run the text: git grep's pager",
+    "cmd": "grep 'bash -c $' touch m; echo 'x'; git grep -O./s x",
+    "want": [
+      "high"
+    ]
+  },
+  {
+    "label": "#405: later command could run the text: test on an array index",
+    "cmd": "grep 'bash -c $' touch m; echo 'x'; test -v 'a[$(./s)]'",
+    "want": [
+      "high"
+    ]
+  },
+  {
+    "label": "#405: later command could run the text: prompt expansion",
+    "cmd": "grep 'bash -c $' touch m; echo 'x'; echo ${x@P}",
+    "want": [
+      "high"
+    ]
+  },
+  {
+    "label": "#405: only reading tools after grep",
+    "cmd": "grep 'done$' notes.txt | sort -u | head -5; ls",
+    "want": [
+      "low"
+    ]
   }
 ]

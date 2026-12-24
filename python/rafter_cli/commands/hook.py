@@ -54,7 +54,7 @@ def _format_blocked_message(command: str, evaluation) -> str:
             f"        guardrail. The gate cannot approve its own disarming. A person\n"
             f"        must make this change outside an agent session."
         )
-    rule = evaluation.matched_pattern or "policy violation"
+    rule = evaluation.matched_pattern or evaluation.reason or "policy violation"
     label = _RISK_LABELS.get(evaluation.risk_level, evaluation.risk_level.upper())
     desc = _RISK_DESCRIPTIONS.get(evaluation.risk_level, "")
     return f"\u2717 Rafter blocked: {cmd_display}\n  Rule: {rule}\n  Risk: {label}\u2014{desc}"
@@ -62,7 +62,7 @@ def _format_blocked_message(command: str, evaluation) -> str:
 
 def _format_approval_message(command: str, evaluation) -> str:
     cmd_display = command[:60] + "..." if len(command) > 60 else command
-    rule = evaluation.matched_pattern or "policy match"
+    rule = evaluation.matched_pattern or evaluation.reason or "policy match"
     label = _RISK_LABELS.get(evaluation.risk_level, evaluation.risk_level.upper())
     desc = _RISK_DESCRIPTIONS.get(evaluation.risk_level, "")
     return (

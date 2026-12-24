@@ -1079,8 +1079,9 @@ function statementDisarmsRafter(words: Piece[]): boolean {
 export function modifiesRafterSecurityConfig(command: string): boolean {
   if (disarmsRafter(command, 0)) return true;
   if (writesRafterDir(command)) return true;
-  const normalized = normalizeForMatching(command);
-  if (normalized !== command && disarmsRafter(normalized, 0)) return true;
+  for (const normalized of normalizedViews(command)) {
+    if (normalized !== command && disarmsRafter(normalized, 0)) return true;
+  }
   const sanitized = sanitizeCommandForMatching(command);
   return sanitized !== command && disarmsRafter(sanitized, 0);
 }
@@ -1105,8 +1106,7 @@ export function modifiesRafterSecurityConfig(command: string): boolean {
  */
 function writesRafterDir(command: string): boolean {
   if (rafterDirScan(command)) return true;
-  const normalized = normalizeForMatching(command);
-  return normalized !== command && rafterDirScan(normalized);
+  return normalizedViews(command).some((normalized) => normalized !== command && rafterDirScan(normalized));
 }
 
 const RAFTER_DIR_NAME = ".rafter";
@@ -1451,26 +1451,163 @@ function decodeAnsiCStringAt(s: string, i: number): { decoded: string; next: num
 }
 
 /**
+ * Offsets of the `$'` to read as opening ANSI-C strings. Every `$'` counts,
+ * except one proven to be the closing quote of a plain single-quoted string,
+ * as in `grep 'done$' f; ls` (#405): bash reads `$'` as ANSI-C quoting only
+ * where the `$` is unquoted. The word must end at that quote: glued to more
+ * text (`'bash -c $'\''…'`) the `$` can meet a quote in an inner shell.
+ *
+ * The proof holds only while everything before that string is plain words,
+ * complete `'…'` strings, and `"…"` strings with no `$`, backtick or
+ * backslash. From the first comment, backslash, backtick, `$(`, `${`, `$'`,
+ * `$"` or heredoc on, bash's quoting can differ from a simple scan (an inner
+ * shell or eval, a `#` that is not a comment), so every later `$'` counts.
+ * Reading a closing quote as ANSI-C can only flag more; missing a real one
+ * could hide a payload.
+ *
+ * With `grepOnly`, the string must also be the pattern of a plain grep, and
+ * nothing in the command may replay arguments or redefine grep. A string the
+ * outer shell closes can still be run later (`a='x$'; b=…; eval "$a$b"`);
+ * grep never runs or prints its pattern. An unquoted `(` ends the proof too: in
+ * an array, `grep` is only a word.
+ */
+const endsWord = (c: string | undefined) => c === undefined || /[ \t\n;&|()<>]/.test(c);
+
+/** Words that lead up to a plain grep's pattern, from the start of its command. */
+const GREP_PATTERN_PREFIX =
+  /^[ \t]*(?:(?:time|!|if|while|until|then|do|else|git|LC_ALL=C)[ \t]+)*[ef]?grep(?:[ \t]+-[A-Za-z0-9_-]+(?:[ \t]+[0-9]+)?)*[ \t]+$/;
+/** Ways a command can hand a finished command's arguments to a later one, or redefine grep. */
+const REPLAYS_ARGS =
+  /\$\{?_(?![A-Za-z0-9_])|(?<![A-Za-z0-9_])BASH_|(?<![A-Za-z0-9_])(?:eval|alias|trap|source|function|set|fc|history|hash|enable)(?![A-Za-z0-9_])|(?<![A-Za-z0-9_])PATH=|(?:^|[;&|\n({!]|(?<![A-Za-z0-9_])(?:if|while|until|then|do|else|time|command|builtin)(?=[ \t]))[ \t]*["']?\.["']?[ \t]|[ \t]["']?\.["']?[ \t]+(?![ \t]|[0-9]*[<>;&|)\n]|-[A-Za-z]|$)|[A-Za-z0-9_-]+[ \t]*\(\)[ \t\n]*[{(]/;
+const MAX_GREP_PREFIX = 200;
+
+/**
+ * Can the command hold a `'` as data? Joining a cleared string to later text
+ * can form a new `$'` only through such a quote. Once a simple scan is not
+ * enough to tell, the rest counts if it has both a `'` and a `"` or backslash.
+ */
+function carriesQuote(s: string): boolean {
+  if (/\\(?:0?47|x27|[uU]0*27)/.test(s)) return true;
+  let i = 0;
+  while (i < s.length) {
+    const c = s[i];
+    if (c === "'") {
+      const close = s.indexOf("'", i + 1);
+      if (close === -1) return true;
+      i = close + 1;
+      continue;
+    }
+    if (c === '"') {
+      const close = s.indexOf('"', i + 1);
+      if (close === -1) return true;
+      const text = s.slice(i + 1, close);
+      if (!/[$`\\]/.test(text)) {
+        if (text.includes("'")) return true;
+        i = close + 1;
+        continue;
+      }
+    }
+    if ("\"\\`#".includes(c) || (c === "$" && /[({'"]/.test(s[i + 1] ?? "")) || s.startsWith("<<", i)) {
+      const rest = s.slice(i);
+      return rest.includes("'") && /["\\]/.test(rest);
+    }
+    i++;
+  }
+  return false;
+}
+
+/** Programs that only read and print text, and never run any of it. */
+const NON_EXECUTING = new Set([
+  "grep", "egrep", "fgrep", "git", "ls", "wc", "head", "tail", "sort", "uniq", "cut", "cat",
+  "echo", "true", "false", "pwd", "cd", ":",
+]);
+
+/**
+ * True if nothing in the command can run text: every command is a plain tool
+ * from NON_EXECUTING, with no substitution, `${…}`, arithmetic or heredoc. A
+ * string cleared as a grep pattern then never reaches a shell, even as the
+ * command's own text read back at run time. `git` counts only as `git grep`
+ * without `-O`, and `sort` only without long options: those can start a program.
+ */
+function runsNoText(s: string): boolean {
+  if (/\$[({[]|`|\(\(/.test(s)) return false;
+  const { pieces, unterminated } = tokenize(s);
+  if (unterminated) return false;
+  let words: Piece[] = [];
+  const plain = () => {
+    if (words.length === 0) return true;
+    const [first, ...args] = words;
+    if (first.quoted || first.escaped || !NON_EXECUTING.has(first.text)) return false;
+    if (first.text === "sort") return !args.some((a) => a.text.startsWith("--"));
+    if (first.text !== "git") return true;
+    return args[0]?.text === "grep" && !args[0].quoted && !args.some((a) => /^-(?:-|[^-]*O)/.test(a.text));
+  };
+  for (const p of pieces) {
+    if (p.substs.length > 0 || p.op === "<<" || p.op === "<<<") return false;
+    if (p.op !== null && CHAIN_OPS.has(p.op)) {
+      if (!plain()) return false;
+      words = [];
+    } else if (p.op === null) {
+      words.push(p);
+    }
+  }
+  return plain();
+}
+
+function ansiCQuoteStarts(s: string, grepOnly = false): number[] {
+  const all = allDollarQuotes(s);
+  if (all.length === 0) return all;
+  if (grepOnly && (!runsNoText(s) || carriesQuote(s) || REPLAYS_ARGS.test(s) || REPLAYS_ARGS.test(s.replace(/['"]/g, "")))) return all;
+
+  const closers = new Set<number>();
+  let commandStart = 0;
+  let i = 0;
+  while (i < s.length) {
+    const c = s[i];
+    if (c === "'") {
+      const close = s.indexOf("'", i + 1);
+      if (close === -1) break;
+      if (
+        close - 1 > i && s[close - 1] === "$" && endsWord(s[close + 1]) &&
+        (!grepOnly ||
+          (i - commandStart <= MAX_GREP_PREFIX && GREP_PATTERN_PREFIX.test(s.slice(commandStart, i))))
+      ) {
+        closers.add(close - 1);
+      }
+      i = close + 1;
+      continue;
+    }
+    if (c === '"') {
+      const close = s.indexOf('"', i + 1);
+      if (close === -1 || /[$`\\]/.test(s.slice(i + 1, close))) break;
+      i = close + 1;
+      continue;
+    }
+    if (c === "#" || c === "\\" || c === "`" || (grepOnly && c === "(")) break;
+    if (c === "$" && "({'\"".includes(s[i + 1] ?? "")) break;
+    if (c === "<" && s[i + 1] === "<") break;
+    if (";&|\n".includes(c)) commandStart = i + 1;
+    i++;
+  }
+  return all.filter((k) => !closers.has(k));
+}
+
+/**
  * Decode the escapes of every ANSI-C `$'…'` string, keeping each result ONE
  * quoted word so a shell wrapper still sees a single `-c` argument.
  */
-function decodeAnsiCQuotes(s: string): string {
-  if (!s.includes("$'")) return s;
+function decodeAnsiCQuotes(s: string, starts: number[]): string {
   let out = "";
   let i = 0;
-  while (i < s.length) {
-    if (s[i] === "$" && s[i + 1] === "'") {
-      const r = decodeAnsiCStringAt(s, i);
-      // Re-wrap as a single-quoted word, escaping embedded quotes, so the
-      // sanitizer still treats it as one argument rather than splitting it.
-      out += "'" + r.decoded.replace(/'/g, "'\\''") + "'";
-      i = r.next;
-      continue;
-    }
-    out += s[i];
-    i++;
+  for (const start of starts) {
+    if (start < i) continue;
+    const r = decodeAnsiCStringAt(s, start);
+    // Re-wrap as a single-quoted word, escaping embedded quotes, so the
+    // sanitizer still treats it as one argument rather than splitting it.
+    out += s.slice(i, start) + "'" + r.decoded.replace(/'/g, "'\\''") + "'";
+    i = r.next;
   }
-  return out;
+  return out + s.slice(i);
 }
 
 /**
@@ -1482,14 +1619,50 @@ function decodeAnsiCQuotes(s: string): string {
  * matching on bare presence over-blocked idioms like `grep -P $'\t'`.
  */
 function ansiCHidesWordBoundary(s: string): boolean {
-  if (!s.includes("$'")) return false;
+  const hides = (text: string, start: number) =>
+    decodeAnsiCStringAt(text, start).decoded.trim().split(/\s+/).filter(Boolean).length > 1;
+  // Each `$'` is decoded on its own: decoding one that is not real must not
+  // swallow the opening of a real one after it.
+  if (ansiCQuoteStarts(s, true).some((start) => hides(s, start))) return true;
+  // A `$` glued to a quoted quote (`'bash -c $'\''…'\''`) forms a `$'…'` only
+  // once the word is unquoted, for an inner shell to decode.
+  return gluedDollarQuotes(s).some(({ word, at }) => hides(word, at));
+}
+
+/**
+ * Each word as bash unquotes it (single-quoted text, backslash escapes, plain
+ * double-quoted text), with the offsets in it where a `$` is followed by a
+ * quote that was itself quoted. Every word is unquoted once, and a decode from
+ * one offset stops at the next, so the work stays linear in the input.
+ */
+function gluedDollarQuotes(s: string): { word: string; at: number }[] {
+  const found: { word: string; at: number }[] = [];
+  if (!s.includes("$'")) return found;
   let i = 0;
-  while ((i = s.indexOf("$'", i)) !== -1) {
-    const r = decodeAnsiCStringAt(s, i);
-    if (r.decoded.trim().split(/\s+/).filter(Boolean).length > 1) return true;
-    i = r.next;
+  while (i < s.length) {
+    if (endsWord(s[i])) { i++; continue; }
+    let word = "";
+    const at: number[] = [];
+    while (i < s.length && !endsWord(s[i])) {
+      const c = s[i];
+      if (c === "'" || c === '"') {
+        const close = s.indexOf(c, i + 1);
+        const end = close === -1 ? s.length : close;
+        if (s[i + 1] === "'" && word.endsWith("$")) at.push(word.length - 1);
+        word += s.slice(i + 1, end);
+        i = end + 1;
+      } else if (c === "\\") {
+        if (s[i + 1] === "'" && word.endsWith("$")) at.push(word.length - 1);
+        word += s[i + 1] ?? "";
+        i += 2;
+      } else {
+        word += c;
+        i++;
+      }
+    }
+    for (const k of at) found.push({ word, at: k });
   }
-  return false;
+  return found;
 }
 
 /**
@@ -1717,9 +1890,32 @@ function findDeletionAsRm(view: string): string {
  * bounded against hostile input.
  */
 export function normalizeForMatching(command: string): string {
+  return normalizeWith(command, ansiCQuoteStarts);
+}
+
+/**
+ * Every spelling-normalized view to match: normalizeForMatching(), and the
+ * view that decodes EVERY `$'` in turn. A `$'` read as ANSI-C that is not one
+ * swallows the text up to the next quote, which can be the opening of a real
+ * `$'…'`, so neither reading alone decodes every payload.
+ */
+export function normalizedViews(command: string): string[] {
+  const views = [normalizeForMatching(command)];
+  const everyStart = normalizeWith(command, allDollarQuotes);
+  if (everyStart !== views[0]) views.push(everyStart);
+  return views;
+}
+
+function allDollarQuotes(s: string): number[] {
+  const all: number[] = [];
+  for (let k = s.indexOf("$'"); k !== -1; k = s.indexOf("$'", k + 1)) all.push(k);
+  return all;
+}
+
+function normalizeWith(command: string, ansiCStarts: (s: string) => number[]): string {
   if (!command) return command;
   let s = command.length > MAX_NORMALIZE_INPUT ? command.slice(0, MAX_NORMALIZE_INPUT) : command;
-  s = decodeAnsiCQuotes(s);
+  s = decodeAnsiCQuotes(s, ansiCStarts(s));
   s = s.replace(/\$\{IFS\}/g, " ").replace(/\$IFS(?![A-Za-z0-9_])/g, " ");
   s = expandBraceLists(s);
   s = canonicalizeRmFlags(s);
@@ -1756,6 +1952,14 @@ function resolveExecPiece(seg: Piece[]): Piece | null {
   return null;
 }
 
+const EVASION = {
+  ifs: "builtin: $IFS used to split words (obfuscation)",
+  ansiC: "builtin: $'...' string that decodes to several words (obfuscation)",
+  base64: "builtin: base64-decoded text piped into a shell",
+  brace: "builtin: brace list as the command name (obfuscation)",
+  procSubst: "builtin: process substitution run by a shell",
+} as const;
+
 /**
  * True if the command uses a shell OBFUSCATION construct that should require
  * approval even when the normalized payload still cannot be read: `$IFS`
@@ -1765,14 +1969,19 @@ function resolveExecPiece(seg: Piece[]): Piece | null {
  * non-shell (`diff <(a) <(b)`) is routine and not flagged.
  */
 export function evasionConstructRisk(command: string): boolean {
-  if (!command) return false;
+  return evasionConstruct(command) !== null;
+}
+
+/** The obfuscation construct evasionConstructRisk() found, named for a person, or null. */
+export function evasionConstruct(command: string): string | null {
+  if (!command) return null;
   const s = command.length > MAX_NORMALIZE_INPUT ? command.slice(0, MAX_NORMALIZE_INPUT) : command;
-  if (/\$\{IFS\}|\$IFS\b/.test(s)) return true;
-  if (ansiCHidesWordBoundary(s)) return true;
-  if (/\bbase64\b[\s\S]*\|\s*(ba|z|da|k|a)?sh\b/i.test(s)) return true;
+  if (/\$\{IFS\}|\$IFS\b/.test(s)) return EVASION.ifs;
+  if (ansiCHidesWordBoundary(s)) return EVASION.ansiC;
+  if (/\bbase64\b[\s\S]*\|\s*(ba|z|da|k|a)?sh\b/i.test(s)) return EVASION.base64;
 
   const { pieces, unterminated } = tokenize(s);
-  if (unterminated) return false; // a broken parse already fails closed elsewhere
+  if (unterminated) return null; // a broken parse already fails closed elsewhere
   const segments: Piece[][] = [];
   let seg: Piece[] = [];
   for (const p of pieces) {
@@ -1784,18 +1993,18 @@ export function evasionConstructRisk(command: string): boolean {
   for (const segment of segments) {
     const exec = resolveExecPiece(segment);
     if (!exec) continue;
-    if (exec.text && /^\{[^{}]*,[^{}]*\}/.test(exec.text)) return true;
+    if (exec.text && /^\{[^{}]*,[^{}]*\}/.test(exec.text)) return EVASION.brace;
     const name = execName(exec.text);
     if (SHELL_EXECS.has(name) || EVAL_EXECS.has(name)) {
       for (const p of segment) {
         if (p.op === null && p.text === "" && p.substs.length > 0) {
           const open = s.slice(p.start, p.start + 2);
-          if (open === "<(" || open === ">(") return true;
+          if (open === "<(" || open === ">(") return EVASION.procSubst;
         }
       }
     }
   }
-  return false;
+  return null;
 }
 
 /**
@@ -1807,14 +2016,15 @@ function matchVariants(command: string): string[] {
   const raw = sanitizeCommandForMatching(command).toLowerCase().trim();
   const variants: string[] = [];
   if (raw) variants.push(raw);
-  const normalized = normalizeForMatching(command);
-  // rm's flags are canonicalized again AFTER sanitizing, because only the
-  // sanitizer resolves an escaped command word: `r\m --recur --forc /` reads
-  // `rm …` only once the backslash is gone (sable-e7ju).
-  const normSan = canonicalizeRmFlags(
-    normalized !== command ? sanitizeCommandForMatching(normalized) : raw
-  ).toLowerCase().trim();
-  if (normSan && normSan !== raw) variants.push(normSan);
+  for (const normalized of normalizedViews(command)) {
+    // rm's flags are canonicalized again AFTER sanitizing, because only the
+    // sanitizer resolves an escaped command word: `r\m --recur --forc /` reads
+    // `rm …` only once the backslash is gone (sable-e7ju).
+    const normSan = canonicalizeRmFlags(
+      normalized !== command ? sanitizeCommandForMatching(normalized) : raw
+    ).toLowerCase().trim();
+    if (normSan && !variants.includes(normSan)) variants.push(normSan);
+  }
   // The normalized view is truncated past MAX_NORMALIZE_INPUT, which would drop
   // a flag padded out past the bound (`rm / <20k chars> -rf`); canonicalize the
   // whole raw view too (sable-e7ju).
@@ -1861,6 +2071,21 @@ export function assessCommandRisk(command: string): CommandRiskLevel {
     if (variants.some((v) => pattern.test(v))) return "medium";
   }
   return "low";
+}
+
+/**
+ * Why assessCommandRisk() rated a command high, named for a person, or null.
+ * Mirrors its checks in order; call it only once a command rates high.
+ */
+export function matchedHighReason(command: string): string | null {
+  if (shellProgramFromStream(command)) return "builtin: shell reads its program from a pipe, file or stdin";
+  const evasion = evasionConstruct(command);
+  if (evasion) return evasion;
+  const variants = criticalVariants(matchVariants(command));
+  for (const pattern of HIGH_PATTERNS) {
+    if (variants.some((v) => pattern.test(v))) return pattern.source;
+  }
+  return null;
 }
 
 /**

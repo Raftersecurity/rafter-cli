@@ -11,6 +11,7 @@ from .risk_rules import (
     is_chained_command,
     assess_command_risk,
     match_critical_pattern,
+    match_high_reason,
     sanitize_command_for_matching,
 )
 
@@ -138,6 +139,7 @@ class CommandInterceptor:
                 allowed=False,
                 requires_approval=True,
                 reason="High risk command requires approval",
+                matched_pattern=match_high_reason(command),
             )
 
         return CommandEvaluation(

@@ -29,6 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `rafter agent config set scan.plus_requires_approval true` now turns on the approval gate for paid Plus scans. The Node CLI stored the key where nothing read it and the Python CLI dropped every spelling, so both reported success and then submitted the scan. A global config that already has the key at the top level is honored. (sable-gju8)
 - `rafter agent config set` rejects a key that does not exist or a value of the wrong type, with exit code 2, instead of reporting success. Keys may be spelled in camelCase or snake_case in both CLIs. (sable-57es)
 - Python: `rafter agent config set agent.commandPolicy.<key>` keeps the rest of the section, and `config get` reads camelCase keys.
+- A grep pattern ending in `$` no longer makes a command high risk when the rest of the line only uses simple tools such as `ls`, `wc`, `sort` and `head`. Next to any other command it is still flagged. `grep 'done$' notes.txt; ls` was rated high and the Claude Code hook denied it, because the closing quote was read as the start of ANSI-C quoting. This also tightens detection of encoded commands. An approval message names the check that fired instead of `Rule: policy match`. Both Node and Python. (#405)
 
 ## [0.13.0] - 2026-12-22
 
