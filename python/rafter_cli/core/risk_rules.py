@@ -36,8 +36,8 @@ _COMMAND_WRAPPERS = (
 # `fdisk` and `parted` substrings hard-blocked `vim departed.md` (sable-7dfe).
 # Each alternative is here because a real invocation escaped without it.
 _COMMAND_POSITION = (
-    rf"(?:^|[\n;&|(`]\s*|\b(?:{_COMMAND_WRAPPERS})\s+(?:-\S+\s+|\d+\s+)*"
-    r"|\b(?:then|do|else)\s+)(?:\w+=\S*\s+)*(?:[\w.-]*/)*"
+    rf"(?:^|[\n;&|(`][^\S\n]*|\b(?:{_COMMAND_WRAPPERS})\s+(?:-\S+\s+|\d+\s+)*"
+    r"|\b(?:then|do|else)\s+)(?:\w+=\S*[^\S\n]+)*(?:[\w.-]*/)*"
 )
 
 # Partition/filesystem tools that destroy a disk. `mkfs.<fs>` covers the

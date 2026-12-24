@@ -34,6 +34,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The command hook stays fast on commands with many lines. Both Node and Python.
 - **A very long command no longer stalls the pretool hook.** The interceptor sanitized the command once per policy pattern, and configs saved by older releases kept the slow `curl`/`wget`-into-shell patterns; both are fixed, and saved configs are migrated on load. A 400 KB command took over 40 s in the hook; it now takes about 2 s in Node and 5 s in Python. (sable-9zw1)
 - **`mkfs`, `fdisk` and `parted` are hard-blocked only when run, not when named.** As bare substrings they made `vim departed.md`, `man parted`, `pytest tests/test_fdisk.py` and `npm i parted-utils` unconditional blocks no policy could lift. Real invocations stay critical, including through `sudo`, `sh -c`, `timeout`, `xargs`, a subshell, an absolute path or a `VAR=value` prefix. Both Node and Python. (sable-7dfe)
 - **Node: `rafter policy export --output` writes the file instead of crashing** with `require is not defined`; Python was unaffected. (sable-ttaa)

@@ -116,8 +116,8 @@ const COMMAND_WRAPPERS =
  * Each alternative is here because a real invocation escaped without it.
  */
 const COMMAND_POSITION =
-  `(?:^|[\\n;&|(\`]\\s*|\\b(?:${COMMAND_WRAPPERS})\\s+(?:-\\S+\\s+|\\d+\\s+)*|\\b(?:then|do|else)\\s+)` +
-  `(?:\\w+=\\S*\\s+)*(?:[\\w.-]*/)*`;
+  `(?:^|[\\n;&|(\`][^\\S\\n]*|\\b(?:${COMMAND_WRAPPERS})\\s+(?:-\\S+\\s+|\\d+\\s+)*|\\b(?:then|do|else)\\s+)` +
+  `(?:\\w+=\\S*[^\\S\\n]+)*(?:[\\w.-]*/)*`;
 
 /**
  * Partition/filesystem tools that destroy a disk. `mkfs.<fs>` covers the
