@@ -98,6 +98,15 @@ def test_either_spelling_and_whole_sections_store_the_same_value(cli):
     assert plus_scan(cli) == 5
 
 
+@pytest.mark.parametrize("key", ["agent.commandPolicy.allowProjectOverride", "agent.command_policy.allow_project_override"])
+def test_setting_one_key_keeps_the_rest_of_its_section(cli, key):
+    cli.config.parent.mkdir()
+    cli.config.write_text(json.dumps({"agent": {"commandPolicy": {"mode": "deny-list", "blockedPatterns": ["mycorp"]}}}))
+    assert cli("agent", "config", "set", key, "true").returncode == 0
+    for stored, want in [("allowProjectOverride", "True"), ("mode", "deny-list"), ("blockedPatterns", "['mycorp']")]:
+        assert cli("agent", "config", "get", f"agent.commandPolicy.{stored}").stdout.strip() == want
+
+
 def test_a_numeric_string_stays_a_string(cli):
     assert cli("agent", "config", "set", "backend.api_key", "12345").returncode == 0
     assert json.loads(cli.config.read_text())["backend"]["api_key"] == "12345"

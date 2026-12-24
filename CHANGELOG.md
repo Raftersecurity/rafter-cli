@@ -28,6 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The read-only API key error links to `https://rafter.so/account`.
 - `rafter agent config set scan.plus_requires_approval true` now turns on the approval gate for paid Plus scans. The Node CLI stored the key where nothing read it and the Python CLI dropped every spelling, so both reported success and then submitted the scan. A global config that already has the key at the top level is honored. (sable-gju8)
 - `rafter agent config set` rejects a key that does not exist or a value of the wrong type, with exit code 2, instead of reporting success. Keys may be spelled in camelCase or snake_case in both CLIs. (sable-57es)
+- Python: `rafter agent config set agent.commandPolicy.<key>` keeps the rest of the section, and `config get` reads camelCase keys.
 
 ## [0.13.0] - 2026-12-22
 
