@@ -1567,5 +1567,47 @@
     "want": [
       "low"
     ]
+  },
+  {
+    "label": "nr26 nested ANSI-C operand: '\\'' spelling",
+    "cmd": "bash -c 'bash -c $'\\''rm\\x20-rf\\x20/'\\'''",
+    "want": [
+      "critical"
+    ]
+  },
+  {
+    "label": "nr26 nested ANSI-C operand: '\"'\"' spelling",
+    "cmd": "bash -c 'bash -c $'\"'\"'rm\\x20-rf\\x20/'\"'\"''",
+    "want": [
+      "critical"
+    ]
+  },
+  {
+    "label": "nr26 nested ANSI-C operand: under eval",
+    "cmd": "bash -c 'eval $'\\''rm\\x20-rf\\x20/'\\'''",
+    "want": [
+      "critical"
+    ]
+  },
+  {
+    "label": "nr26 nested ANSI-C operand: over ssh",
+    "cmd": "ssh h 'bash -c $'\\''rm\\x20-rf\\x20/'\\'''",
+    "want": [
+      "critical"
+    ]
+  },
+  {
+    "label": "nr26 nested ANSI-C operand: encoded words, harmless",
+    "cmd": "bash -c 'bash -c $'\\''echo\\x20hi'\\'''",
+    "want": [
+      "high"
+    ]
+  },
+  {
+    "label": "nr26 nested ANSI-C operand: tab argument",
+    "cmd": "bash -c 'grep $'\\''\\t'\\'' f'",
+    "want": [
+      "low"
+    ]
   }
 ]

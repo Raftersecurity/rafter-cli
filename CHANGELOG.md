@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Security
 
 - Redact credentials in remote URLs in error output. Both Node and Python.
+- The command classifier reads encoded text in nested shell commands. Both Node and Python.
 
 ### Fixed
 

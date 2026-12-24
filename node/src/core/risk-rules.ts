@@ -757,6 +757,9 @@ function sanitize(command: string, depth: number, outputExecuted = false): strin
   if (!command || depth > MAX_SANITIZE_DEPTH) return command;
 
   command = stripLineContinuations(command);
+  // An inner shell parses its operand afresh, so an ANSI-C string that was only
+  // text to the outer shell is decoded here.
+  if (depth > 0) command = decodeAnsiCQuotes(command, allDollarQuotes(command));
   const { pieces, unterminated } = tokenize(command);
   // Fail closed: an unterminated quote means the parse desynchronized from the
   // shell, so a sanitized view could hide an executable payload. Match the raw

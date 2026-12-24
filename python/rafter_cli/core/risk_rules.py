@@ -803,6 +803,10 @@ def _sanitize(command: str, depth: int, output_executed: bool = False) -> str:
         return command
 
     command = _strip_line_continuations(command)
+    # An inner shell parses its operand afresh, so an ANSI-C string that was only
+    # text to the outer shell is decoded here.
+    if depth > 0:
+        command = _decode_ansi_c_quotes(command, _all_dollar_quotes(command))
     pieces, unterminated = _tokenize(command)
     # Fail closed: an unterminated quote means the parse desynchronized from the
     # shell, so a sanitized view could hide an executable payload. Match the raw
