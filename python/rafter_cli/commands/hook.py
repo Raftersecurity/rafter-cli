@@ -559,7 +559,7 @@ def _scan_git_patch(kind: str, git_args: list[str], cwd: str, git_opts: list[str
 # (sable-5nv3). Leaning wide only costs a scan. Twin of invokesGitCommitOrPush
 # in node/src/commands/hook/pretool.ts.
 _GIT_COMMIT_OR_PUSH = re.compile(
-    r"(?:^|[\n;&|(`]\s*|\b(?:sudo|doas|env|command|time|exec|nohup|nice|timeout)\s+(?:-\S+\s+|\d+\s+)*)(?:\w+=\S*\s+)*(?:[\w.-]*/)*git((?:\s+(?:-[Cc]\s+\S+|--(?:git-dir|work-tree|namespace|exec-path|config-env)(?:=\S+|\s+\S+)|--[\w-]+|-[a-zA-Z]))*)\s+(?:commit|push)(?![\w-])"
+    r"(?:^|[\n;&|(`][^\S\n]*|\b(?:sudo|doas|env|command|time|exec|nohup|nice|timeout)\s+(?:-\S+\s+|\d+\s+)*)(?:\w+=\S*[^\S\n]+)*(?:[\w.-]*/)*git((?:\s+(?:-[Cc]\s+\S+|--(?:git-dir|work-tree|namespace|exec-path|config-env)(?:=\S+|\s+\S+)|--[\w-]+|-[a-zA-Z]))*)\s+(?:commit|push)(?![\w-])"
 )
 
 
