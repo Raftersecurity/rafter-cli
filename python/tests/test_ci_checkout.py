@@ -37,6 +37,61 @@ def test_fork_pull_request_is_refused(monkeypatch, tmp_path):
                 GITHUB_EVENT_PATH=str(event))
 
 
+CIRCLE = {"CIRCLECI": "true", "CIRCLE_BRANCH": "feat", "CIRCLE_PR_NUMBER": "7",
+          "CIRCLE_PROJECT_USERNAME": "o", "CIRCLE_PROJECT_REPONAME": "r"}
+CORP = {"GITLAB_CI": "true", "CI_SERVER_HOST": "git.corp.example", "CI_PROJECT_PATH": "o/r",
+        "CI_COMMIT_BRANCH": "feat"}
+
+
+def _pull(monkeypatch, tmp_path, head):
+    event = tmp_path / "event.json"
+    event.write_text(json.dumps({"pull_request": {
+        "head": {"repo": {"full_name": head}}, "base": {"repo": {"full_name": "o/r"}}}}))
+    for name, value in {**GH, "GITHUB_REF_NAME": "12/merge", "GITHUB_HEAD_REF": "feat",
+                        "GITHUB_EVENT_PATH": str(event)}.items():
+        monkeypatch.setenv(name, value)
+
+
+@pytest.mark.parametrize("head,extra,repo,want", [
+    ("o/r", {}, "x/y", "x/y"),
+    ("stranger/r", {}, "x/y", "x/y"),
+    ("stranger/r", {}, "stranger/r", "stranger/r"),
+    ("o/r", {"GITHUB_REPOSITORY": "x/y"}, None, "x/y"),
+    ("stranger/r", {"GITHUB_REPOSITORY": "x/y"}, None, "x/y"),
+    ("O/R", {}, None, "o/r"),
+])
+def test_another_repository_is_not_stopped_as_a_fork(monkeypatch, tmp_path, head, extra, repo, want):
+    _pull(monkeypatch, tmp_path, head)
+    for name, value in extra.items():
+        monkeypatch.setenv(name, value)
+    assert detect_repo(repo)[:2] == (want, "feat")
+
+
+@pytest.mark.parametrize("env,repo", [
+    (CIRCLE, "x/y"),
+    ({**CIRCLE, "CI_REPOSITORY": "x/y"}, None),
+    (CORP, "x/y"),
+    ({**CORP, "CI_REPOSITORY": "x/y"}, None),
+])
+def test_another_repository_is_not_stopped_by_the_job_it_runs_in(monkeypatch, env, repo):
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    assert detect_repo(repo) == ("x/y", "feat", None, None)
+
+
+@pytest.mark.parametrize("repo", [None, "O/r"])
+def test_the_jobs_own_repository_is_refused_in_a_fork_build(monkeypatch, tmp_path, repo):
+    _pull(monkeypatch, tmp_path, "stranger/r")
+    with pytest.raises(RuntimeError, match="comes from a fork"):
+        detect_repo(repo)
+    for name in GH:
+        monkeypatch.delenv(name)
+    for name, value in CIRCLE.items():
+        monkeypatch.setenv(name, value)
+    with pytest.raises(RuntimeError, match="comes from a fork"):
+        detect_repo(repo)
+
+
 def test_codeberg_actions_repo_is_not_sent_to_github(monkeypatch):
     got = _detect(monkeypatch, GITHUB_REPOSITORY="o/r", GITHUB_REF_NAME="main",
                   GITHUB_SERVER_URL="https://codeberg.org")

@@ -1209,7 +1209,9 @@ When `--repo` and `--branch` are not both given, `rafter run` reads the CI provi
 | Bitbucket Pipelines | `BITBUCKET_REPO_FULL_NAME` | `BITBUCKET_BRANCH`, `BITBUCKET_TAG` |
 | CircleCI | from `origin` | `CIRCLE_BRANCH`, `CIRCLE_TAG` |
 
-The remote scan clones from github.com, gitlab.com, bitbucket.org, gitea.com, codeberg.org and `*.gitea.io` only. A CI job on any other host, or a pull request from a fork on GitHub or CircleCI, exits `1` without submitting a scan. A response that carries no completed scan (an unknown status, or a page that is not the API's) also exits `1`.
+`--repo` names another repository to scan, and so does `CI_REPOSITORY` everywhere but on GitHub, Gitea and Forgejo Actions. The branch still comes from the job, so pass `--branch` too when it differs there.
+
+The remote scan clones from github.com, gitlab.com, bitbucket.org, gitea.com, codeberg.org and `*.gitea.io` only. A CI job on any other host, or a pull request from a fork on GitHub or CircleCI, exits `1` without submitting a scan of the job's own repository. Neither stops a scan of another repository. A response that carries no completed scan (an unknown status, or a page that is not the API's) also exits `1`.
 
 ### GitHub Action (`action.yml`)
 

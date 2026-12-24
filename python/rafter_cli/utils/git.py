@@ -101,7 +101,13 @@ def _fork_error() -> RuntimeError:
     )
 
 
-def _is_fork_pull_request() -> bool:
+def _same_repo(a: str, b: str) -> bool:
+    """Repository names are case-insensitive on every host we scan."""
+    return a.lower() == b.lower()
+
+
+def _is_fork_pull_request(target: str) -> bool:
+    """Is this pull request from a fork, and is ``target`` the repository it was opened against?"""
     import json
     import os
 
@@ -110,47 +116,72 @@ def _is_fork_pull_request() -> bool:
         return False
     try:
         with open(path, encoding="utf-8") as fh:
-            head = json.load(fh)["pull_request"]["head"]["repo"]["full_name"]
+            pull = json.load(fh)["pull_request"]
+        head = pull["head"]["repo"]["full_name"]
     except (OSError, ValueError, KeyError, TypeError):
         return False
-    return head != os.getenv("GITHUB_REPOSITORY")
+    try:
+        base = pull["base"]["repo"]["full_name"]
+    except (KeyError, TypeError):
+        base = os.environ["GITHUB_REPOSITORY"]
+    return not _same_repo(head, base) and _same_repo(target, base)
 
 
-def _ci_checkout(need_branch: bool) -> tuple[str | None, str | None, str | None, str | None]:
+def _ci_checkout(
+    need_branch: bool, repo: str | None = None
+) -> tuple[str | None, str | None, str | None, str | None]:
     """(repo, branch, provider, repo_url) as the CI provider describes the build.
 
     CI checkouts are usually detached, and a pull request's ref name is a merge
     ref that no branch carries, so the provider's variables are read before git
     is asked.
+
+    ``repo`` is the repository named with --repo. The job's host and fork status
+    describe the job's own repository, so they never stop a scan of another one.
     """
     import os
 
     env = os.getenv
-    if env("GITHUB_REPOSITORY"):
-        if need_branch and env("GITHUB_HEAD_REF") and _is_fork_pull_request():
+    job_repo = env("GITHUB_REPOSITORY")
+    if job_repo:
+        if need_branch and env("GITHUB_HEAD_REF") and _is_fork_pull_request(repo or job_repo):
             raise _fork_error()
+        if repo:
+            return repo, branch_from_env(), None, None
         host = urlsplit(env("GITHUB_SERVER_URL") or "").hostname or "github.com"
-        repo, provider, url = _hosted_checkout(host, env("GITHUB_REPOSITORY"))
-        return repo, branch_from_env(), provider, url
+        slug, provider, url = _hosted_checkout(host, job_repo)
+        return slug, branch_from_env(), provider, url
+
+    # No provider sets CI_REPOSITORY itself, so it names a repository like --repo.
+    named = repo or env("CI_REPOSITORY")
+
+    def is_other(job_repo: str) -> bool:
+        return bool(named) and (bool(repo) or not _same_repo(named, job_repo))
+
     if env("GITLAB_CI") and env("CI_PROJECT_PATH"):
-        repo, provider, url = _hosted_checkout(
-            env("CI_SERVER_HOST") or "gitlab.com",
-            env("CI_MERGE_REQUEST_SOURCE_PROJECT_PATH") or env("CI_PROJECT_PATH"),
-        )
+        project = env("CI_MERGE_REQUEST_SOURCE_PROJECT_PATH") or env("CI_PROJECT_PATH")
         branch = (
             env("CI_MERGE_REQUEST_SOURCE_BRANCH_NAME")
             or env("CI_COMMIT_BRANCH")
             or env("CI_COMMIT_TAG")
         )
-        return repo, branch, provider, url
+        if is_other(project):
+            return named, branch, None, None
+        slug, provider, url = _hosted_checkout(env("CI_SERVER_HOST") or "gitlab.com", project)
+        return slug, branch, provider, url
     if env("BITBUCKET_REPO_FULL_NAME"):
-        repo, provider, url = _hosted_checkout("bitbucket.org", env("BITBUCKET_REPO_FULL_NAME"))
-        return repo, env("BITBUCKET_BRANCH") or env("BITBUCKET_TAG"), provider, url
+        branch = env("BITBUCKET_BRANCH") or env("BITBUCKET_TAG")
+        if is_other(env("BITBUCKET_REPO_FULL_NAME")):
+            return named, branch, None, None
+        slug, provider, url = _hosted_checkout("bitbucket.org", env("BITBUCKET_REPO_FULL_NAME"))
+        return slug, branch, provider, url
     if env("CIRCLECI"):
-        if need_branch and env("CIRCLE_PR_NUMBER"):
+        # CircleCI sets CIRCLE_PR_NUMBER only for a fork's pull request.
+        circle_repo = f"{env('CIRCLE_PROJECT_USERNAME')}/{env('CIRCLE_PROJECT_REPONAME')}"
+        if need_branch and env("CIRCLE_PR_NUMBER") and (not named or _same_repo(named, circle_repo)):
             raise _fork_error()
-        return None, env("CIRCLE_BRANCH") or env("CIRCLE_TAG"), None, None
-    return env("CI_REPOSITORY"), branch_from_env(), None, None
+        return named, env("CIRCLE_BRANCH") or env("CIRCLE_TAG"), None, None
+    return named, branch_from_env(), None, None
 
 
 def safe_branch() -> str:
@@ -310,7 +341,7 @@ def detect_repo(
     """
     ci_repo = ci_branch = ci_provider = ci_url = None
     if not (repo and branch):
-        ci_repo, ci_branch, ci_provider, ci_url = _ci_checkout(not branch)
+        ci_repo, ci_branch, ci_provider, ci_url = _ci_checkout(not branch, repo)
     repo_slug = repo or ci_repo
     branch_name = branch or ci_branch
     # The CI host describes the CI repository, not one named with --repo.

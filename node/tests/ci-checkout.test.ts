@@ -40,6 +40,50 @@ describe("CI checkout detection", () => {
     ).toThrow(/comes from a fork.*rafter secrets/s);
   });
 
+  describe("a repository other than the job's", () => {
+    const realEvent = (head: string) => {
+      const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "rafter-ev-")), "event.json");
+      fs.writeFileSync(file, JSON.stringify({
+        pull_request: { head: { repo: { full_name: head } }, base: { repo: { full_name: "o/r" } } },
+      }));
+      return file;
+    };
+    const pull = (head: string) => ({
+      ...gh, GITHUB_REF_NAME: "12/merge", GITHUB_HEAD_REF: "feat", GITHUB_EVENT_PATH: realEvent(head),
+    });
+    const circle = {
+      CIRCLECI: "true", CIRCLE_BRANCH: "feat", CIRCLE_PR_NUMBER: "7",
+      CIRCLE_PROJECT_USERNAME: "o", CIRCLE_PROJECT_REPONAME: "r",
+    };
+    const corp = { GITLAB_CI: "true", CI_SERVER_HOST: "git.corp.example", CI_PROJECT_PATH: "o/r", CI_COMMIT_BRANCH: "feat" };
+
+    it.each<[string, Record<string, string>, string | undefined, string]>([
+      ["--repo in a same-repository pull request", pull("o/r"), "x/y", "x/y"],
+      ["--repo in a fork's pull request", pull("stranger/r"), "x/y", "x/y"],
+      ["--repo naming the fork itself", pull("stranger/r"), "stranger/r", "stranger/r"],
+      ["GITHUB_REPOSITORY in a same-repository pull request", { ...pull("o/r"), GITHUB_REPOSITORY: "x/y" }, undefined, "x/y"],
+      ["GITHUB_REPOSITORY in a fork's pull request", { ...pull("stranger/r"), GITHUB_REPOSITORY: "x/y" }, undefined, "x/y"],
+      ["--repo in a CircleCI fork build", circle, "x/y", "x/y"],
+      ["CI_REPOSITORY in a CircleCI fork build", { ...circle, CI_REPOSITORY: "x/y" }, undefined, "x/y"],
+      ["--repo on a self-hosted GitLab", corp, "x/y", "x/y"],
+      ["CI_REPOSITORY on a self-hosted GitLab", { ...corp, CI_REPOSITORY: "x/y" }, undefined, "x/y"],
+      ["the same repository in other letter case", pull("O/R"), undefined, "o/r"],
+    ])("%s is scanned", (_name, vars, repo, want) => {
+      for (const [k, v] of Object.entries(vars)) vi.stubEnv(k, v);
+      expect(detectRepo({ repo, quiet: true })).toMatchObject({ repo: want, branch: "feat" });
+    });
+
+    it.each<[string, Record<string, string>, string | undefined]>([
+      ["a fork's pull request", pull("stranger/r"), undefined],
+      ["a fork's pull request with --repo naming the job's repository", pull("stranger/r"), "O/r"],
+      ["a CircleCI fork build", circle, undefined],
+      ["a CircleCI fork build with --repo naming the job's repository", circle, "o/r"],
+    ])("%s is still refused", (_name, vars, repo) => {
+      for (const [k, v] of Object.entries(vars)) vi.stubEnv(k, v);
+      expect(() => detectRepo({ repo, quiet: true })).toThrow(/comes from a fork/);
+    });
+  });
+
   it("does not send a Codeberg Actions repo to GitHub", () => {
     const got = env({ GITHUB_REPOSITORY: "o/r", GITHUB_REF_NAME: "main", GITHUB_SERVER_URL: "https://codeberg.org" });
     expect(got).toMatchObject({ provider: "gitea", repo_url: "https://codeberg.org/o/r" });

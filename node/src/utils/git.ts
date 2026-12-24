@@ -213,12 +213,17 @@ function forkError(kind: string): Error {
   );
 }
 
-function isForkPullRequest(env: NodeJS.ProcessEnv): boolean {
+/** Repository names are case-insensitive on every host we scan. */
+const sameRepo = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+
+/** Is this pull request from a fork, and is `target` the repository it was opened against? */
+function isForkPullRequest(env: NodeJS.ProcessEnv, target: string): boolean {
   if (!env.GITHUB_EVENT_PATH) return false;
   try {
     const event = JSON.parse(readFileSync(env.GITHUB_EVENT_PATH, "utf-8"));
     const head = event?.pull_request?.head?.repo?.full_name;
-    return typeof head === "string" && head !== env.GITHUB_REPOSITORY;
+    const base = event?.pull_request?.base?.repo?.full_name ?? env.GITHUB_REPOSITORY;
+    return typeof head === "string" && !sameRepo(head, base) && sameRepo(target, base);
   } catch {
     return false;
   }
@@ -228,40 +233,47 @@ function isForkPullRequest(env: NodeJS.ProcessEnv): boolean {
  * What the CI provider says is being built. CI checkouts are usually detached,
  * and a pull request's ref name is a merge ref that no branch carries, so the
  * provider's variables are read before git is asked.
+ *
+ * `repo` is the repository named with --repo. The job's host and fork status
+ * describe the job's own repository, so they never stop a scan of another one.
  */
-function ciCheckout(env: NodeJS.ProcessEnv, needBranch: boolean): CiCheckout {
+function ciCheckout(env: NodeJS.ProcessEnv, needBranch: boolean, repo?: string): CiCheckout {
   if (env.GITHUB_REPOSITORY) {
-    if (needBranch && env.GITHUB_HEAD_REF && isForkPullRequest(env)) throw forkError("pull request");
+    if (needBranch && env.GITHUB_HEAD_REF && isForkPullRequest(env, repo || env.GITHUB_REPOSITORY)) {
+      throw forkError("pull request");
+    }
+    const branch = branchFromEnv(env);
+    if (repo) return { repo, branch };
     let host = "github.com";
     try {
       if (env.GITHUB_SERVER_URL) host = new URL(env.GITHUB_SERVER_URL).hostname;
     } catch { /* keep github.com */ }
-    return {
-      ...hostedCheckout(host, env.GITHUB_REPOSITORY),
-      branch: branchFromEnv(env),
-    };
+    return { ...hostedCheckout(host, env.GITHUB_REPOSITORY), branch };
   }
+  // No provider sets CI_REPOSITORY itself, so it names a repository like --repo.
+  const named = repo || env.CI_REPOSITORY;
+  const isOther = (jobRepo: string) => !!named && (!!repo || !sameRepo(named, jobRepo));
   if (env.GITLAB_CI && env.CI_PROJECT_PATH) {
-    return {
-      ...hostedCheckout(
-        env.CI_SERVER_HOST || "gitlab.com",
-        env.CI_MERGE_REQUEST_SOURCE_PROJECT_PATH || env.CI_PROJECT_PATH,
-      ),
-      branch: env.CI_MERGE_REQUEST_SOURCE_BRANCH_NAME || env.CI_COMMIT_BRANCH || env.CI_COMMIT_TAG,
-    };
+    const project = env.CI_MERGE_REQUEST_SOURCE_PROJECT_PATH || env.CI_PROJECT_PATH;
+    const branch = env.CI_MERGE_REQUEST_SOURCE_BRANCH_NAME || env.CI_COMMIT_BRANCH || env.CI_COMMIT_TAG;
+    if (isOther(project)) return { repo: named, branch };
+    return { ...hostedCheckout(env.CI_SERVER_HOST || "gitlab.com", project), branch };
   }
   if (env.BITBUCKET_REPO_FULL_NAME) {
-    return {
-      ...hostedCheckout("bitbucket.org", env.BITBUCKET_REPO_FULL_NAME),
-      branch: env.BITBUCKET_BRANCH || env.BITBUCKET_TAG,
-    };
+    const branch = env.BITBUCKET_BRANCH || env.BITBUCKET_TAG;
+    if (isOther(env.BITBUCKET_REPO_FULL_NAME)) return { repo: named, branch };
+    return { ...hostedCheckout("bitbucket.org", env.BITBUCKET_REPO_FULL_NAME), branch };
   }
   if (env.CIRCLECI) {
-    if (needBranch && env.CIRCLE_PR_NUMBER) throw forkError("pull request");
-    return { branch: env.CIRCLE_BRANCH || env.CIRCLE_TAG };
+    // CircleCI sets CIRCLE_PR_NUMBER only for a fork's pull request.
+    const jobRepo = `${env.CIRCLE_PROJECT_USERNAME}/${env.CIRCLE_PROJECT_REPONAME}`;
+    if (needBranch && env.CIRCLE_PR_NUMBER && (!named || sameRepo(named, jobRepo))) {
+      throw forkError("pull request");
+    }
+    return { repo: named, branch: env.CIRCLE_BRANCH || env.CIRCLE_TAG };
   }
   return {
-    repo: env.CI_REPOSITORY,
+    repo: named,
     branch: env.GITHUB_REF_NAME || env.CI_COMMIT_BRANCH || env.CI_BRANCH,
   };
 }
@@ -291,7 +303,7 @@ export function detectRepo(opts: { repo?: string; branch?: string; quiet?: boole
   // Both explicit — return them as-is. No provider/repo_url is inferred here;
   // the caller's --provider/--repo-url flags fill that in when needed.
   if (opts.repo && opts.branch) return { repo: opts.repo, branch: opts.branch };
-  const ci = opts.repo && opts.branch ? {} : ciCheckout(process.env, !opts.branch);
+  const ci = ciCheckout(process.env, !opts.branch, opts.repo);
   let repoSlug = opts.repo || ci.repo;
   let branch = opts.branch || ci.branch;
   // The CI host describes the CI repository, not one named with --repo.
