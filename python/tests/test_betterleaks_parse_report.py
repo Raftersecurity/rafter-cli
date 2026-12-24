@@ -46,10 +46,6 @@ class TestParseReport:
         assert BetterleaksScanner._parse_report(write_report("null\n")) == []
         assert capsys.readouterr().err == ""
 
-    def test_empty_report(self, write_report, capsys):
-        assert BetterleaksScanner._parse_report(write_report("")) == []
-        assert capsys.readouterr().err == ""
-
     def test_array_report_returns_findings(self, write_report, capsys):
         findings = [{"RuleID": "aws-secret-key", "Description": "AWS key", "StartLine": 3}]
         assert BetterleaksScanner._parse_report(write_report(json.dumps(findings))) == findings
@@ -59,15 +55,16 @@ class TestParseReport:
         assert BetterleaksScanner._parse_report(write_report("[]")) == []
         assert capsys.readouterr().err == ""
 
-    # sable-o4k — the stale-binary guard must survive the #217 fix.
-    def test_non_array_object_still_warns(self, write_report, capsys):
-        assert BetterleaksScanner._parse_report(write_report('{"findings": []}')) == []
-        assert "possible version mismatch" in capsys.readouterr().err
-
-    def test_malformed_json_still_warns(self, write_report, capsys):
-        assert BetterleaksScanner._parse_report(write_report("{not json")) == []
-        assert "Failed to parse" in capsys.readouterr().err
-
+    # sable-pg5b — a report betterleaks should never write is a failed scan,
+    # not zero findings: callers fall back to patterns and mark it degraded.
+    @pytest.mark.parametrize("content,reason", [
+        ("", "empty report"),
+        ("{not json", "unparseable report"),
+        ('{"findings": []}', "possible version mismatch"),  # sable-o4k
+    ])
+    def test_unusable_report_raises(self, write_report, content, reason):
+        with pytest.raises(RuntimeError, match=reason):
+            BetterleaksScanner._parse_report(write_report(content))
 
 def test_convert_reports_1_based_column_on_every_line():
     # betterleaks 1.1.x reports StartColumn one past the 1-based column on every

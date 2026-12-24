@@ -102,61 +102,45 @@ function evaluateToolResponse(payload: PostToolInput): PostToolOutput {
   const { tool_response } = payload;
 
   // No response body — pass through
-  if (!tool_response) {
+  if (!tool_response || typeof tool_response !== "object") {
     return { action: "continue" };
   }
 
   const scanner = new RegexScanner();
-  let modified = false;
-  const redacted: Record<string, any> = { ...tool_response };
+  const counter = { matches: 0 };
+  const redacted = redactDeep(tool_response, scanner, counter, 0);
 
-  // Scan and redact output
-  if (typeof tool_response.output === "string" && tool_response.output) {
-    if (scanner.hasSecrets(tool_response.output)) {
-      redacted.output = scanner.redact(tool_response.output);
-      modified = true;
-    }
-  }
-
-  // Scan and redact content (used by some tools)
-  if (typeof tool_response.content === "string" && tool_response.content) {
-    if (scanner.hasSecrets(tool_response.content)) {
-      redacted.content = scanner.redact(tool_response.content);
-      modified = true;
-    }
-  }
-
-  // Scan and redact the error field (sable-t578). A tool that fails and echoes
-  // a credential in its error text surfaces it to the user just like output.
-  if (typeof tool_response.error === "string" && tool_response.error) {
-    if (scanner.hasSecrets(tool_response.error)) {
-      redacted.error = scanner.redact(tool_response.error);
-      modified = true;
-    }
-  }
-
-  if (modified) {
+  if (counter.matches > 0) {
     const audit = new AuditLogger();
-    const matchCount = countMatches(scanner, tool_response);
-    audit.logContentSanitized(`${payload.tool_name} tool response`, matchCount);
+    audit.logContentSanitized(`${payload.tool_name} tool response`, counter.matches);
     return { action: "modify", tool_response: redacted };
   }
 
   return { action: "continue" };
 }
 
-function countMatches(scanner: RegexScanner, tool_response: PostToolInput["tool_response"]): number {
-  let count = 0;
-  if (typeof tool_response?.output === "string" && tool_response.output) {
-    count += scanner.scanText(tool_response.output).length;
+// Deeper than any real tool response; bounds work on a hostile payload.
+const MAX_REDACT_DEPTH = 32;
+
+/**
+ * Copy of `value` with every secret in every string redacted, keys and shape
+ * unchanged. Claude Code ignores an updatedToolOutput that does not match the
+ * tool's own output schema and shows the original instead, so the redacted
+ * response must keep the structure it came in with: Bash returns
+ * {stdout, stderr, ...}, Read nests the text under file.content, MCP tools
+ * return content arrays (sable-qp1g).
+ */
+function redactDeep(value: unknown, scanner: RegexScanner, counter: { matches: number }, depth: number): any {
+  if (typeof value === "string") {
+    if (!value || !scanner.hasSecrets(value)) return value;
+    counter.matches += scanner.scanText(value).length;
+    return scanner.redact(value);
   }
-  if (typeof tool_response?.content === "string" && tool_response.content) {
-    count += scanner.scanText(tool_response.content).length;
-  }
-  if (typeof tool_response?.error === "string" && tool_response.error) {
-    count += scanner.scanText(tool_response.error).length;
-  }
-  return count;
+  if (depth >= MAX_REDACT_DEPTH || value === null || typeof value !== "object") return value;
+  if (Array.isArray(value)) return value.map((v) => redactDeep(v, scanner, counter, depth + 1));
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(value)) out[k] = redactDeep(v, scanner, counter, depth + 1);
+  return out;
 }
 
 // Bound the stdin read so a hung/never-closing stdin can't wedge the hook.
@@ -235,7 +219,13 @@ function writeOutput(output: PostToolOutput, format: HookFormat): void {
         },
       };
       if (isModify) {
+        // Claude Code reads updatedToolOutput, for built-in and MCP tools
+        // alike; modifiedToolResult was never a field it read (sable-qp1g).
+        // Kept for the other platforms that share this envelope.
+        hookOutput.hookSpecificOutput.updatedToolOutput = output.tool_response;
         hookOutput.hookSpecificOutput.modifiedToolResult = output.tool_response;
+        hookOutput.hookSpecificOutput.additionalContext =
+          "Rafter redacted secrets from this tool output before you saw it. Do not try to recover them.";
       }
       process.stdout.write(JSON.stringify(hookOutput) + "\n");
       break;

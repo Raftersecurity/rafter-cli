@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 from unittest.mock import patch
 
 import pytest
@@ -92,12 +93,14 @@ class TestEvaluateBash:
             assert "secrets.env" in result["reason"]
             assert "AWS Access Key ID" in result["reason"]
 
-    def test_git_push_scans_staged(self):
-        with patch("rafter_cli.commands.hook._scan_staged_files") as mock_scan:
-            mock_scan.return_value = {"secrets_found": False, "count": 0, "files": 0}
+    def test_git_push_scans_staged_and_unpushed(self):
+        clean = {"secrets_found": False, "count": 0, "files": 0}
+        with patch("rafter_cli.commands.hook._scan_staged_files", return_value=clean) as staged, \
+                patch("rafter_cli.commands.hook._scan_unpushed_commits", return_value=clean) as unpushed:
             result = _evaluate_bash("git push origin main")
             assert result["decision"] == "allow"
-            mock_scan.assert_called_once()
+            staged.assert_called_once()
+            unpushed.assert_called_once_with(["HEAD", "origin", "main"], os.getcwd(), [])
 
 
 class TestEvaluateWrite:
@@ -241,6 +244,28 @@ class TestPosttool:
             except (json.JSONDecodeError, ValueError):
                 continue
         return {}
+
+    def test_claude_redaction_uses_updated_tool_output_and_keeps_shape(self):
+        # sable-qp1g: Claude Code reads updatedToolOutput and ignores a value that
+        # does not match the tool's output schema; secrets in Bash stdout or a
+        # nested Read result were never scanned.
+        import json
+        from rafter_cli.commands.hook import hook_app
+        from typer.testing import CliRunner
+
+        key = "AKIA" + "Q3EGRTBXJ7NM4KPA"
+        bash = {"stdout": f"key={key}\n", "stderr": "", "interrupted": False, "isImage": False}
+        read = {"type": "text", "file": {"filePath": "/p/.env", "content": f"AWS={key}"}}
+        runner = CliRunner()
+        for tool, resp in (("Bash", bash), ("Read", read)):
+            out = runner.invoke(hook_app, ["posttool"], input=json.dumps({"tool_name": tool, "tool_response": resp}))
+            updated = json.loads(out.output.strip())["hookSpecificOutput"].get("updatedToolOutput")
+            assert updated is not None, tool
+            assert list(updated) == list(resp), tool
+            assert key not in json.dumps(updated), tool
+        assert updated["file"]["filePath"] == "/p/.env"
+        clean = runner.invoke(hook_app, ["posttool"], input=json.dumps({"tool_name": "Bash", "tool_response": {"stdout": "ok\n"}}))
+        assert "updatedToolOutput" not in json.loads(clean.output.strip())["hookSpecificOutput"]
 
     def test_no_tool_response_passes_through(self):
         import json

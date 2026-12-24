@@ -324,13 +324,12 @@ class BetterleaksScanner:
                 )
 
             if not os.path.exists(report_path):
-                # Exit 0 with no report = no findings; exit 1 with no report = unexpected.
-                if result.returncode == 1:
-                    stderr_tail = (result.stderr or b"").decode("utf-8", "replace").strip()[-500:]
-                    raise RuntimeError(
-                        f"Betterleaks reported findings (exit 1) but emitted no report: {stderr_tail or '(no stderr)'}"
-                    )
-                return []
+                # betterleaks always writes a report (`null` or `[]` when clean),
+                # so a missing one is a failure, not a clean scan (sable-pg5b).
+                stderr_tail = (result.stderr or b"").decode("utf-8", "replace").strip()[-500:]
+                raise RuntimeError(
+                    f"Betterleaks scan failed (exit {result.returncode} without a report): {stderr_tail or '(no stderr)'}"
+                )
 
             return self._parse_report(report_path)
 
@@ -338,39 +337,32 @@ class BetterleaksScanner:
     def _parse_report(report_path: str) -> list[dict]:
         """Read a betterleaks JSON report into a findings list.
 
-        Mirrors `parseResults` in node/src/scanners/betterleaks.ts — keep the
-        two in sync.
+        Anything but an array (or the literal ``null`` a clean scan writes)
+        raises: returning [] made "could not look" read as "found nothing" to
+        every machine consumer (sable-pg5b). Callers fall back to the patterns
+        engine and mark the run degraded. Mirrors `parseResults` in
+        node/src/scanners/betterleaks.ts — keep the two in sync.
         """
+        with open(report_path) as f:
+            content = f.read().strip()
+        if not content:
+            raise RuntimeError("Betterleaks scan failed (empty report)")
         try:
-            with open(report_path) as f:
-                content = f.read().strip()
-            if not content:
-                return []
             parsed = json.loads(content)
         except json.JSONDecodeError as exc:
-            print(f"[rafter] Warning: Failed to parse Betterleaks report: {exc}", file=sys.stderr)
-            return []
+            raise RuntimeError(f"Betterleaks scan failed (unparseable report: {exc})") from exc
 
         # #217 — betterleaks >=1.1.2 writes the literal `null` (not `[]`)
-        # for a clean scan via the `dir`/`git` subcommands we invoke. That
-        # is a valid empty result, not a version mismatch, so it must not
-        # reach the warning branch below — otherwise every clean file
-        # scanned emits warning noise.
+        # for a clean scan via the `dir`/`git` subcommands we invoke.
         if parsed is None:
             return []
 
         if not isinstance(parsed, list):
-            # sable-o4k — a stale/incompatible binary emits a non-array
-            # shape and would otherwise silently yield zero findings. The
-            # managed binary is auto-updated upstream; this covers a stale
-            # binary on PATH, which we can't safely overwrite — so point the
-            # user at the fix.
-            print(
-                "[rafter] Warning: Betterleaks output is not an array — possible version mismatch. "
-                "Run: rafter agent update-betterleaks",
-                file=sys.stderr,
+            # sable-o4k — a stale/incompatible binary emits a non-array shape.
+            raise RuntimeError(
+                "Betterleaks scan failed (report is not an array; possible version mismatch "
+                "— run: rafter agent update-betterleaks)"
             )
-            return []
         return parsed
 
     @staticmethod

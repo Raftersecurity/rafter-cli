@@ -117,27 +117,23 @@ describe("ConfigManager", () => {
 
   // ── Migration ───────────────────────────────────────────────
 
-  it("should migrate old broad curl|sh pattern to word-bounded version", () => {
-    const oldConfig = manager.load();
-    oldConfig.agent!.commandPolicy!.requireApproval = [
-      "rm -rf",
-      "sudo rm",
-      "curl.*\\|.*sh",
-      "wget.*\\|.*sh",
-      "chmod 777",
-    ];
-    manager.save(oldConfig);
+  // Both older saved forms of the curl/wget-into-shell rule map to the one the
+  // defaults ship: the broad `.*sh` (matched `git push`), and the word-bounded
+  // one, which backtracked per `curl` and took seconds on a long line (sable-9zw1).
+  it.each([["curl.*\\|.*sh", "wget.*\\|.*sh"], ["curl.*\\|\\s*(bash|sh|zsh|dash)\\b", "wget.*\\|\\s*(bash|sh|zsh|dash)\\b"]])(
+    "migrates saved %s / %s to the shipped curl/wget rules",
+    async (oldCurl, oldWget) => {
+      const { DEFAULT_REQUIRE_APPROVAL } = await import("../src/core/risk-rules.js");
+      const oldConfig = manager.load();
+      oldConfig.agent!.commandPolicy!.requireApproval = ["rm -rf", oldCurl, oldWget, "chmod 777"];
+      manager.save(oldConfig);
 
-    const loaded = manager.load();
-    const patterns = loaded.agent!.commandPolicy!.requireApproval;
-
-    expect(patterns).toContain("curl.*\\|\\s*(bash|sh|zsh|dash)\\b");
-    expect(patterns).toContain("wget.*\\|\\s*(bash|sh|zsh|dash)\\b");
-    expect(patterns).not.toContain("curl.*\\|.*sh");
-    expect(patterns).not.toContain("wget.*\\|.*sh");
-    expect(patterns).toContain("rm -rf");
-    expect(patterns).toContain("chmod 777");
-  });
+      const patterns = manager.load().agent!.commandPolicy!.requireApproval;
+      expect(patterns).toEqual(["rm -rf", DEFAULT_REQUIRE_APPROVAL[2], DEFAULT_REQUIRE_APPROVAL[3], "chmod 777"]);
+      expect(DEFAULT_REQUIRE_APPROVAL[2]).toMatch(/bcurl/);
+      expect(DEFAULT_REQUIRE_APPROVAL[3]).toMatch(/bwget/);
+    },
+  );
 
   it("should not modify configs that already have the precise pattern", () => {
     const config = manager.load();

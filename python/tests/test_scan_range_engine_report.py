@@ -132,3 +132,41 @@ class TestEngineReportJson:
         assert parsed["degraded"] is True
         assert isinstance(parsed["degraded_reason"], str) and parsed["degraded_reason"]
         assert parsed["results"][0]["matches"][0]["pattern"]["name"] == "AWS Access Key ID"
+
+
+# sable-pg5b: a betterleaks that runs but leaves no usable report used to read
+# as a clean scan. Stubs run from the tests dir, not tmp_path, which can be
+# noexec (sable-m8vv); RAFTER_TEST_EXEC_DIR overrides.
+_FAKE_BL = "#!/bin/sh\n# Fake betterleaks for sable-pg5b: reports a version, then writes whatever\n# report $FAKE_BL_REPORT names (or none) and exits 0.\ncase \"$1\" in version|--version) echo \"v1.1.2\"; exit 0;; esac\nrp=\"\"\nwhile [ $# -gt 0 ]; do [ \"$1\" = \"--report-path\" ] && rp=\"$2\"; shift; done\ncase \"$FAKE_BL_REPORT\" in\n  empty) : > \"$rp\" ;;\n  garbage) printf 'not json' > \"$rp\" ;;\n  object) printf '{\"findings\": []}' > \"$rp\" ;;\n  missing) ;;\nesac\nexit 0\n"
+
+
+@pytest.mark.parametrize("mode", ["empty", "garbage", "object", "missing"])
+def test_unusable_betterleaks_report_degrades_to_patterns(tmp_path, mode):
+    import shutil
+    import tempfile
+
+    base = os.environ.get("RAFTER_TEST_EXEC_DIR") or os.path.join(os.path.dirname(__file__), ".exec-tmp")
+    os.makedirs(base, exist_ok=True)
+    bin_dir = tempfile.mkdtemp(prefix="fake-bl-", dir=base)
+    try:
+        stub = os.path.join(bin_dir, "betterleaks")
+        with open(stub, "w") as f:
+            f.write(_FAKE_BL)
+        os.chmod(stub, 0o755)
+        d = tmp_path / "proj"
+        d.mkdir()
+        (d / "cfg.py").write_text("k = 'AKIAIOSFODNN7ABCDEFG'\n")
+        home = tmp_path / "home"
+        home.mkdir()
+        r = _rafter(
+            ["secrets", str(d / "cfg.py"), "--engine", "betterleaks", "--json"], str(d),
+            env={"HOME": str(home), "PATH": f"{bin_dir}:/usr/bin:/bin", "FAKE_BL_REPORT": mode},
+        )
+        parsed = json.loads(r.stdout)
+        assert parsed["degraded"] is True, r.stderr
+        assert parsed["engine_used"] == "patterns"
+        assert "Betterleaks scan failed" in parsed["degraded_reason"]
+        assert r.returncode == 1
+        assert parsed["results"][0]["matches"][0]["pattern"]["name"] == "AWS Access Key ID"
+    finally:
+        shutil.rmtree(bin_dir, ignore_errors=True)

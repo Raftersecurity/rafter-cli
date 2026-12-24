@@ -162,9 +162,16 @@ class ConfigManager:
         # Fix overly broad curl/wget pipe-to-shell patterns.
         # Old pattern: r"curl.*\|.*sh" — matches any command containing "sh" after a pipe
         # (e.g. `grep "curl\|sh"` or `git stash`). Replace with word-bounded shell names.
+        # The word-bounded form that replaced it backtracks once per `curl` in
+        # the line, so a long command took seconds to evaluate (sable-9zw1);
+        # both map to the anchored-lookahead form the defaults now ship.
+        curl_sh = r"^(?=[\s\S]*\bcurl\b)(?=[\s\S]*\|\s*(bash|sh|zsh|dash)\b)"
+        wget_sh = r"^(?=[\s\S]*\bwget\b)(?=[\s\S]*\|\s*(bash|sh|zsh|dash)\b)"
         _bad_to_good = {
-            r"curl.*\|.*sh": r"curl.*\|\s*(bash|sh|zsh|dash)\b",
-            r"wget.*\|.*sh": r"wget.*\|\s*(bash|sh|zsh|dash)\b",
+            r"curl.*\|.*sh": curl_sh,
+            r"wget.*\|.*sh": wget_sh,
+            r"curl.*\|\s*(bash|sh|zsh|dash)\b": curl_sh,
+            r"wget.*\|\s*(bash|sh|zsh|dash)\b": wget_sh,
         }
         policy = config.agent.command_policy
         fixed = [_bad_to_good.get(p, p) for p in policy.require_approval]

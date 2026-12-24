@@ -199,33 +199,13 @@ export class BetterleaksScanner {
 
     try {
       // `--` ensures a target path beginning with `-` isn't parsed as a flag by betterleaks.
-      await execFileAsync(
-        blPath, ["dir", "-f", "json", "--report-path", tmpReport, "--", filePath],
-        { timeout: SCAN_TIMEOUT_MS }
+      const results = await this.runForReport(
+        blPath, ["dir", "-f", "json", "--report-path", tmpReport, "--", filePath], tmpReport, {},
       );
-
-      if (!fs.existsSync(tmpReport)) {
-        return { file: filePath, matches: [] };
-      }
-
-      const results = this.parseResults(tmpReport);
-
       return {
         file: filePath,
         matches: results.map(r => this.convertToPatternMatch(r))
       };
-    } catch (e: any) {
-      // Betterleaks exits with --exit-code (default 1) when leaks found — read report before cleanup
-      if (e.code === 1 && fs.existsSync(tmpReport)) {
-        const results = this.parseResults(tmpReport);
-
-        return {
-          file: filePath,
-          matches: results.map(r => this.convertToPatternMatch(r))
-        };
-      }
-
-      throw new Error(`Betterleaks scan failed: ${e.message}`);
     } finally {
       // Best-effort cleanup — a cleanup failure must never mask the scan's
       // real result or its original error.
@@ -322,22 +302,12 @@ export class BetterleaksScanner {
 
     try {
       // `--` ensures a target path beginning with `-` isn't parsed as a flag by betterleaks.
-      await execFileAsync(
+      return await this.runForReport(
         blPath,
         [subcommand, ...extraArgs, "-f", "json", "--report-path", tmpReport, "--", ...targets],
-        { timeout: SCAN_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024 }
+        tmpReport,
+        { maxBuffer: 64 * 1024 * 1024 },
       );
-
-      if (!fs.existsSync(tmpReport)) {
-        return [];
-      }
-      return this.parseResults(tmpReport);
-    } catch (e: any) {
-      if (e.code === 1 && fs.existsSync(tmpReport)) {
-        return this.parseResults(tmpReport);
-      }
-
-      throw new Error(`Betterleaks scan failed (${describeFailure(e)})`);
     } finally {
       // Best-effort cleanup — a cleanup failure must never mask the scan's
       // real result or its original error.
@@ -349,33 +319,57 @@ export class BetterleaksScanner {
     }
   }
 
-  private parseResults(reportPath: string): BetterleaksResult[] {
+  /**
+   * Run betterleaks and read its report. Exit 1 means findings were reported;
+   * any other failure, and any exit without a report, throws. betterleaks
+   * always writes a report (`null` or `[]` when clean), so a missing one is
+   * a failure, not a clean scan (sable-pg5b).
+   */
+  private async runForReport(
+    blPath: string, args: string[], reportPath: string, opts: { maxBuffer?: number },
+  ): Promise<BetterleaksResult[]> {
+    let exit = 0;
     try {
-      const content = fs.readFileSync(reportPath, "utf-8");
-      if (!content.trim()) {
-        return [];
-      }
-      const parsed = JSON.parse(content);
-      // #217 — betterleaks >=1.1.2 writes the literal `null` (not `[]`) for a
-      // clean scan via the `dir`/`git` subcommands we invoke. That is a valid
-      // empty result, not a version mismatch, so it must not reach the warning
-      // branch below — otherwise every clean file scanned emits warning noise.
-      if (parsed === null) {
-        return [];
-      }
-      if (!Array.isArray(parsed)) {
-        // sable-o4k — a stale/incompatible binary emits a non-array shape and
-        // would otherwise silently yield zero findings. The managed binary is
-        // auto-updated upstream; this covers a stale binary on PATH, which we
-        // can't safely overwrite — so point the user at the fix.
-        console.error("[rafter] Warning: Betterleaks output is not an array — possible version mismatch. Run: rafter agent update-betterleaks");
-        return [];
-      }
-      return parsed;
+      await execFileAsync(blPath, args, { timeout: SCAN_TIMEOUT_MS, ...opts });
+    } catch (e: any) {
+      if (e?.code !== 1) throw new Error(`Betterleaks scan failed (${describeFailure(e)})`);
+      exit = 1;
+    }
+    if (!fs.existsSync(reportPath)) {
+      throw new Error(`Betterleaks scan failed (exit ${exit} without a report)`);
+    }
+    return this.parseResults(reportPath);
+  }
+
+  /**
+   * Read a betterleaks JSON report. Anything but an array (or the literal
+   * `null` a clean scan writes) throws: returning [] made "could not look"
+   * read as "found nothing" to every machine consumer (sable-pg5b). Callers
+   * catch it, fall back to the patterns engine and mark the run degraded.
+   */
+  private parseResults(reportPath: string): BetterleaksResult[] {
+    const content = fs.readFileSync(reportPath, "utf-8");
+    if (!content.trim()) {
+      throw new Error("Betterleaks scan failed (empty report)");
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(content);
     } catch (e) {
-      console.error(`[rafter] Warning: Failed to parse Betterleaks report: ${e instanceof Error ? e.message : e}`);
+      throw new Error(`Betterleaks scan failed (unparseable report: ${e instanceof Error ? e.message : e})`);
+    }
+    // #217 — betterleaks >=1.1.2 writes the literal `null` (not `[]`) for a
+    // clean scan via the `dir`/`git` subcommands we invoke.
+    if (parsed === null) {
       return [];
     }
+    if (!Array.isArray(parsed)) {
+      // sable-o4k — a stale/incompatible binary emits a non-array shape.
+      throw new Error(
+        "Betterleaks scan failed (report is not an array; possible version mismatch — run: rafter agent update-betterleaks)",
+      );
+    }
+    return parsed as BetterleaksResult[];
   }
 
   private convertToPatternMatch(result: BetterleaksResult): PatternMatch {

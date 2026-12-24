@@ -100,6 +100,25 @@ describe("upgrade over a real 0.11.2 install", () => {
     });
   }
 
+  it("a Windows install (CRLF, as Python wrote it through 0.11.x) is upgraded, not read as edited (sable-atp9)", () => {
+    copyFixture(home);
+    const artifacts = [...PLATFORMS["claude-code"](), ...PLATFORMS.cursor()];
+    const present = artifacts.filter((a) => fs.existsSync(a.dest));
+    for (const a of present) {
+      fs.writeFileSync(a.dest, fs.readFileSync(a.dest, "utf-8").replace(/\r?\n/g, "\r\n"));
+    }
+    // A real edit under CRLF must still be kept.
+    const edited = present[0];
+    fs.appendFileSync(edited.dest, "my note\r\n");
+    const { s } = session();
+    const outcomes = s.applyAll(artifacts);
+    artifacts.forEach((a, i) => {
+      if (a === edited) return expect(outcomes[i], a.dest).toBe("kept");
+      expect(outcomes[i], a.dest).not.toBe("kept");
+      expect(fs.existsSync(a.dest + ".rafter-new"), a.dest).toBe(false);
+    });
+  });
+
   it("cursor: the sub-agent as the Python CLI wrote it through 0.11.x is recognized as rafter's", () => {
     copyFixture(home);
     // Python's old strip left a blank line where `tools:` was; re-create it from the 0.11.2 source.

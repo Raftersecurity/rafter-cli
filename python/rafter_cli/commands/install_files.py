@@ -113,6 +113,19 @@ def shipped_hashes() -> dict[str, set[str]]:
     return table
 
 
+def is_shipped(resource_key: str, data: bytes) -> bool:
+    """True when `data` is a shipped version of `resource_key`, allowing CRLF line
+    endings: through 0.11.x this CLI wrote skills in text mode, so a Windows
+    install holds the shipped bytes with every LF as CRLF (sable-atp9)."""
+    shas = shipped_hashes().get(resource_key)
+    if not shas:
+        return False
+    if sha256(data) in shas:
+        return True
+    lf = data.replace(b"\r\n", b"\n")
+    return lf != data and sha256(lf) in shas
+
+
 def manifest_path(root: Path) -> Path:
     return root / ".rafter" / "installed.json"
 
@@ -195,7 +208,7 @@ class InstallSession:
         entry = self.manifest["files"].get(manifest_key(self.root, dest))
         if isinstance(entry, dict) and entry.get("sha256") == sha:
             return True
-        return sha in shipped_hashes().get(resource_key, ())
+        return is_shipped(resource_key, data)
 
     def _read(self, dest: Path) -> bytes | None:
         if dest in self._virtual:
@@ -276,7 +289,7 @@ class InstallSession:
         return (
             existing == a.content
             or (isinstance(entry, dict) and entry.get("pendingSha") == sha)
-            or sha in shipped_hashes().get(a.resource_key, ())
+            or is_shipped(a.resource_key, existing)
         )
 
     def _drop_stale_new_version(self, a: FileArtifact) -> None:

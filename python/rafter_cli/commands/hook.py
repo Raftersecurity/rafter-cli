@@ -1,7 +1,9 @@
 """Hook handlers for agent platform integration."""
 from __future__ import annotations
 
+import contextlib
 import json
+import re
 import math
 import os
 import shlex
@@ -117,7 +119,7 @@ def _read_stdin() -> str:
 def _write_pretool_decision(decision: dict, fmt: str = "claude") -> None:
     """Write a PreToolUse hook decision in the platform's expected format.
 
-    The hook only ever DENIES: an internal "allow" means "rafter has no
+    The hook never approves: an internal "allow" means "rafter has no
     objection", and is written as the platform's no-decision form so the
     platform's own permission settings still apply. Approving would skip those
     settings (a Claude Code PreToolUse "allow" skips the permission prompt),
@@ -160,12 +162,37 @@ def _write_pretool_decision(decision: dict, fmt: str = "claude") -> None:
         output = {
             "hookSpecificOutput": {
                 "hookEventName": "PreToolUse",
-                "permissionDecision": "deny",
+                "permissionDecision": "ask" if decision.get("ask") else "deny",
                 "permissionDecisionReason": reason,
             },
         }
         sys.stdout.write(json.dumps(output) + "\n")
         sys.stdout.flush()
+
+
+# Deeper than any real tool response; bounds work on a hostile payload.
+_MAX_REDACT_DEPTH = 32
+
+
+def _redact_deep(value, scanner, counter: list, depth: int):
+    """Copy of `value` with every secret in every string redacted, keys and shape
+    unchanged. Claude Code ignores an updatedToolOutput that does not match the
+    tool's own output schema and shows the original instead, so the redacted
+    response keeps the structure it came in with: Bash returns {stdout, stderr,
+    ...}, Read nests the text under file.content, MCP tools return content
+    arrays (sable-qp1g)."""
+    if isinstance(value, str):
+        if not value or not scanner.has_secrets(value):
+            return value
+        counter[0] += len(scanner.scan_text(value))
+        return scanner.redact(value)
+    if depth >= _MAX_REDACT_DEPTH:
+        return value
+    if isinstance(value, list):
+        return [_redact_deep(v, scanner, counter, depth + 1) for v in value]
+    if isinstance(value, dict):
+        return {k: _redact_deep(v, scanner, counter, depth + 1) for k, v in value.items()}
+    return value
 
 
 def _write_posttool_output(output: dict, fmt: str = "claude") -> None:
@@ -194,7 +221,15 @@ def _write_posttool_output(output: dict, fmt: str = "claude") -> None:
             },
         }
         if is_modify:
-            hook_output["hookSpecificOutput"]["modifiedToolResult"] = output["tool_response"]
+            # Claude Code reads updatedToolOutput, for built-in and MCP tools
+            # alike; modifiedToolResult was never a field it read (sable-qp1g).
+            # Kept for the other platforms that share this envelope.
+            hso = hook_output["hookSpecificOutput"]
+            hso["updatedToolOutput"] = output["tool_response"]
+            hso["modifiedToolResult"] = output["tool_response"]
+            hso["additionalContext"] = (
+                "Rafter redacted secrets from this tool output before you saw it. Do not try to recover them."
+            )
         sys.stdout.write(json.dumps(hook_output) + "\n")
         sys.stdout.flush()
 
@@ -246,9 +281,11 @@ def _normalize_posttool_input(raw: dict, fmt: str) -> tuple[str, dict | None]:
     return raw.get("tool_name", "unknown"), raw.get("tool_response")
 
 
-def _load_scan_config():
+def _load_scan_config(cwd: str | None = None):
     """Load the policy-merged scan config + suppression list the same way
     scan.py does, so hook decisions match ``rafter secrets`` (sable-55u).
+    Policy discovery and ``.rafterignore`` key off the process cwd, so the
+    load runs in ``cwd``.
 
     Returns ``(scan_cfg, suppressions, custom_patterns)``. The hook is
     patterns-only by design (no betterleaks subprocess — it runs on every
@@ -259,20 +296,27 @@ def _load_scan_config():
     from ..core.config_manager import ConfigManager
     from ..core.custom_patterns import load_suppressions, policy_ignore_to_suppressions
 
-    cfg = ConfigManager().load_with_policy()
-    scan_cfg = cfg.agent.scan
-    custom_patterns = (
-        [{"name": p.name, "regex": p.regex, "severity": p.severity} for p in scan_cfg.custom_patterns]
-        if scan_cfg and scan_cfg.custom_patterns else None
-    )
-    # Policy ignore rules first so an explicit reason wins over a bare
-    # .rafterignore line covering the same finding.
-    suppressions = policy_ignore_to_suppressions(scan_cfg.ignore if scan_cfg else None) + load_suppressions()
+    with contextlib.chdir(cwd or os.getcwd()):
+        cfg = ConfigManager().load_with_policy()
+        scan_cfg = cfg.agent.scan
+        custom_patterns = (
+            [{"name": p.name, "regex": p.regex, "severity": p.severity} for p in scan_cfg.custom_patterns]
+            if scan_cfg and scan_cfg.custom_patterns else None
+        )
+        # Policy ignore rules first so an explicit reason wins over a bare
+        # .rafterignore line covering the same finding.
+        suppressions = policy_ignore_to_suppressions(scan_cfg.ignore if scan_cfg else None) + load_suppressions()
     return scan_cfg, suppressions, custom_patterns
 
 
 # Cap on individual findings listed in a deny reason before truncating.
 _MAX_REASON_FINDINGS = 10
+
+# What each git scan reads, for its deny reasons.
+_GIT_SCAN_KINDS = {
+    "staged": {"subject": "staged diff", "files": "staged file(s)", "verb": "commit", "cli": "rafter secrets --staged"},
+    "unpushed": {"subject": "unpushed commits", "files": "file(s) of commits not yet pushed", "verb": "push", "cli": "rafter secrets --history"},
+}
 
 
 def _format_staged_secret_reason(result: dict) -> str:
@@ -298,41 +342,184 @@ def _format_staged_secret_reason(result: dict) -> str:
         else:
             continue
         break
+    what = _GIT_SCAN_KINDS[result.get("kind", "staged")]
     return "\n".join([
-        f"{result['count']} secret(s) detected in {result['files']} staged file(s):",
+        f"{result['count']} secret(s) detected in {result['files']} {what['files']}:",
         *lines,
         "Hook scan is pattern-only (betterleaks version is irrelevant). "
-        "Run 'rafter secrets --staged' for full detail, or add an exclude_paths/ignore "
+        f"Run '{what['cli']}' for full detail, or add an exclude_paths/ignore "
         "rule to .rafter.yml if this is a false positive.",
     ])
 
 
-def _scan_staged_files() -> dict:
+def _scan_staged_files(cwd: str | None = None, git_opts: list[str] | None = None) -> dict:
     """Scan git staged files, routed through the SAME config-aware pipeline
     as ``rafter secrets --staged`` (sable-55u). Previously the hook ran
     RegexScanner directly on the raw staged list with no config, so it
-    phantom-blocked commits on findings the CLI would suppress.
+    phantom-blocked commits on findings the CLI would suppress. ``git_opts``
+    are the ``--git-dir``/``--work-tree`` options the command gave git.
     """
-    empty = {"secrets_found": False, "count": 0, "files": 0, "findings": [], "repo_root": os.getcwd()}
+    opts = git_opts or []
+    return _scan_git_patch(
+        "staged", ["git", *opts, "-c", "core.fsmonitor=false", "diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--cached", "--diff-filter=ACMRT"], cwd or os.getcwd(), opts,
+    )
+
+
+def _scan_unpushed_commits(revisions: list[str], cwd: str | None = None, git_opts: list[str] | None = None) -> dict:
+    """Scan every line added by a commit no remote has yet among ``revisions``:
+    what ``git push`` sends. Staged files are not pushed, so the staged scan
+    alone let a secret committed earlier go out (sable-5nv3). Candidates that
+    do not name a commit (a remote name, an option's value) are dropped.
+    """
+    cwd = cwd or os.getcwd()
+    opts = git_opts or []
+    revs = [r for r in revisions if r.startswith("--") or _resolves_to_commit(r, cwd, opts)]
+    if not revs:
+        return {"kind": "unpushed", "secrets_found": False, "count": 0, "files": 0, "findings": [], "repo_root": cwd}
+    return _scan_git_patch("unpushed", [
+        "git", *opts, "-c", "core.quotePath=false", "-c", "core.fsmonitor=false", "log", "-p", "-U0", "--no-color", "--no-ext-diff",
+        "--no-textconv", "--format=", *revs, "--not", "--remotes",
+    ], cwd, opts)
+
+
+def _resolves_to_commit(rev: str, cwd: str, git_opts: list[str]) -> bool:
+    try:
+        r = subprocess.run(
+            ["git", *git_opts, "rev-parse", "--verify", "-q", "--end-of-options", f"{rev}^{{commit}}"],
+            capture_output=True, cwd=cwd,
+        )
+    except OSError:
+        return False
+    return r.returncode == 0
+
+
+def _git_targets(command: str, cwd: str) -> list[dict]:
+    """Each repo ``command`` commits or pushes in, starting from ``cwd``, as
+    ``{"dir", "git_opts", "pushed"}``. ``dir`` is where git starts: the
+    shell's directory at that point, then each ``-C``. ``git_opts`` are the
+    ``--git-dir``/``--work-tree`` options given. ``pushed`` is what a push there
+    could send: HEAD, every source a refspec names (``feat``, ``+feat``,
+    ``feat:main``), all branches for ``--all``/``--mirror`` and all tags for
+    ``--tags``; empty when the command only commits there. Leaning wide only
+    costs a scan of commits that are not on a remote.
+
+    A scan of the hook's own directory missed ``git -C ../other push`` and
+    ``cd ../other && git push`` (sable-7xal). A directory the hook cannot work
+    out (``cd "$DIR"``) leaves the scan in ``cwd``. Twin of gitTargets in
+    node/src/commands/hook/pretool.ts.
+    """
+    targets: dict[tuple, dict] = {}
+    for m in _GIT_COMMIT_OR_PUSH.finditer(command):
+        shell_dir = _shell_dir_at(command[:m.start()], cwd)
+        where = _git_option_dir(m.group(1), shell_dir if shell_dir is not None else cwd) or (cwd, [])
+        t = targets.setdefault((where[0], tuple(where[1])), {"dir": where[0], "git_opts": where[1], "pushed": {}})
+        if not m.group(0).endswith("push"):
+            continue
+        t["pushed"]["HEAD"] = None
+        args = re.split(r"[\n;&|)`]", command[m.end():], maxsplit=1)[0]
+        for tok in args.split():
+            if tok in ("--all", "--mirror"):
+                t["pushed"]["--branches"] = None
+            elif tok == "--tags":
+                t["pushed"]["--tags"] = None
+            elif not tok.startswith("-"):
+                src = tok.lstrip("+").split(":")[0]
+                if src:
+                    t["pushed"][src] = None
+    return [{**t, "pushed": list(t["pushed"])} for t in targets.values()]
+
+
+_SHELL_CD = re.compile(r"^\s*(cd|pushd|popd)(?:\s+(?:-[LPe@]+\s+)*([^\s<>]+))?")
+
+
+def _shell_dir_at(prefix: str, cwd: str) -> str | None:
+    """The shell's directory at the end of ``prefix``, following ``cd`` and
+    ``pushd`` and dropping a subshell's when it closes. None when a step cannot
+    be resolved statically.
+    """
+    dirs: list[str | None] = [cwd]
+    for part in re.split(r"([;&|\n()])", prefix):
+        if part == "(":
+            dirs.append(dirs[-1])
+        elif part == ")":
+            if len(dirs) > 1:
+                dirs.pop()
+        else:
+            m = _SHELL_CD.match(part)
+            if not m:
+                continue
+            arg = None if m.group(1) == "popd" or m.group(2) == "-" else _shell_word(m.group(2) or "~")
+            cur = dirs[-1]
+            dirs[-1] = (
+                None if arg is None
+                else arg if os.path.isabs(arg)
+                else None if cur is None
+                else os.path.normpath(os.path.join(cur, arg))
+            )
+    return dirs[-1]
+
+
+_GIT_VALUE_OPTS = re.compile(r"^(?:-[Cc]|--(?:git-dir|work-tree|namespace|exec-path|config-env))$")
+
+
+def _git_option_dir(opts: str, d: str) -> tuple[str, list[str]] | None:
+    """Apply git's ``-C`` options to ``d``, and keep ``--git-dir``/``--work-tree``."""
+    git_opts: list[str] = []
+    toks = opts.split()
+    i = 0
+    while i < len(toks):
+        name, value = toks[i], None
+        eq = re.match(r"^(--[\w-]+)=(.*)$", name)
+        if eq:
+            name, value = eq.group(1), eq.group(2)
+        elif _GIT_VALUE_OPTS.match(name) and i + 1 < len(toks):
+            i += 1
+            value = toks[i]
+        i += 1
+        if value is None or name not in ("-C", "--git-dir", "--work-tree"):
+            continue
+        v = _shell_word(value)
+        if v is None:
+            return None
+        if name == "-C":
+            d = os.path.normpath(os.path.join(d, v))
+        else:
+            git_opts.append(f"{name}={v}")
+    return d, git_opts
+
+
+def _shell_word(word: str) -> str | None:
+    """A shell word's literal value, or None when it expands to something unknown."""
+    w = word
+    q = re.match(r"""^(["'])(.*)\1$""", w)
+    if q:
+        w = q.group(2)
+    elif w == "~" or w.startswith("~/"):
+        w = os.path.expanduser("~") + w[1:]
+    return None if re.search(r"""[$`*?\[\\"'~]""", w) else w
+
+
+def _scan_git_patch(kind: str, git_args: list[str], cwd: str, git_opts: list[str]) -> dict:
+    empty = {"kind": kind, "secrets_found": False, "count": 0, "files": 0, "findings": [], "repo_root": cwd}
     try:
         rev = subprocess.run(
-            ["git", "rev-parse", "--show-toplevel"],
-            capture_output=True, text=True,
+            ["git", *git_opts, "rev-parse", "--show-toplevel"],
+            capture_output=True, text=True, cwd=cwd,
         )
     except OSError:
         return empty
     if rev.returncode != 0:
         return empty  # Not a git repo: no staged files to scan.
-    repo_root = rev.stdout.strip() or os.getcwd()
+    repo_root = rev.stdout.strip() or cwd
     try:
         # surrogateescape: a non-UTF-8 diff is still scanned instead of raising
         # into the pretool's outer error-handling catch.
         diff = subprocess.run(
-            ["git", "diff", "-U0", "--no-color", "--cached", "--diff-filter=ACM"],
-            capture_output=True, text=True, encoding="utf-8", errors="surrogateescape",
+            git_args,
+            capture_output=True, text=True, encoding="utf-8", errors="surrogateescape", cwd=cwd,
         )
         if diff.returncode != 0:
-            raise RuntimeError(diff.stderr.strip() or f"git diff exited {diff.returncode}")
+            raise RuntimeError(diff.stderr.strip() or f"git exited {diff.returncode}")
         output = diff.stdout
         if not output.strip():
             return {**empty, "repo_root": repo_root}
@@ -346,7 +533,7 @@ def _scan_staged_files() -> dict:
         if not added:
             return {**empty, "repo_root": repo_root}
 
-        scan_cfg, suppressions, custom_patterns = _load_scan_config()
+        scan_cfg, suppressions, custom_patterns = _load_scan_config(cwd)
         raw = scan_added_diff_lines(added, repo_root, custom_patterns)
 
         exclude = scan_cfg.exclude_paths if scan_cfg else None
@@ -354,6 +541,7 @@ def _scan_staged_files() -> dict:
         kept, _suppressed = apply_suppressions(after_exclude, suppressions)
         total = sum(len(r.matches) for r in kept)
         return {
+            "kind": kind,
             "secrets_found": len(kept) > 0,
             "count": total,
             "files": len(kept),
@@ -365,7 +553,28 @@ def _scan_staged_files() -> dict:
         return {**empty, "repo_root": repo_root, "scan_error": str(exc)}
 
 
-def _evaluate_bash(command: str, control=None) -> dict:
+# True when `command` runs `git commit` or `git push` anywhere, not only at the
+# start: `cd x && git commit`, `git -C . push`, `FOO=1 git push`, `sudo git
+# commit`. A prefix check let all of those skip the staged-secret scan
+# (sable-5nv3). Leaning wide only costs a scan. Twin of invokesGitCommitOrPush
+# in node/src/commands/hook/pretool.ts.
+_GIT_COMMIT_OR_PUSH = re.compile(
+    r"(?:^|[\n;&|(`][^\S\n]*|\b(?:sudo|doas|env|command|time|exec|nohup|nice|timeout)\s+(?:-\S+\s+|\d+\s+)*)(?:\w+=\S*[^\S\n]+)*(?:[\w.-]*/)*git((?:\s+(?:-[Cc]\s+\S+|--(?:git-dir|work-tree|namespace|exec-path|config-env)(?:=\S+|\s+\S+)|--[\w-]+|-[a-zA-Z]))*)\s+(?:commit|push)(?![\w-])"
+)
+
+
+def _invokes_git_commit_or_push(command: str) -> bool:
+    return bool(_GIT_COMMIT_OR_PUSH.search(command))
+
+
+def _agent_cwd(cwd) -> str:
+    """The payload's cwd when it names a directory, else the hook's own."""
+    if isinstance(cwd, str) and os.path.isabs(cwd) and os.path.isdir(cwd):
+        return cwd
+    return os.getcwd()
+
+
+def _evaluate_bash(command: str, control=None, cwd: str | None = None) -> dict:
     # The production caller (the pretool dispatch) always passes a resolved
     # control. `control=None` defaults to fully-enabled — fail-safe, and keeps
     # the function callable from focused tests that exercise interception/scan
@@ -399,21 +608,30 @@ def _evaluate_bash(command: str, control=None) -> dict:
         # Requires approval — deny (hook can't prompt interactively)
         if evaluation.requires_approval:
             audit.log_command_intercepted(command, False, "blocked", evaluation.reason)
-            return {"decision": "deny", "reason": _format_approval_message(command, evaluation), "risk": risk}
+            # Denied, except that Claude Code can put it to the person instead
+            # (sable-g73z; see _claude_can_ask).
+            return {"decision": "deny", "approval": True, "reason": _format_approval_message(command, evaluation), "risk": risk}
 
-    # Git commit/push — scan staged files. Gated by secret_scan so the git-commit
-    # secret check survives command_policy being disabled on its own.
-    trimmed = command.strip()
-    if control.secret_scan_enabled and trimmed.startswith(("git commit", "git push")):
-        result = _scan_staged_files()
+    # Git commit/push — scan staged files, and on push also the commits it
+    # sends, in each repo the command runs git in. Gated by secret_scan so the
+    # git-commit secret check survives command_policy being disabled on its own.
+    scans = []
+    if control.secret_scan_enabled:
+        for t in _git_targets(command, cwd or os.getcwd()):
+            scans.append(("staged", lambda t=t: _scan_staged_files(t["dir"], t["git_opts"])))
+            if t["pushed"]:
+                scans.append(("unpushed", lambda t=t: _scan_unpushed_commits(t["pushed"], t["dir"], t["git_opts"])))
+    for kind, scan in scans:
+        result = {**scan(), "kind": kind}
+        what = _GIT_SCAN_KINDS[kind]
         if result.get("scan_error"):
             audit.log_command_intercepted(
                 command, False, "blocked", f"secret scan could not run: {result['scan_error']}"
             )
             return {
                 "decision": "deny",
-                "reason": f"Rafter: secret scan of the staged diff could not run ({result['scan_error']}); "
-                "commit blocked rather than allowed unscanned. Run 'rafter secrets --staged' to investigate.",
+                "reason": f"Rafter: secret scan of the {what['subject']} could not run ({result['scan_error']}); "
+                f"{what['verb']} blocked rather than allowed unscanned. Run '{what['cli']}' to investigate.",
                 "risk": risk,
             }
         if result["secrets_found"]:
@@ -476,6 +694,30 @@ def _evaluate_write(tool_input: dict) -> dict:
         }
 
     content = tool_input.get("content", "") or tool_input.get("new_string", "")
+    return _scan_content(content, tool_input.get("file_path") or "file content")
+
+
+def _evaluate_mcp(tool_name: str, tool_input: dict) -> dict:
+    """Scan every string in an MCP call's input as one text.
+
+    Its target is not known to be a file, so rafter's own-config guard does
+    not apply. A path-like field still keys exclude_paths and suppressions.
+    """
+    strings: list[str] = []
+    _collect_strings(tool_input, 0, strings)
+    target = next((tool_input[k] for k in ("file_path", "path", "filepath") if isinstance(tool_input.get(k), str)), None)
+    return _scan_content("\n".join(strings), target if target is not None else tool_name)
+
+
+def _collect_strings(value, depth: int, out: list[str]) -> None:
+    if isinstance(value, str):
+        out.append(value)
+    elif depth < _MCP_MAX_DEPTH and isinstance(value, (dict, list)):
+        for v in value.values() if isinstance(value, dict) else value:
+            _collect_strings(v, depth + 1, out)
+
+
+def _scan_content(content: str, file_path: str) -> dict:
     if not content:
         return {"decision": "allow"}
 
@@ -491,7 +733,6 @@ def _evaluate_write(tool_input: dict) -> dict:
     if not matches:
         return {"decision": "allow"}
 
-    file_path = tool_input.get("file_path", "file content")
     # Apply exclude_paths + suppressions keyed on the target file path, so a
     # write to a policy-excluded path is allowed (matching `rafter secrets`).
     exclude = scan_cfg.exclude_paths if scan_cfg else None
@@ -547,9 +788,35 @@ def decide_pretool(raw: str, fmt: str) -> dict:
     if not isinstance(payload, dict):
         return {"decision": "allow"}
     try:
-        return _evaluate_tool_call(payload, fmt)
+        decision = _evaluate_tool_call(payload, fmt)
+        if decision.get("approval") and _claude_can_ask(payload, fmt):
+            decision["ask"] = True
+        return decision
     except Exception as exc:
         return _deny_on_error(exc)
+
+
+def _payload_cwd(raw: dict, fmt: str):
+    """The agent's working directory, when the platform sends one."""
+    if fmt == "windsurf":
+        info = raw.get("tool_info")
+        return info.get("cwd") if isinstance(info, dict) else None
+    return raw.get("cwd")
+
+
+def _claude_can_ask(payload: dict, fmt: str) -> bool:
+    """Whether an approval-tier command can be put to the person as Claude Code's
+    ``permissionDecision: "ask"`` rather than denied (sable-g73z). Claude Code
+    shows "ask" as its own permission prompt, and in a ``-p`` run with no one to
+    answer it denies the call and hands Claude the reason, so headless runs stay
+    denied. Codex and Continue share this output format and may not know "ask",
+    so it needs both signals Claude Code documents for hooks: the
+    CLAUDE_PROJECT_DIR it exports and the ``permission_mode`` input field."""
+    return (
+        fmt == "claude"
+        and isinstance(payload.get("permission_mode"), str)
+        and bool(os.environ.get("CLAUDE_PROJECT_DIR"))
+    )
 
 
 def _evaluate_tool_call(payload: dict, fmt: str) -> dict:
@@ -567,11 +834,15 @@ def _evaluate_tool_call(payload: dict, fmt: str) -> dict:
         return {"decision": "allow", "tool": tool}
 
     if tool == "shell":
-        return {**_evaluate_bash(tool_input.get("command", ""), control), "tool": tool}
+        return {**_evaluate_bash(tool_input.get("command", ""), control, _agent_cwd(_payload_cwd(payload, fmt))), "tool": tool}
     if tool == "write":
         if not control.secret_scan_enabled:
             return {"decision": "allow", "tool": tool}
         return {**_evaluate_write(_normalize_write_input(tool_name, tool_input)), "tool": tool}
+    if tool_name.startswith(_MCP_TOOL_PREFIX):
+        if not control.secret_scan_enabled:
+            return {"decision": "allow", "tool": tool}
+        return {**_evaluate_mcp(tool_name, tool_input), "tool": tool}
     return {"decision": "allow", "tool": tool}
 
 
@@ -582,13 +853,20 @@ def _evaluate_tool_call(payload: dict, fmt: str) -> dict:
 #   Write: Write/Edit (Claude Code, Continue, Cursor), MultiEdit (Claude Code,
 #          Continue), write_file/replace (Gemini CLI), apply_patch (Codex).
 _SHELL_TOOLS = frozenset({"Bash", "Shell", "run_shell_command"})
-_WRITE_TOOLS = frozenset({"Write", "Edit", "MultiEdit", "write_file", "replace", "apply_patch"})
+_WRITE_TOOLS = frozenset({"Write", "Edit", "MultiEdit", "NotebookEdit", "write_file", "replace", "apply_patch"})
+
+# Claude Code names MCP tools ``mcp__<server>__<tool>`` in hook input. Their
+# inputs have no common shape, and many of them carry text off the machine (a
+# file pushed to GitHub, a Slack message), so every string in the input is scanned.
+_MCP_TOOL_PREFIX = "mcp__"
+_MCP_MAX_DEPTH = 32
 
 
 def _normalize_write_input(tool_name: str, tool_input: dict) -> dict:
     """Map each write tool's input onto the {file_path, content} shape _evaluate_write reads.
 
-    Continue's Write names its path ``filepath``; MultiEdit and Windsurf's
+    Continue's Write names its path ``filepath``; Claude Code's NotebookEdit
+    carries ``notebook_path`` and ``new_source``; MultiEdit and Windsurf's
     pre_write_code carry ``edits[].new_string``; Codex's apply_patch carries
     the whole patch in ``command``, with its target paths in the patch
     headers (``patch_paths``).
@@ -596,6 +874,10 @@ def _normalize_write_input(tool_name: str, tool_input: dict) -> dict:
     out = dict(tool_input)
     if "file_path" not in out and isinstance(tool_input.get("filepath"), str):
         out["file_path"] = tool_input["filepath"]
+    if "file_path" not in out and isinstance(tool_input.get("notebook_path"), str):
+        out["file_path"] = tool_input["notebook_path"]
+    if not out.get("content") and isinstance(tool_input.get("new_source"), str):
+        out["content"] = tool_input["new_source"]
     if not out.get("content") and not out.get("new_string"):
         edits = tool_input.get("edits")
         if isinstance(edits, list):
@@ -662,38 +944,12 @@ def posttool(
             return
 
         scanner = RegexScanner()
-        modified = False
-        redacted = dict(tool_response)
+        counter = [0]
+        redacted = _redact_deep(tool_response, scanner, counter, 0)
 
-        # Scan and redact output field
-        output_text = tool_response.get("output", "")
-        if output_text and isinstance(output_text, str) and scanner.has_secrets(output_text):
-            redacted["output"] = scanner.redact(output_text)
-            modified = True
-
-        # Scan and redact content field (used by some tools)
-        content_text = tool_response.get("content", "")
-        if content_text and isinstance(content_text, str) and scanner.has_secrets(content_text):
-            redacted["content"] = scanner.redact(content_text)
-            modified = True
-
-        # Scan and redact the error field (sable-t578). A tool that fails and
-        # echoes a credential in its error text surfaces it like output.
-        error_text = tool_response.get("error", "")
-        if error_text and isinstance(error_text, str) and scanner.has_secrets(error_text):
-            redacted["error"] = scanner.redact(error_text)
-            modified = True
-
-        if modified:
+        if counter[0]:
             audit = AuditLogger()
-            match_count = 0
-            if output_text and isinstance(output_text, str):
-                match_count += len(scanner.scan_text(output_text))
-            if content_text and isinstance(content_text, str):
-                match_count += len(scanner.scan_text(content_text))
-            if error_text and isinstance(error_text, str):
-                match_count += len(scanner.scan_text(error_text))
-            audit.log_content_sanitized(f"{tool_name} tool response", match_count)
+            audit.log_content_sanitized(f"{tool_name} tool response", counter[0])
             _write_posttool_output({"action": "modify", "tool_response": redacted}, format)
             return
 

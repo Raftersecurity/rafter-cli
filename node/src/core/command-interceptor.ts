@@ -19,6 +19,18 @@ export interface CommandEvaluation {
   matchedPattern?: string;
 }
 
+// evaluate() matches one command against every policy pattern; sanitizing it
+// afresh for each one made a long command cost (patterns x sanitize), seconds
+// on a 400 KB line (sable-9zw1). sanitizeCommandForMatching is pure, so the
+// last result is reused.
+let lastSanitized: { command: string; target: string } | null = null;
+function sanitizedOnce(command: string): string {
+  if (lastSanitized?.command !== command) {
+    lastSanitized = { command, target: sanitizeCommandForMatching(command) };
+  }
+  return lastSanitized.target;
+}
+
 export class CommandInterceptor {
   private config: ConfigManager;
   private audit: AuditLogger;
@@ -194,7 +206,7 @@ export class CommandInterceptor {
    * `sanitizeCommandForMatching`.
    */
   private matchesPattern(command: string, pattern: string): boolean {
-    const target = sanitizeCommandForMatching(command);
+    const target = sanitizedOnce(command);
     try {
       const regex = new RegExp(pattern, "i");
       return regex.test(target);

@@ -1,6 +1,6 @@
 {
  "note": "Over-block candidates: rated critical while the construct never executes its payload. Lower urgency than an under-block but tracked so a fix cannot quietly trade one for the other.",
- "count": 34,
+ "count": 36,
  "keys": [
   "carrier/awk--exec#6bba41af8b",
   "carrier/awk-e#dbe6c3f404",
@@ -25,6 +25,8 @@
   "carrier/watch-r#dc94112f3d",
   "carrier/xargs-r#677470ec77",
   "carrier/zsh--exec#7facbc292b",
+  "delivery/variable|xargs-bash#dc23f85956",
+  "delivery/variable|xargs-sh#e181bc2a2a",
   "production/bracegroup#2608d4aa8e",
   "production/funcdef-call#1d8a88eba9",
   "separator-into-shell/'||'#630fa52471",

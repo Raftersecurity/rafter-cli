@@ -198,9 +198,9 @@ describe("installers register the hook for every evaluated write tool", () => {
       fs.rmSync(h, { recursive: true, force: true });
     }
   }
-  it("claude code: init --with-claude-code matches MultiEdit", () => {
+  it("claude code: init --with-claude-code matches MultiEdit, NotebookEdit and MCP tools", () => {
     const hooks = install(["init", "--with-claude-code"], ".claude/settings.json");
-    expect(hooks.PreToolUse.map((e: any) => e.matcher)).toEqual(["Bash", "Write|Edit|MultiEdit"]);
+    expect(hooks.PreToolUse.map((e: any) => e.matcher)).toEqual(["Bash", "Write|Edit|MultiEdit|NotebookEdit", "mcp__.*"]);
   });
   it("gemini: the BeforeTool matcher names only Gemini's real tools", () => {
     const hooks = install(["enable", "gemini.hooks", "--force"], ".gemini/settings.json");

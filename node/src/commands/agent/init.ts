@@ -80,28 +80,43 @@ function hookEntrypoint(): string {
   return entrypoint;
 }
 
-export function absoluteHookCommand(args: string): string {
-  return `${process.execPath} ${hookEntrypoint()} hook ${args}`;
+/**
+ * Quote a path for the `sh -c` that runs a hook command. Windows' default Node
+ * lives under `C:\Program Files`, and sh splits an unquoted path at the space
+ * and eats its backslashes (GH #389). On Windows, forward slashes in double
+ * quotes parse the same in Git Bash's sh and in cmd.exe, where single quotes
+ * are not quotes.
+ */
+export function quoteHookPath(p: string, platform: NodeJS.Platform = process.platform): string {
+  const safe = /^[A-Za-z0-9_@+=:,.\/-]+$/;
+  if (platform === "win32") {
+    const fwd = p.replace(/\\/g, "/");
+    if (safe.test(fwd)) return fwd;
+    if (!/[$`"]/.test(fwd)) return `"${fwd}"`;
+    p = fwd;
+  }
+  if (safe.test(p)) return p;
+  return `'${p.replace(/'/g, `'\\''`)}'`;
 }
 
-/**
- * After writing the hooks, confirm the exact command we wrote actually runs and
- * enforces — and refuse to report a clean success if it does not (rf-er8a /
- * rf-fuwy). Returns human-readable warnings; empty means the gate is live.
- */
-function installedHookWarnings(): string[] {
-  const warnings: string[] = [];
-  const entrypoint = hookEntrypoint();
-  if (entrypoint.includes("/_npx/") || entrypoint.includes("\\_npx\\")) {
-    warnings.push(
-      `The rafter entrypoint is inside an npx cache (${entrypoint}), which is ephemeral: the ` +
-      `installed hook will stop resolving when the cache is cleared. Install globally ` +
-      `(npm install -g @rafter-security/cli) and re-run 'rafter agent init'.`,
-    );
-  }
+export function absoluteHookCommand(args: string): string {
+  return `${quoteHookPath(process.execPath)} ${quoteHookPath(hookEntrypoint())} hook ${args}`;
+}
+
+export interface HookProbe {
+  /** sh started; false means the hook could not be tested here, not that it is broken. */
+  spawned: boolean;
+  status: number | null;
+  decision: string | null;
+  error?: string;
+}
+
+/** Run a hook command through `sh -c` as the agent would, on a synthetic critical command. */
+function probeHook(cmd: string): HookProbe {
   try {
-    const cmd = absoluteHookCommand("pretool");
     const res = spawnSync("sh", ["-c", cmd], {
+      // The hook's own auto-update must not write skill files mid-install.
+      env: { ...process.env, RAFTER_DISABLE_AUTO_UPDATE: "1" },
       input: JSON.stringify({
         hook_event_name: "PreToolUse",
         tool_name: "Bash",
@@ -114,12 +129,64 @@ function installedHookWarnings(): string[] {
     });
     let decision: string | null = null;
     try { decision = JSON.parse(res.stdout || "")?.hookSpecificOutput?.permissionDecision ?? null; } catch { decision = null; }
-    if (res.error || res.status === 127) {
-      warnings.push(`The installed PreToolUse hook did not execute (exit ${res.status ?? "spawn error"}) — the gate is inert. Command: ${cmd}`);
-    } else if (decision !== "deny") {
-      warnings.push(`The installed PreToolUse hook ran but did not block a synthetic critical command (decision=${decision ?? "none"}).`);
-    }
-  } catch { /* best-effort confirmation */ }
+    if (res.error) return { spawned: false, status: null, decision: null, error: res.error.message };
+    return { spawned: true, status: res.status, decision };
+  } catch (e) {
+    return { spawned: false, status: null, decision: null, error: String(e) };
+  }
+}
+
+/**
+ * Which hook commands to write. A new command that sh cannot find (127) must
+ * not replace an existing rafter entry: the gate would go from possibly live to
+ * certainly inert. Only rafter's own command is ever probed; the existing entry
+ * may come from a project's settings.json and is never run.
+ */
+export function chooseHookCommands(
+  fresh: { pre: string; post: string },
+  prior: { pre: string | null; post: string | null },
+  probe: HookProbe,
+): { pre: string; post: string; keptPrior: boolean } {
+  if (probe.spawned && probe.status === 127 && prior.pre && prior.pre !== fresh.pre) {
+    return { pre: prior.pre, post: prior.post ?? fresh.post, keptPrior: true };
+  }
+  return { ...fresh, keptPrior: false };
+}
+
+interface ClaudeHookInstall {
+  freshPre: string;
+  probe: HookProbe;
+  keptPrior: string | null;
+}
+
+/**
+ * After writing the hooks, confirm the exact command we wrote actually runs and
+ * enforces — and refuse to report a clean success if it does not (rf-er8a /
+ * rf-fuwy). Returns human-readable warnings; empty means the gate is live.
+ */
+function installedHookWarnings(install: ClaudeHookInstall): string[] {
+  const warnings: string[] = [];
+  const entrypoint = hookEntrypoint();
+  if (entrypoint.includes("/_npx/") || entrypoint.includes("\\_npx\\")) {
+    warnings.push(
+      `The rafter entrypoint is inside an npx cache (${entrypoint}), which is ephemeral: the ` +
+      `installed hook will stop resolving when the cache is cleared. Install globally ` +
+      `(npm install -g @rafter-security/cli) and re-run 'rafter agent init'.`,
+    );
+  }
+  const { probe, freshPre: cmd } = install;
+  if (!probe.spawned) {
+    warnings.push(`Could not run sh to test the hook (${probe.error}), so it is untested. Run 'rafter agent verify' from a shell that has sh.`);
+  } else if (install.keptPrior) {
+    warnings.push(
+      `The new PreToolUse hook command did not execute (exit 127): ${cmd}. ` +
+      `The existing hook entry was kept unchanged: ${install.keptPrior}`,
+    );
+  } else if (probe.status === 127) {
+    warnings.push(`The installed PreToolUse hook did not execute (exit 127) — the gate is inert. Command: ${cmd}`);
+  } else if (probe.decision !== "deny") {
+    warnings.push(`The installed PreToolUse hook ran but did not block a synthetic critical command (decision=${probe.decision ?? "none"}).`);
+  }
   return warnings;
 }
 
@@ -409,7 +476,18 @@ function installGlobalInstructions(
   // in rf-svn3 in favor of per-skill rules with trigger-first descriptions.
 }
 
-function installClaudeCodeHooks(root: string, out: InitOutput): void {
+/** The command of the first hook in `entries` whose command contains `marker`. */
+function existingHookCommand(entries: any[], marker: string): string | null {
+  for (const entry of entries) {
+    for (const h of entry?.hooks || []) {
+      const cmd = String(h?.command ?? "");
+      if (cmd.includes(marker)) return cmd;
+    }
+  }
+  return null;
+}
+
+function installClaudeCodeHooks(root: string, out: InitOutput): ClaudeHookInstall {
   const settingsPath = path.join(root, ".claude", "settings.json");
   const claudeDir = path.join(root, ".claude");
 
@@ -433,8 +511,20 @@ function installClaudeCodeHooks(root: string, out: InitOutput): void {
   if (!settings.hooks.PreToolUse) settings.hooks.PreToolUse = [];
   if (!settings.hooks.PostToolUse) settings.hooks.PostToolUse = [];
 
-  const preHook = { type: "command", command: absoluteHookCommand("pretool") };
-  const postHook = { type: "command", command: absoluteHookCommand("posttool") };
+  const fresh = { pre: absoluteHookCommand("pretool"), post: absoluteHookCommand("posttool") };
+  const probe = probeHook(fresh.pre);
+  const chosen = chooseHookCommands(
+    fresh,
+    {
+      pre: existingHookCommand(settings.hooks.PreToolUse, "hook pretool"),
+      post: existingHookCommand(settings.hooks.PostToolUse, "hook posttool"),
+    },
+    probe,
+  );
+  const preCommand = chosen.pre;
+  const postCommand = chosen.post;
+  const preHook = { type: "command", command: preCommand };
+  const postHook = { type: "command", command: postCommand };
 
   // Remove any existing Rafter hooks to avoid duplicates
   settings.hooks.PreToolUse = settings.hooks.PreToolUse.filter(
@@ -463,7 +553,8 @@ function installClaudeCodeHooks(root: string, out: InitOutput): void {
   // Add Rafter hooks
   settings.hooks.PreToolUse.push(
     { matcher: "Bash", hooks: [preHook] },
-    { matcher: "Write|Edit|MultiEdit", hooks: [preHook] },
+    { matcher: "Write|Edit|MultiEdit|NotebookEdit", hooks: [preHook] },
+    { matcher: "mcp__.*", hooks: [preHook] },
   );
   // Narrow to tools that produce scannable output (shell output + file
   // writes). Firing posttool on every tool — including Read and MCP calls —
@@ -475,6 +566,7 @@ function installClaudeCodeHooks(root: string, out: InitOutput): void {
   fs.writeFileSync(settingsPath, JSON.stringify(settings, null, 2), "utf-8");
   out.info(fmt.success(`Installed PreToolUse hooks to ${settingsPath}`));
   out.info(fmt.success(`Installed PostToolUse hooks to ${settingsPath}`));
+  return { freshPre: fresh.pre, probe, keptPrior: chosen.keptPrior ? preCommand : null };
 }
 
 function installCodexHooks(root: string, out: InitOutput): void {
@@ -1489,11 +1581,12 @@ export async function runAgentInit(opts: AgentInitOptions): Promise<void> {
   // Install Claude Code skills + hooks if opted in
   // When --with-claude-code is explicitly passed (or --local), install even if <root>/.claude doesn't exist yet
   let claudeCodeOk = false;
+  let claudeHookInstall: ClaudeHookInstall | null = null;
   if ((hasClaudeCode || opts.withClaudeCode || (opts.local && wantClaudeCode)) && wantClaudeCode) {
     try {
       await installClaudeCodeSkills(session, root, out);
       installClaudeCodeSubAgents(session, root, out);
-      installClaudeCodeHooks(root, out);
+      claudeHookInstall = installClaudeCodeHooks(root, out);
       if (scope === "project") {
         const components = (manager.get("agent.components") ?? {}) as Record<string, any>;
         if (components["claude-code.mcp"]?.enabled === false) {
@@ -1656,7 +1749,7 @@ export async function runAgentInit(opts: AgentInitOptions): Promise<void> {
   // rf-er8a: do not report a clean success if the hook we just wrote cannot
   // execute and enforce. A silent 127 (or an npx-cache entrypoint) means the
   // gate is inert even though settings.json looks configured.
-  const hookWarnings = claudeCodeOk ? installedHookWarnings() : [];
+  const hookWarnings = claudeCodeOk && claudeHookInstall ? installedHookWarnings(claudeHookInstall) : [];
   if (hookWarnings.length > 0) {
     for (const w of hookWarnings) out.warn(fmt.warning(w));
     out.warn(fmt.warning("Agent security initialized WITH WARNINGS — the command gate may NOT be active (see above). Run 'rafter agent verify' to confirm."));
