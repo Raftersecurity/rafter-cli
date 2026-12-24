@@ -13,6 +13,7 @@ import { shellQuote } from "../agent/exec.js";
 import { runHookAutoUpdate } from "../agent/auto-update.js";
 import { scanAddedDiffLines } from "../../scanners/git-diff-scan.js";
 import { parseUnifiedDiffAddedLines, gitDiffMaxBuffer } from "../../utils/git-diff.js";
+import { stageStepPatch, stageSteps } from "./would-stage.js";
 import type { ScanIgnoreRule } from "../../core/config-schema.js";
 import { execFileSync, ExecSyncOptionsWithStringEncoding } from "child_process";
 import fs from "fs";
@@ -388,6 +389,9 @@ function evaluateBash(command: string, control: HookControl, cwd: string = proce
   // disabled on its own.
   const scans: Array<[StagedScanResult["kind"], () => StagedScanResult]> = [];
   if (control.secretScanEnabled) {
+    for (const step of stageSteps(command, cwd)) {
+      scans.push(["toStage", () => scanPatch(step.dir, "toStage", () => stageStepPatch(step), step.gitOpts)]);
+    }
     for (const t of gitTargets(command, cwd)) {
       scans.push(["staged", () => scanStagedFiles(t.dir, t.gitOpts)]);
       if (t.pushed.length) scans.push(["unpushed", () => scanUnpushedCommits(t.dir, t.pushed, t.gitOpts)]);
@@ -538,9 +542,17 @@ function scanContent(content: string, filePath: string): HookDecision {
   };
 }
 
+/**
+ * A `git` call wherever the shell can start one: at the start, after a separator,
+ * behind a wrapper such as sudo, or as the script of `bash -c "…"`. Group 1 is
+ * git's own options; append the subcommand.
+ */
+export const GIT_CALL = String.raw`(?:^|[\n;&|({!\`][^\S\n]*|\s-\w*c\s+["'][^\S\n]*|\b(?:sudo|doas|env|command|time|exec|nohup|nice|timeout|do|then|else|elif|if|while|until)\s+(?:-\S+\s+|\d+\s+)*)(?:\w+=\S*[^\S\n]+)*(?:[\w.-]*/)*git((?:\s+(?:-[Cc]\s+\S+|--(?:git-dir|work-tree|namespace|exec-path|config-env)(?:=\S+|\s+\S+)|--[\w-]+|-[a-zA-Z]))*)\s+`;
+
 /** What each git scan reads, for its deny reasons. */
 const GIT_SCAN_KINDS = {
   staged: { subject: "staged diff", files: "staged file(s)", verb: "commit", cli: "rafter secrets --staged" },
+  toStage: { subject: "files this command commits", files: "file(s) this command would commit", verb: "commit", cli: "git add <files> && rafter secrets --staged" },
   unpushed: { subject: "unpushed commits", files: "file(s) of commits not yet pushed", verb: "push", cli: "rafter secrets --history" },
 } as const;
 
@@ -650,7 +662,7 @@ export function gitTargets(command: string, cwd: string): GitTarget[] {
  * and dropping a subshell's when it closes. Null when a step cannot be
  * resolved statically.
  */
-function shellDirAt(prefix: string, cwd: string): string | null {
+export function shellDirAt(prefix: string, cwd: string): string | null {
   const dirs: (string | null)[] = [cwd];
   for (const part of prefix.split(/([;&|\n()])/)) {
     if (part === "(") dirs.push(dirs[dirs.length - 1]);
@@ -670,7 +682,7 @@ function shellDirAt(prefix: string, cwd: string): string | null {
 }
 
 /** Apply git's `-C` options to `dir`, and keep `--git-dir`/`--work-tree`. */
-function gitOptionDir(opts: string, dir: string): { dir: string; gitOpts: string[] } | null {
+export function gitOptionDir(opts: string, dir: string): { dir: string; gitOpts: string[] } | null {
   const gitOpts: string[] = [];
   const toks = opts.trim().split(/\s+/).filter(Boolean);
   for (let i = 0; i < toks.length; i++) {
@@ -698,6 +710,14 @@ function shellWord(word: string): string | null {
 }
 
 function scanGitPatch(cwd: string, kind: StagedScanResult["kind"], gitArgs: string[], gitOpts: string[] = []): StagedScanResult {
+  // At the default 1 MiB buffer a larger staged diff threw ENOBUFS, the catch in
+  // scanPatch returned "no secrets", and the commit skipped the scan (#274).
+  return scanPatch(cwd, kind, () => execFileSync("git", gitArgs, {
+    cwd, encoding: "utf-8", stdio: ["pipe", "pipe", "ignore"], maxBuffer: gitDiffMaxBuffer(),
+  }), gitOpts);
+}
+
+function scanPatch(cwd: string, kind: StagedScanResult["kind"], readPatch: () => string, gitOpts: string[]): StagedScanResult {
   const execOpts: ExecSyncOptionsWithStringEncoding = {
     cwd, encoding: "utf-8", stdio: ["pipe", "pipe", "ignore"],
   };
@@ -711,9 +731,7 @@ function scanGitPatch(cwd: string, kind: StagedScanResult["kind"], gitArgs: stri
     return empty; // Not a git repo: no staged files to scan.
   }
   try {
-    // At the default 1 MiB buffer a larger staged diff threw ENOBUFS, the catch
-    // below returned "no secrets", and the commit skipped the scan (#274).
-    const patch = execFileSync("git", gitArgs, { ...execOpts, maxBuffer: gitDiffMaxBuffer() }).trim();
+    const patch = readPatch().trim();
     if (!patch) {
       return { ...empty, repoRoot };
     }
@@ -785,7 +803,7 @@ export function formatStagedSecretReason(scan: StagedScanResult): string {
  * (sable-5nv3). Leaning wide only costs a scan. Twin of
  * _invokes_git_commit_or_push in python/rafter_cli/commands/hook.py.
  */
-const GIT_COMMIT_OR_PUSH = new RegExp(String.raw`(?:^|[\n;&|(\`][^\S\n]*|\b(?:sudo|doas|env|command|time|exec|nohup|nice|timeout)\s+(?:-\S+\s+|\d+\s+)*)(?:\w+=\S*[^\S\n]+)*(?:[\w.-]*/)*git((?:\s+(?:-[Cc]\s+\S+|--(?:git-dir|work-tree|namespace|exec-path|config-env)(?:=\S+|\s+\S+)|--[\w-]+|-[a-zA-Z]))*)\s+(?:commit|push)(?![\w-])`);
+const GIT_COMMIT_OR_PUSH = new RegExp(`${GIT_CALL}(?:commit|push)(?![\\w-])`);
 export function invokesGitCommitOrPush(command: string): boolean {
   return GIT_COMMIT_OR_PUSH.test(command);
 }

@@ -312,9 +312,18 @@ def _load_scan_config(cwd: str | None = None):
 # Cap on individual findings listed in a deny reason before truncating.
 _MAX_REASON_FINDINGS = 10
 
+# A `git` call wherever the shell can start one: at the start, after a separator,
+# behind a wrapper such as sudo, or as the script of `bash -c "..."`. Group 1 is
+# git's own options; append the subcommand.
+_GIT_CALL = (
+    r"""(?:^|[\n;&|({!`][^\S\n]*|\s-\w*c\s+["'][^\S\n]*|"""
+    r"\b(?:sudo|doas|env|command|time|exec|nohup|nice|timeout|do|then|else|elif|if|while|until)\s+(?:-\S+\s+|\d+\s+)*)(?:\w+=\S*[^\S\n]+)*(?:[\w.-]*/)*git((?:\s+(?:-[Cc]\s+\S+|--(?:git-dir|work-tree|namespace|exec-path|config-env)(?:=\S+|\s+\S+)|--[\w-]+|-[a-zA-Z]))*)\s+"
+)
+
 # What each git scan reads, for its deny reasons.
 _GIT_SCAN_KINDS = {
     "staged": {"subject": "staged diff", "files": "staged file(s)", "verb": "commit", "cli": "rafter secrets --staged"},
+    "to_stage": {"subject": "files this command commits", "files": "file(s) this command would commit", "verb": "commit", "cli": "git add <files> && rafter secrets --staged"},
     "unpushed": {"subject": "unpushed commits", "files": "file(s) of commits not yet pushed", "verb": "push", "cli": "rafter secrets --history"},
 }
 
@@ -500,6 +509,21 @@ def _shell_word(word: str) -> str | None:
 
 
 def _scan_git_patch(kind: str, git_args: list[str], cwd: str, git_opts: list[str]) -> dict:
+    def read_patch() -> str:
+        # surrogateescape: a non-UTF-8 diff is still scanned instead of raising
+        # into the pretool's outer error-handling catch.
+        diff = subprocess.run(
+            git_args,
+            capture_output=True, text=True, encoding="utf-8", errors="surrogateescape", cwd=cwd,
+        )
+        if diff.returncode != 0:
+            raise RuntimeError(diff.stderr.strip() or f"git exited {diff.returncode}")
+        return diff.stdout
+
+    return _scan_patch(kind, read_patch, cwd, git_opts)
+
+
+def _scan_patch(kind: str, read_patch, cwd: str, git_opts: list[str]) -> dict:
     empty = {"kind": kind, "secrets_found": False, "count": 0, "files": 0, "findings": [], "repo_root": cwd}
     try:
         rev = subprocess.run(
@@ -512,15 +536,7 @@ def _scan_git_patch(kind: str, git_args: list[str], cwd: str, git_opts: list[str
         return empty  # Not a git repo: no staged files to scan.
     repo_root = rev.stdout.strip() or cwd
     try:
-        # surrogateescape: a non-UTF-8 diff is still scanned instead of raising
-        # into the pretool's outer error-handling catch.
-        diff = subprocess.run(
-            git_args,
-            capture_output=True, text=True, encoding="utf-8", errors="surrogateescape", cwd=cwd,
-        )
-        if diff.returncode != 0:
-            raise RuntimeError(diff.stderr.strip() or f"git exited {diff.returncode}")
-        output = diff.stdout
+        output = read_patch()
         if not output.strip():
             return {**empty, "repo_root": repo_root}
 
@@ -558,9 +574,7 @@ def _scan_git_patch(kind: str, git_args: list[str], cwd: str, git_opts: list[str
 # commit`. A prefix check let all of those skip the staged-secret scan
 # (sable-5nv3). Leaning wide only costs a scan. Twin of invokesGitCommitOrPush
 # in node/src/commands/hook/pretool.ts.
-_GIT_COMMIT_OR_PUSH = re.compile(
-    r"(?:^|[\n;&|(`][^\S\n]*|\b(?:sudo|doas|env|command|time|exec|nohup|nice|timeout)\s+(?:-\S+\s+|\d+\s+)*)(?:\w+=\S*[^\S\n]+)*(?:[\w.-]*/)*git((?:\s+(?:-[Cc]\s+\S+|--(?:git-dir|work-tree|namespace|exec-path|config-env)(?:=\S+|\s+\S+)|--[\w-]+|-[a-zA-Z]))*)\s+(?:commit|push)(?![\w-])"
-)
+_GIT_COMMIT_OR_PUSH = re.compile(_GIT_CALL + r"(?:commit|push)(?![\w-])")
 
 
 def _invokes_git_commit_or_push(command: str) -> bool:
@@ -617,6 +631,10 @@ def _evaluate_bash(command: str, control=None, cwd: str | None = None) -> dict:
     # git-commit secret check survives command_policy being disabled on its own.
     scans = []
     if control.secret_scan_enabled:
+        from .hook_would_stage import stage_step_patch, stage_steps
+
+        for step in stage_steps(command, cwd or os.getcwd()):
+            scans.append(("to_stage", lambda s=step: _scan_patch("to_stage", lambda: stage_step_patch(s), s["dir"], s["git_opts"])))
         for t in _git_targets(command, cwd or os.getcwd()):
             scans.append(("staged", lambda t=t: _scan_staged_files(t["dir"], t["git_opts"])))
             if t["pushed"]:
