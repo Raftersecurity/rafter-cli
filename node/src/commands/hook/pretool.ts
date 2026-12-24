@@ -571,7 +571,7 @@ interface StagedScanResult {
  * `gitOpts` are the `--git-dir`/`--work-tree` options the command gave git.
  */
 export function scanStagedFiles(cwd: string = process.cwd(), gitOpts: string[] = []): StagedScanResult {
-  return scanGitPatch(cwd, "staged", [...gitOpts, "-c", "core.fsmonitor=false", "diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--cached", "--diff-filter=ACM"], gitOpts);
+  return scanGitPatch(cwd, "staged", [...gitOpts, "-c", "core.fsmonitor=false", "diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--cached", "--diff-filter=ACMRT"], gitOpts);
 }
 
 /**
@@ -785,7 +785,7 @@ export function formatStagedSecretReason(scan: StagedScanResult): string {
  * (sable-5nv3). Leaning wide only costs a scan. Twin of
  * _invokes_git_commit_or_push in python/rafter_cli/commands/hook.py.
  */
-const GIT_COMMIT_OR_PUSH = new RegExp(String.raw`(?:^|[\n;&|(\`]\s*|\b(?:sudo|doas|env|command|time|exec|nohup|nice|timeout)\s+(?:-\S+\s+|\d+\s+)*)(?:\w+=\S*\s+)*(?:[\w.-]*/)*git((?:\s+(?:-[Cc]\s+\S+|--(?:git-dir|work-tree|namespace|exec-path|config-env)(?:=\S+|\s+\S+)|--[\w-]+|-[a-zA-Z]))*)\s+(?:commit|push)(?![\w-])`);
+const GIT_COMMIT_OR_PUSH = new RegExp(String.raw`(?:^|[\n;&|(\`][^\S\n]*|\b(?:sudo|doas|env|command|time|exec|nohup|nice|timeout)\s+(?:-\S+\s+|\d+\s+)*)(?:\w+=\S*[^\S\n]+)*(?:[\w.-]*/)*git((?:\s+(?:-[Cc]\s+\S+|--(?:git-dir|work-tree|namespace|exec-path|config-env)(?:=\S+|\s+\S+)|--[\w-]+|-[a-zA-Z]))*)\s+(?:commit|push)(?![\w-])`);
 export function invokesGitCommitOrPush(command: string): boolean {
   return GIT_COMMIT_OR_PUSH.test(command);
 }

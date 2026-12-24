@@ -603,7 +603,7 @@ async function scanDiffFiles(
     process.exit(2);
   }
   await runGitAddedLineScan(
-    ["--diff-filter=ACM", ref],
+    ["--diff-filter=ACMRT", ref],
     opts,
     scanCfg,
     baselineEntries,
@@ -637,7 +637,7 @@ async function scanRangeFiles(
     process.exit(2);
   }
   await runGitAddedLineScan(
-    ["--diff-filter=ACM", range],
+    ["--diff-filter=ACMRT", range],
     opts,
     scanCfg,
     baselineEntries,
@@ -659,7 +659,7 @@ async function scanStagedFiles(
   suppressions: Suppression[] = [],
 ): Promise<void> {
   await runGitAddedLineScan(
-    ["--cached", "--diff-filter=ACM"],
+    ["--cached", "--diff-filter=ACMRT"],
     opts,
     scanCfg,
     baselineEntries,

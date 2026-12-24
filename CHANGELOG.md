@@ -7,14 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Security
-
-- The PreToolUse hook now scans Claude Code's `NotebookEdit` cells and every `mcp__*` tool's input for secrets, and `agent init --with-claude-code` registers matchers for them. A secret written to a notebook, or sent out through an MCP tool such as a GitHub file push or a Slack message, was not scanned. Rerun `rafter agent init --with-claude-code` to pick up the new matchers.
-- On `git push`, the PreToolUse hook now also scans the commits not yet on any remote, not only the staged files. A secret committed earlier was pushed unscanned.
-- The PreToolUse hook's commit and push scans now run in the repo the command runs git in: after `cd dir &&`, under `git -C dir`, with `--git-dir`/`--work-tree`, and in the agent's working directory when the platform sends one. `git -C ../other push` scanned the hook's own directory and let a secret in `../other` go out. A `cd` the hook cannot resolve, such as `cd "$DIR"`, leaves the scan where it was.
-- The hook's staged-diff scan and `rafter secrets --staged`, `--diff` and `--range` no longer run a repo's `diff.external` or textconv drivers. Either could replace the diff the scan reads, so `git config diff.external true` hid a staged secret, and `diff.external` ran a command.
-
-## [0.13.0] - 2026-11-28
+## [0.13.0] - 2026-12-22
 
 ### Added
 
@@ -32,14 +25,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Sending a secret off the machine, and catastrophic infrastructure deletes, now need approval.** `cat ~/.ssh/id_rsa | nc …`, `env | curl -d @- …`, `curl -F f=@~/.aws/credentials …`, `scp ~/.aws/credentials host:`, `wget --post-file=.env …` and similar rated low and ran unprompted; so did `terraform destroy`, `kubectl delete namespace`, `kubectl delete … --all`, `aws s3 rb`, `aws s3 rm --recursive`, `gcloud projects delete` and `az group delete`. They are now `high`. A secret source alone, a network command alone, public keys, `.env.example` and single-resource deletes such as `kubectl delete pod` stay low. Both Node and Python. (sable-07ld)
 - **The PostToolUse hook's secret redaction now reaches the model in Claude Code.** It wrote the redacted output to `modifiedToolResult`, a field Claude Code does not read, and scanned only `output`, `content` and `error`, so a secret printed to Bash stdout or returned by Read was shown unredacted. The hook now writes `updatedToolOutput`, redacts every string in the response while keeping its shape (Claude Code ignores a replacement that does not match the tool's schema), and adds a note to the model. Both Node and Python. Checked against the published hooks reference and the hook's own output; not yet confirmed in a live Claude Code session. (sable-qp1g)
 - **The command gate hard-blocks `rm -rf /` however the path ends.** `rm -rf /;`, `rm -rf /&&…`, `rm -rf /|…`, `rm -rf /&`, `(rm -rf /)` and the same on `/etc`, `/home` and the other critical directories rated `high`, a tier policy can opt out of, instead of `critical`. Both Node and Python. (sable-5adm)
+- The PreToolUse hook now scans Claude Code's `NotebookEdit` cells and every `mcp__*` tool's input for secrets, and `agent init --with-claude-code` registers matchers for them. A secret written to a notebook, or sent out through an MCP tool such as a GitHub file push or a Slack message, was not scanned. Rerun `rafter agent init --with-claude-code` to pick up the new matchers.
+- On `git push`, the PreToolUse hook now also scans the commits not yet on any remote, not only the staged files. A secret committed earlier was pushed unscanned.
+- The PreToolUse hook's commit and push scans now run in the repo the command runs git in: after `cd dir &&`, under `git -C dir`, with `--git-dir`/`--work-tree`, and in the agent's working directory when the platform sends one. `git -C ../other push` scanned the hook's own directory and let a secret in `../other` go out. A `cd` the hook cannot resolve, such as `cd "$DIR"`, leaves the scan where it was.
+- The hook's staged-diff scan, `rafter secrets --staged`, `--diff` and `--range`, and the secret scan in `rafter agent exec "git commit ..."` no longer run a repo's `diff.external` or textconv drivers. Either could replace the diff the scan reads, so `git config diff.external true` hid a staged secret, and `diff.external` ran a command. Both Node and Python. (sable-jkdh, sable-5p3z)
+- A secret added to a renamed file, or to a symlink replaced by a regular file, is now caught by `rafter secrets --staged`, `--diff` and `--range`, the pre-commit hook, the PreToolUse hook and `rafter agent exec`. Every one of them skipped those files, so renaming a file while adding a key committed it unscanned. Both Node and Python. (sable-2tpo)
+- Hardened the PreToolUse hook's protection of Rafter's own security settings. Both Node and Python. (sable-g896)
 
 ### Fixed
 
+- The command hook stays fast on commands with many lines. Both Node and Python.
 - **A very long command no longer stalls the pretool hook.** The interceptor sanitized the command once per policy pattern, and configs saved by older releases kept the slow `curl`/`wget`-into-shell patterns; both are fixed, and saved configs are migrated on load. A 400 KB command took over 40 s in the hook; it now takes about 2 s in Node and 5 s in Python. (sable-9zw1)
 - **`mkfs`, `fdisk` and `parted` are hard-blocked only when run, not when named.** As bare substrings they made `vim departed.md`, `man parted`, `pytest tests/test_fdisk.py` and `npm i parted-utils` unconditional blocks no policy could lift. Real invocations stay critical, including through `sudo`, `sh -c`, `timeout`, `xargs`, a subshell, an absolute path or a `VAR=value` prefix. Both Node and Python. (sable-7dfe)
 - **Node: `rafter policy export --output` writes the file instead of crashing** with `require is not defined`; Python was unaffected. (sable-ttaa)
 - **Node: a `.rafter.yml` `docs` entry with a `url` and no `id` no longer discards the whole policy file.** The same ESM `require` bug made the loader drop risk level, ignore rules and command policy with only a stderr warning; the entry now gets the id `sha256(url)[:8]`, as in Python. (sable-ttaa)
 - **Windows installs made by the Python CLI through 0.11.x upgrade cleanly.** Those files were written with CRLF line endings, so `agent update` and the pretool auto-update read every untouched skill and rule as edited, kept it and left a `.rafter-new` beside it. A file that differs from a shipped version only by CRLF line endings now counts as rafter's own. Both Node and Python. (sable-atp9)
+- `rafter agent exec` runs a command you approve. In the Node CLI, answering `yes` or `y` at the approval prompt cancelled the command and logged it as blocked (#397). In the Python CLI, ending input at the prompt (Ctrl-D) aborted without logging the denial; it now cancels and logs it as blocked. In the Node CLI, ending input at any other yes/no prompt now answers no instead of quitting with no message.
+- **The hook command `agent init` and `agent update` write runs when a path has a space.** On Windows, Node's default `C:\Program Files\nodejs\node.exe` was written unquoted, so `sh -c` split it, exited 127 and left the gate inert. Paths are now quoted for `sh` where needed, with forward slashes on Windows, in Claude Code, Codex, Gemini and Cursor hooks. In Node, if the new command still cannot be found by `sh` (exit 127), the existing rafter hook entry is kept and the install warns, and an install run where `sh` is not on PATH reports the hook as untested instead of inert. Python's `agent verify` and `agent status` now recognize the absolute hook command, and re-running init replaces an old Windows-form entry instead of adding a second one. Both Node and Python. Thanks to @acknex2 for the report and the repro. (#389)
 
 ## [0.12.0] - 2026-11-15
 

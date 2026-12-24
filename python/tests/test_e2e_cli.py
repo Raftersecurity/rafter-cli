@@ -451,6 +451,28 @@ class TestDiffDriversIgnored:
         assert r.returncode == 1, r.stdout + r.stderr
 
 
+    def test_agent_exec_blocks_staged_secret_despite_diff_external(self, tmp_path):
+        """The same driver hid a staged secret from agent exec's commit scan,
+        and ran its command (sable-5p3z)."""
+        subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+        marker = tmp_path / "driver-ran"
+        driver = tmp_path / "driver.sh"
+        driver.write_text(f"#!/bin/sh\ntouch '{marker}'\n")
+        driver.chmod(0o755)
+        subprocess.run(["git", "config", "diff.external", str(driver)], cwd=tmp_path, check=True)
+        (tmp_path / "a.js").write_text('const k = "' + FAKE_AWS_KEY_ID + '";\n')
+        subprocess.run(["git", "add", "a.js"], cwd=tmp_path, check=True)
+        env = {**os.environ, "PYTHONUSERBASE": _USER_BASE, "HOME": str(tmp_path),
+               "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com",
+               "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com"}
+        r = subprocess.run([sys.executable, "-m", "rafter_cli", "agent", "exec", "git commit -qm c"],
+                           capture_output=True, text=True, cwd=tmp_path, env=env, timeout=60, stdin=subprocess.DEVNULL)
+        assert r.returncode != 0, r.stdout + r.stderr
+        count = subprocess.run(["git", "rev-list", "--all", "--count"], cwd=tmp_path, capture_output=True, text=True)
+        assert count.stdout.strip() == "0"
+        assert not marker.exists()
+
+
 class TestAgentExecApproval:
     """Every test proves the command did NOT run: the file mode is the witness."""
 

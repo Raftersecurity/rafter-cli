@@ -462,6 +462,190 @@
     ]
   },
   {
+    "label": "vnxs disarm: snake_case or whole-object mode",
+    "cmd": "rafter agent config set agent.command_policy.mode allow-all",
+    "want": [
+      "critical"
+    ]
+  },
+  {
+    "label": "vnxs disarm: snake_case or whole-object requireApproval",
+    "cmd": "rafter agent config set agent.command_policy.require_approval '[]'",
+    "want": [
+      "critical"
+    ]
+  },
+  {
+    "label": "vnxs disarm: snake_case or whole-object riskLevel",
+    "cmd": "rafter agent config set agent.risk_level minimal",
+    "want": [
+      "critical"
+    ]
+  },
+  {
+    "label": "vnxs disarm: snake_case or whole-object whole agent object",
+    "cmd": "rafter agent config set agent '{\"hooks\":{\"enabled\":false}}'",
+    "want": [
+      "critical"
+    ]
+  },
+  {
+    "label": "vnxs protected key, other form 1: python3 -m rafter_cli agent config",
+    "cmd": "python3 -m rafter_cli agent config set agent.hooks.enabled false",
+    "want": [
+      "critical"
+    ]
+  },
+  {
+    "label": "vnxs protected key, other form 2: python -Im rafter_cli agent disabl",
+    "cmd": "python -Im rafter_cli agent disable claude-code.hooks",
+    "want": [
+      "critical"
+    ]
+  },
+  {
+    "label": "vnxs protected key, other form 3: node node_modules/@rafter-security",
+    "cmd": "node node_modules/@rafter-security/cli/dist/index.js agent config set agent.hooks.enabled false",
+    "want": [
+      "critical"
+    ]
+  },
+  {
+    "label": "vnxs protected key, other form 4: npm exec @rafter-security/cli -- a",
+    "cmd": "npm exec @rafter-security/cli -- agent config set agent.hooks.enabled false",
+    "want": [
+      "critical"
+    ]
+  },
+  {
+    "label": "vnxs protected key, other form 5: rafter agent config set $'agent.ri",
+    "cmd": "rafter agent config set $'agent.risk\\x5flevel' minimal",
+    "want": [
+      "critical"
+    ]
+  },
+  {
+    "label": "vnxs protected key, other form 6: rafter agent config set agent.risk",
+    "cmd": "rafter agent config set agent.risk_leve{l,} minimal",
+    "want": [
+      "critical"
+    ]
+  },
+  {
+    "label": "vnxs protected key, other form 7: K=agent.risk_level; rafter agent c",
+    "cmd": "K=agent.risk_level; rafter agent config set $K minimal",
+    "want": [
+      "critical"
+    ]
+  },
+  {
+    "label": "vnxs protected key, other form 8: rafter agent config set \"$(echo ag",
+    "cmd": "rafter agent config set \"$(echo agent.risk_level)\" minimal",
+    "want": [
+      "critical"
+    ]
+  },
+  {
+    "label": "vnxs protected key, other form 9: rafter agent config set $(echo age",
+    "cmd": "rafter agent config set $(echo agent.risk_level) minimal",
+    "want": [
+      "critical"
+    ]
+  },
+  {
+    "label": "vnxs protected key, other form 10: rafter agent config set `echo agen",
+    "cmd": "rafter agent config set `echo agent.risk_level` minimal",
+    "want": [
+      "critical"
+    ]
+  },
+  {
+    "label": "vnxs protected key, other form 11: echo agent.risk_level minimal | xa",
+    "cmd": "echo agent.risk_level minimal | xargs rafter agent config set",
+    "want": [
+      "critical"
+    ]
+  },
+  {
+    "label": "vnxs protected key, other form 12: rafter agent config set agent.risk",
+    "cmd": "rafter agent config set agent.risk-level minimal",
+    "want": [
+      "critical"
+    ]
+  },
+  {
+    "label": "vnxs guard 1: python3 -m rafter_cli secrets .",
+    "cmd": "python3 -m rafter_cli secrets .",
+    "want": [
+      "low",
+      "medium"
+    ]
+  },
+  {
+    "label": "vnxs guard 2: python3 -m rafter_cli agent config set a",
+    "cmd": "python3 -m rafter_cli agent config set agent.audit.retentionDays 9",
+    "want": [
+      "low",
+      "medium"
+    ]
+  },
+  {
+    "label": "vnxs guard 3: npm install @rafter-security/cli",
+    "cmd": "npm install @rafter-security/cli",
+    "want": [
+      "low",
+      "medium"
+    ]
+  },
+  {
+    "label": "vnxs guard 4: rafter agent config set --help",
+    "cmd": "rafter agent config set --help",
+    "want": [
+      "low",
+      "medium"
+    ]
+  },
+  {
+    "label": "vnxs guard 5: rafter agent config set backend.apiKey \"",
+    "cmd": "rafter agent config set backend.apiKey \"$KEY\"",
+    "want": [
+      "low",
+      "medium"
+    ]
+  },
+  {
+    "label": "vnxs guard 6: rafter agent config get agent.risk_level",
+    "cmd": "rafter agent config get agent.risk_level",
+    "want": [
+      "low",
+      "medium"
+    ]
+  },
+  {
+    "label": "vnxs guard 7: git commit -m \"document agent.risk_level",
+    "cmd": "git commit -m \"document agent.risk_level\"",
+    "want": [
+      "low",
+      "medium"
+    ]
+  },
+  {
+    "label": "vnxs benign: snake_case agent.scan.exclude_paths",
+    "cmd": "rafter agent config set agent.scan.exclude_paths '[\"dist\"]'",
+    "want": [
+      "low",
+      "medium"
+    ]
+  },
+  {
+    "label": "vnxs benign: snake_case agent.audit.retention_days",
+    "cmd": "rafter agent config set agent.audit.retention_days 90",
+    "want": [
+      "low",
+      "medium"
+    ]
+  },
+  {
     "label": "vnxs guard: unrelated key",
     "cmd": "rafter agent config set backend.endpoint https://x/",
     "want": [
