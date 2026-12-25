@@ -480,12 +480,6 @@
     "config": {
       "agent": {
         "commandPolicy": {
-          "blocked_patterns": [
-            "snake"
-          ],
-          "blockedPatterns": [
-            "camel"
-          ],
           "allowProjectOverride": true,
           "allow_project_override": false
         },
@@ -514,14 +508,60 @@
       }
     },
     "values": {
-      "agent.commandPolicy.blockedPatterns": [
-        "camel"
-      ],
       "agent.commandPolicy.allowProjectOverride": false,
       "agent.hooks.secretScan": true,
       "agent.hooks.commandPolicy": true,
       "agent.audit.retentionDays": 6,
       "agent.scan.plusRequiresApproval": true
+    },
+    "warnings": []
+  },
+  {
+    "name": "command lists in both spellings are joined, and only a shared allowance counts",
+    "config": {
+      "agent": {
+        "commandPolicy": {
+          "blockedPatterns": [
+            "a",
+            "b"
+          ],
+          "blocked_patterns": [
+            "b",
+            "c"
+          ],
+          "requireApproval": [],
+          "allowedPatterns": [
+            "x",
+            "y"
+          ]
+        },
+        "command_policy": {
+          "require_approval": [
+            "d"
+          ],
+          "blocked_patterns": [
+            "e"
+          ],
+          "allowed_patterns": [
+            "y",
+            "z"
+          ]
+        }
+      }
+    },
+    "values": {
+      "agent.commandPolicy.blockedPatterns": [
+        "a",
+        "b",
+        "c",
+        "e"
+      ],
+      "agent.commandPolicy.requireApproval": [
+        "d"
+      ],
+      "agent.commandPolicy.allowedPatterns": [
+        "y"
+      ]
     },
     "warnings": []
   },

@@ -95,7 +95,9 @@ default. One of the wrong type gets its default and a warning on stderr:
 
 Each key may be spelled in `camelCase` or `snake_case`, in exactly that letter case; when
 the file has both, an unusable one gives way to the other, and of two usable ones the
-`camelCase` value counts, except that a switch of a protection takes the safer value.
+`camelCase` value counts, except that a switch of a protection takes the safer value,
+`blockedPatterns` and `requireApproval` are joined, and `allowedPatterns` keeps only what
+both list.
 Reading the file never changes it.
 
 ---

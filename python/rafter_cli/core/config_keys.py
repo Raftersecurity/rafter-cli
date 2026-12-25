@@ -211,6 +211,11 @@ _PROTECTED_VALUE = {
 }
 
 
+#: Lists where every usable spelling counts: older releases wrote a second
+#: section on ``config set``.
+_JOINED_LISTS = {"agent.command_policy.blocked_patterns", "agent.command_policy.require_approval"}
+
+
 def _known_name(path: list[str], key: str) -> str | None:
     """The table's name for a key of the section at ``path``, or None when it has
     none. Whether ``key`` has the exact letter case is for the caller to check."""
@@ -252,6 +257,11 @@ def _read_value(path: list[str], found: list):
         return read_config_file(values, path)
     if key in _LIST_ENTRIES:
         return _LIST_ENTRIES[key](values[0])
+    if key in _JOINED_LISTS:
+        return list(dict.fromkeys(p for v in values for p in v))
+    if key == "agent.command_policy.allowed_patterns":
+        # An allowlist is a grant, so only what every spelling allows counts.
+        return [p for p in values[0] if all(p in v for v in values[1:])]
     return _PROTECTED_VALUE[key] if _PROTECTED_VALUE.get(key) in values else values[0]
 
 

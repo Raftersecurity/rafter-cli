@@ -198,6 +198,9 @@ const PROTECTED_VALUE: Record<string, boolean> = {
   "agent.scan.plusRequiresApproval": true,
 };
 
+/** Lists where every usable spelling counts: older Python releases wrote a second section on `config set`. */
+const JOINED_LISTS = new Set(["agent.commandPolicy.blockedPatterns", "agent.commandPolicy.requireApproval"]);
+
 const has = (o: object, k: string) => Object.prototype.hasOwnProperty.call(o, k);
 
 /** The table's name for a key of the section at `path`, or null when it has none. Exact letter case only. */
@@ -231,6 +234,11 @@ function readValue(path: string[], found: unknown[]): unknown {
   if (key === "agent.components") return validComponents(values[0] as Record<string, any>);
   if (!type) return readConfigFile(values as Record<string, any>[], path);
   if (LIST_ENTRIES[key]) return LIST_ENTRIES[key](values[0] as unknown[]);
+  if (JOINED_LISTS.has(key)) return [...new Set((values as string[][]).flat())];
+  // An allowlist is a grant, so only what every spelling allows counts.
+  if (key === "agent.commandPolicy.allowedPatterns") {
+    return (values as string[][]).reduce((kept, list) => kept.filter((p) => list.includes(p)));
+  }
   return has(PROTECTED_VALUE, key) && values.includes(PROTECTED_VALUE[key]) ? PROTECTED_VALUE[key] : values[0];
 }
 
