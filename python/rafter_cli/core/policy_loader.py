@@ -7,7 +7,7 @@ from pathlib import Path
 
 from ..utils.git import get_git_root
 from .policy_keys import camel_aliases, unknown_key_warnings
-from .warn_once import warn_once
+from .warn_once import reading_file, warn_once
 
 
 #: Policy file candidates, in precedence order (sable-c1c).
@@ -59,6 +59,16 @@ def find_policy_file(start_dir: str | Path | None = None) -> Path | None:
     return None
 
 
+_unknown_keys_reported = True
+
+
+def leave_out_unknown_keys() -> None:
+    """For the agent hooks: nobody edits the policy there, and Windsurf shows
+    the agent stderr as the reason for a block."""
+    global _unknown_keys_reported
+    _unknown_keys_reported = False
+
+
 def load_policy(base_dir: str | Path | None = None) -> dict | None:
     """Load and parse the policy file, returning None if not found.
 
@@ -72,11 +82,14 @@ def load_policy(base_dir: str | Path | None = None) -> dict | None:
     try:
         import yaml
 
-        raw = yaml.safe_load(path.read_text())
+        content = path.read_bytes()
+        reading_file(path, content)
+        raw = yaml.safe_load(content.decode("utf-8"))
         if not raw or not isinstance(raw, dict):
             return None
-        for warning in unknown_key_warnings(raw):
-            warn_once(warning)
+        if _unknown_keys_reported:
+            for warning in unknown_key_warnings(raw):
+                warn_once(warning)
         raw = _normalize_key_spelling(raw)
         return _validate_policy(_map_policy(raw), raw)
     except OSError as e:
@@ -316,7 +329,7 @@ def _validate_policy(policy: dict, raw: dict) -> dict:
                     continue
                 try:
                     re.compile(p["regex"])
-                except re.error:
+                except (re.error, OverflowError, RecursionError):
                     warn_once(f'Warning: skipping custom pattern "{p["name"]}" — invalid regex.')
                     continue
                 valid_patterns.append(p)

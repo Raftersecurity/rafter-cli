@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import copy
+import os
+import sys
 from typing import Any
 
 import typer
@@ -179,6 +181,10 @@ def run() -> None:
     with the any-depth `-a` flag first, since `app()` would rebuild an unpatched
     tree itself.
     """
+    if sys.stderr is None:
+        # Started with stderr closed: print(file=None) would write to stdout,
+        # where a hook's answer or --json output goes.
+        sys.stderr = open(os.devnull, "w")
     command = typer.main.get_command(app)
     _allow_agent_flag_at_any_depth(command)
     usage_counters.run_app(command)

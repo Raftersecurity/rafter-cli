@@ -52,10 +52,12 @@ _USER_SITE = site.getusersitepackages()
 
 
 @pytest.fixture(autouse=True)
-def _fresh_warnings():
+def _fresh_warnings(monkeypatch):
+    from rafter_cli.core import policy_loader
     from rafter_cli.core.warn_once import reset_warnings
 
     reset_warnings()
+    monkeypatch.setattr(policy_loader, "_unknown_keys_reported", True)
 
 
 @pytest.fixture(scope="session", autouse=True)

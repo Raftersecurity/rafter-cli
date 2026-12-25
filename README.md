@@ -407,7 +407,7 @@ audit:
   log_level: info
 ```
 
-Policy file values override `~/.rafter/config.json`. Arrays replace (not append). An unknown key is ignored with a warning on stderr.
+Policy file values override `~/.rafter/config.json`. Arrays replace (not append). The CLI warns on stderr about a key it does not know.
 
 ### CI/CD Setup
 

@@ -1,7 +1,7 @@
 [
   {
     "name": "every known key, both spellings",
-    "yaml": "version: \"1\"\nrisk_level: moderate\nriskLevel: moderate\ncommand_policy: {mode: approve-dangerous, blocked_patterns: [a], require_approval: [b], allowed_patterns: [c]}\ncommandPolicy: {mode: approve-dangerous, blockedPatterns: [a], requireApproval: [b], allowedPatterns: [c]}\nscan:\n  exclude_paths: [vendor/]\n  custom_patterns: [{name: n, regex: r, severity: low}]\n  auto_update_betterleaks: true\n  plus_requires_approval: false\nexclude_paths: [vendor/]\nexcludePaths: [vendor/]\ncustom_patterns: [{name: n, regex: r, severity: low}]\ncustomPatterns: [{name: n, regex: r, severity: low}]\nignore: [{paths: [a], rules: [b], reason: c}]\naudit: {retention_days: 1, log_level: info, log_path: x}\ndocs:\n  - {id: a, path: a.md, description: d, tags: [t]}\n  - {id: b, url: \"https://example.com/b\", cache: {ttl_seconds: 60}}\n  - {id: c, url: \"https://example.com/c\", cache: {ttlSeconds: 60}}\n",
+    "yaml": "version: \"1\"\nrisk_level: moderate\nriskLevel: moderate\ncommand_policy: {mode: approve-dangerous, blocked_patterns: [a], require_approval: [b], allowed_patterns: [c]}\ncommandPolicy: {mode: approve-dangerous, blockedPatterns: [a], requireApproval: [b], allowedPatterns: [c]}\nscan:\n  exclude_paths: [vendor/]\n  custom_patterns: [{name: n, regex: r, severity: low, description: d}]\n  auto_update_betterleaks: true\n  plus_requires_approval: false\nexclude_paths: [vendor/]\nexcludePaths: [vendor/]\ncustom_patterns: [{name: n, regex: r, severity: low, description: d}]\ncustomPatterns: [{name: n, regex: r, severity: low}]\nignore: [{paths: [a], rules: [b], reason: c}]\naudit: {retention_days: 1, log_level: info, log_path: x}\ndocs:\n  - {id: a, path: a.md, description: d, tags: [t]}\n  - {id: b, url: \"https://example.com/b\", cache: {ttl_seconds: 60}}\n  - {id: c, url: \"https://example.com/c\", cache: {ttlSeconds: 60}}\n",
     "warnings": []
   },
   {
@@ -13,57 +13,57 @@
     "name": "close misspellings",
     "yaml": "comand_policy: {}\nscan:\n  exclude_path: [a]\n  exlcudePaths: [a]\ncommand_policy:\n  blocked_pattern: [a]\naudit:\n  retention_day: 3\n",
     "warnings": [
-      "Warning: Unknown policy key \"comand_policy\" — ignoring. Did you mean \"command_policy\"?",
-      "Warning: Unknown policy key \"scan.exclude_path\" — ignoring. Did you mean \"scan.exclude_paths\"?",
-      "Warning: Unknown policy key \"scan.exlcudePaths\" — ignoring. Did you mean \"scan.exclude_paths\"?",
-      "Warning: Unknown policy key \"command_policy.blocked_pattern\" — ignoring. Did you mean \"command_policy.blocked_patterns\"?",
-      "Warning: Unknown policy key \"audit.retention_day\" — ignoring. Did you mean \"audit.retention_days\"?"
+      "Warning: Unknown policy key \"comand_policy\" — the rafter CLI ignores it. Did you mean \"command_policy\"?",
+      "Warning: Unknown policy key \"scan.exclude_path\" — the rafter CLI ignores it. Did you mean \"scan.exclude_paths\"?",
+      "Warning: Unknown policy key \"scan.exlcudePaths\" — the rafter CLI ignores it. Did you mean \"scan.exclude_paths\"?",
+      "Warning: Unknown policy key \"command_policy.blocked_pattern\" — the rafter CLI ignores it. Did you mean \"command_policy.blocked_patterns\"?",
+      "Warning: Unknown policy key \"audit.retention_day\" — the rafter CLI ignores it. Did you mean \"audit.retention_days\"?"
     ]
   },
   {
     "name": "another spelling of a known key",
     "yaml": "RiskLevel: moderate\ncommandPolicy:\n  require-approval: [a]\nscan:\n  ExcludePaths: [a]\n",
     "warnings": [
-      "Warning: Unknown policy key \"RiskLevel\" — ignoring. Did you mean \"risk_level\"?",
-      "Warning: Unknown policy key \"commandPolicy.require-approval\" — ignoring. Did you mean \"commandPolicy.require_approval\"?",
-      "Warning: Unknown policy key \"scan.ExcludePaths\" — ignoring. Did you mean \"scan.exclude_paths\"?"
+      "Warning: Unknown policy key \"RiskLevel\" — the rafter CLI ignores it. Did you mean \"risk_level\"?",
+      "Warning: Unknown policy key \"commandPolicy.require-approval\" — the rafter CLI ignores it. Did you mean \"commandPolicy.require_approval\"?",
+      "Warning: Unknown policy key \"scan.ExcludePaths\" — the rafter CLI ignores it. Did you mean \"scan.exclude_paths\"?"
     ]
   },
   {
     "name": "keys in the wrong section",
     "yaml": "plus_requires_approval: true\nblockedPatterns: [a]\nscan:\n  ignore: [{paths: [a]}]\n  logLevel: info\ncommand_policy:\n  exclude_paths: [a]\n",
     "warnings": [
-      "Warning: Unknown policy key \"plus_requires_approval\" — ignoring. Did you mean \"scan.plus_requires_approval\"?",
-      "Warning: Unknown policy key \"blockedPatterns\" — ignoring. Did you mean \"command_policy.blocked_patterns\"?",
-      "Warning: Unknown policy key \"scan.ignore\" — ignoring. Did you mean the top-level key \"ignore\"?",
-      "Warning: Unknown policy key \"scan.logLevel\" — ignoring. Did you mean \"audit.log_level\"?",
-      "Warning: Unknown policy key \"command_policy.exclude_paths\" — ignoring. Did you mean \"scan.exclude_paths\"?"
+      "Warning: Unknown policy key \"plus_requires_approval\" — the rafter CLI ignores it. Did you mean \"scan.plus_requires_approval\"?",
+      "Warning: Unknown policy key \"blockedPatterns\" — the rafter CLI ignores it. Did you mean \"command_policy.blocked_patterns\"?",
+      "Warning: Unknown policy key \"scan.ignore\" — the rafter CLI ignores it. Did you mean the top-level key \"ignore\"?",
+      "Warning: Unknown policy key \"scan.logLevel\" — the rafter CLI ignores it. Did you mean \"audit.log_level\"?",
+      "Warning: Unknown policy key \"command_policy.exclude_paths\" — the rafter CLI ignores it. Did you mean \"scan.exclude_paths\"?"
     ]
   },
   {
     "name": "list entries",
     "yaml": "scan:\n  custom_patterns:\n    - {name: n, regex: r, severity: low}\n    - {name: n, regex: r, sevrity: low, entropy: 3}\ncustomPatterns: [{name: n, regex: r, title: t}]\nignore:\n  - {paths: [a], rule: [b]}\n  - {paths: [a], reason: c, severity: low}\ndocs:\n  - {id: a, path: a.md, tag: [t], version: 2}\n  - {id: b, url: \"https://example.com/b\", cache: {ttl_second: 60, ttl_seconds: 60}}\n",
     "warnings": [
-      "Warning: Unknown policy key \"scan.custom_patterns[1].sevrity\" — ignoring. Did you mean \"scan.custom_patterns[1].severity\"?",
-      "Warning: Unknown policy key \"scan.custom_patterns[1].entropy\" — ignoring.",
-      "Warning: Unknown policy key \"customPatterns[0].title\" — ignoring.",
-      "Warning: Unknown policy key \"ignore[0].rule\" — ignoring. Did you mean \"ignore[0].rules\"?",
-      "Warning: Unknown policy key \"ignore[1].severity\" — ignoring.",
-      "Warning: Unknown policy key \"docs[0].tag\" — ignoring. Did you mean \"docs[0].tags\"?",
-      "Warning: Unknown policy key \"docs[0].version\" — ignoring.",
-      "Warning: Unknown policy key \"docs[1].cache.ttl_second\" — ignoring. Did you mean \"docs[1].cache.ttl_seconds\"?"
+      "Warning: Unknown policy key \"scan.custom_patterns[1].sevrity\" — the rafter CLI ignores it. Did you mean \"scan.custom_patterns[1].severity\"?",
+      "Warning: Unknown policy key \"scan.custom_patterns[1].entropy\" — the rafter CLI ignores it.",
+      "Warning: Unknown policy key \"customPatterns[0].title\" — the rafter CLI ignores it.",
+      "Warning: Unknown policy key \"ignore[0].rule\" — the rafter CLI ignores it. Did you mean \"ignore[0].rules\"?",
+      "Warning: Unknown policy key \"ignore[1].severity\" — the rafter CLI ignores it.",
+      "Warning: Unknown policy key \"docs[0].tag\" — the rafter CLI ignores it. Did you mean \"docs[0].tags\"?",
+      "Warning: Unknown policy key \"docs[0].version\" — the rafter CLI ignores it.",
+      "Warning: Unknown policy key \"docs[1].cache.ttl_second\" — the rafter CLI ignores it. Did you mean \"docs[1].cache.ttl_seconds\"?"
     ]
   },
   {
     "name": "keys with nothing close",
     "yaml": "hooks: {enabled: false}\nnotifications: {webhook: x}\nscan: {mode: plus, version: 2, __proto__: {a: 1}, constructor: 1}\n",
     "warnings": [
-      "Warning: Unknown policy key \"hooks\" — ignoring.",
-      "Warning: Unknown policy key \"notifications\" — ignoring.",
-      "Warning: Unknown policy key \"scan.mode\" — ignoring.",
-      "Warning: Unknown policy key \"scan.version\" — ignoring.",
-      "Warning: Unknown policy key \"scan.__proto__\" — ignoring.",
-      "Warning: Unknown policy key \"scan.constructor\" — ignoring."
+      "Warning: Unknown policy key \"hooks\" — the rafter CLI ignores it.",
+      "Warning: Unknown policy key \"notifications\" — the rafter CLI ignores it.",
+      "Warning: Unknown policy key \"scan.mode\" — the rafter CLI ignores it.",
+      "Warning: Unknown policy key \"scan.version\" — the rafter CLI ignores it.",
+      "Warning: Unknown policy key \"scan.__proto__\" — the rafter CLI ignores it.",
+      "Warning: Unknown policy key \"scan.constructor\" — the rafter CLI ignores it."
     ]
   },
   {
@@ -73,49 +73,59 @@
   },
   {
     "name": "control characters and long keys",
-    "yaml": "\"\\e[2J\\u202ex\\ny\": 1\nscan:\n  \"\\a\": 1\n  \"%s\": 1\n  kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk: 1\n  😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀: 1\n",
+    "yaml": "\"\\e[2J\\u202ex\\ny\": 1\nscan:\n  \"\\a\": 1\n  \"%s\": 1\n  kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk: 1\n  😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀: 1\n\"a\\u061cb\\xadc\\U000E0041d\": 1\n",
     "warnings": [
-      "Warning: Unknown policy key \"\\u001b[2J\\u202ex\\u000ay\" — ignoring.",
-      "Warning: Unknown policy key \"scan.\\u0007\" — ignoring.",
-      "Warning: Unknown policy key \"scan.%s\" — ignoring.",
-      "Warning: Unknown policy key \"scan.kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk…\" — ignoring.",
-      "Warning: Unknown policy key \"scan.😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀…\" — ignoring."
+      "Warning: Unknown policy key \"\\u001b[2J\\u202ex\\u000ay\" — the rafter CLI ignores it.",
+      "Warning: Unknown policy key \"scan.\\u0007\" — the rafter CLI ignores it.",
+      "Warning: Unknown policy key \"scan.%s\" — the rafter CLI ignores it.",
+      "Warning: Unknown policy key \"scan.kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk…\" — the rafter CLI ignores it.",
+      "Warning: Unknown policy key \"scan.😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀…\" — the rafter CLI ignores it.",
+      "Warning: Unknown policy key \"a\\u061cb\\u00adc\\u{e0041}d\" — the rafter CLI ignores it."
     ]
   },
   {
     "name": "keys that are not strings",
-    "yaml": "12: 1\ntrue: 1\nscan: {null: 1}\n",
+    "yaml": "2.0: 1\n12: 1\ntrue: 1\n1.5: 1\nscan: {null: 1}\n",
     "warnings": [
-      "Warning: Unknown policy key \"12\" — ignoring.",
-      "Warning: Unknown policy key \"true\" — ignoring.",
-      "Warning: Unknown policy key \"scan.null\" — ignoring."
+      "Warning: Unknown policy key \"2\" — the rafter CLI ignores it.",
+      "Warning: Unknown policy key \"12\" — the rafter CLI ignores it.",
+      "Warning: Unknown policy key \"true\" — the rafter CLI ignores it.",
+      "Warning: Unknown policy key \"1.5\" — the rafter CLI ignores it.",
+      "Warning: Unknown policy key \"scan.null\" — the rafter CLI ignores it."
     ]
   },
   {
     "name": "no more than 20 unknown keys are listed",
     "yaml": "scan:\n  zza: 1\n  zzb: 1\n  zzc: 1\n  zzd: 1\n  zze: 1\n  zzf: 1\n  zzg: 1\n  zzh: 1\n  zzi: 1\n  zzj: 1\n  zzk: 1\n  zzl: 1\n  zzm: 1\n  zzn: 1\n  zzo: 1\n  zzp: 1\n  zzq: 1\n  zzr: 1\n  zzs: 1\n  zzt: 1\n  zzu: 1\n  zzv: 1\n  zzw: 1\n  zzx: 1\n  zzy: 1\n",
     "warnings": [
-      "Warning: Unknown policy key \"scan.zza\" — ignoring.",
-      "Warning: Unknown policy key \"scan.zzb\" — ignoring.",
-      "Warning: Unknown policy key \"scan.zzc\" — ignoring.",
-      "Warning: Unknown policy key \"scan.zzd\" — ignoring.",
-      "Warning: Unknown policy key \"scan.zze\" — ignoring.",
-      "Warning: Unknown policy key \"scan.zzf\" — ignoring.",
-      "Warning: Unknown policy key \"scan.zzg\" — ignoring.",
-      "Warning: Unknown policy key \"scan.zzh\" — ignoring.",
-      "Warning: Unknown policy key \"scan.zzi\" — ignoring.",
-      "Warning: Unknown policy key \"scan.zzj\" — ignoring.",
-      "Warning: Unknown policy key \"scan.zzk\" — ignoring.",
-      "Warning: Unknown policy key \"scan.zzl\" — ignoring.",
-      "Warning: Unknown policy key \"scan.zzm\" — ignoring.",
-      "Warning: Unknown policy key \"scan.zzn\" — ignoring.",
-      "Warning: Unknown policy key \"scan.zzo\" — ignoring.",
-      "Warning: Unknown policy key \"scan.zzp\" — ignoring.",
-      "Warning: Unknown policy key \"scan.zzq\" — ignoring.",
-      "Warning: Unknown policy key \"scan.zzr\" — ignoring.",
-      "Warning: Unknown policy key \"scan.zzs\" — ignoring.",
-      "Warning: Unknown policy key \"scan.zzt\" — ignoring.",
-      "Warning: More unknown policy keys follow — ignoring them too."
+      "Warning: Unknown policy key \"scan.zza\" — the rafter CLI ignores it.",
+      "Warning: Unknown policy key \"scan.zzb\" — the rafter CLI ignores it.",
+      "Warning: Unknown policy key \"scan.zzc\" — the rafter CLI ignores it.",
+      "Warning: Unknown policy key \"scan.zzd\" — the rafter CLI ignores it.",
+      "Warning: Unknown policy key \"scan.zze\" — the rafter CLI ignores it.",
+      "Warning: Unknown policy key \"scan.zzf\" — the rafter CLI ignores it.",
+      "Warning: Unknown policy key \"scan.zzg\" — the rafter CLI ignores it.",
+      "Warning: Unknown policy key \"scan.zzh\" — the rafter CLI ignores it.",
+      "Warning: Unknown policy key \"scan.zzi\" — the rafter CLI ignores it.",
+      "Warning: Unknown policy key \"scan.zzj\" — the rafter CLI ignores it.",
+      "Warning: Unknown policy key \"scan.zzk\" — the rafter CLI ignores it.",
+      "Warning: Unknown policy key \"scan.zzl\" — the rafter CLI ignores it.",
+      "Warning: Unknown policy key \"scan.zzm\" — the rafter CLI ignores it.",
+      "Warning: Unknown policy key \"scan.zzn\" — the rafter CLI ignores it.",
+      "Warning: Unknown policy key \"scan.zzo\" — the rafter CLI ignores it.",
+      "Warning: Unknown policy key \"scan.zzp\" — the rafter CLI ignores it.",
+      "Warning: Unknown policy key \"scan.zzq\" — the rafter CLI ignores it.",
+      "Warning: Unknown policy key \"scan.zzr\" — the rafter CLI ignores it.",
+      "Warning: Unknown policy key \"scan.zzs\" — the rafter CLI ignores it.",
+      "Warning: Unknown policy key \"scan.zzt\" — the rafter CLI ignores it.",
+      "Warning: More unknown policy keys follow."
+    ]
+  },
+  {
+    "name": "a regex one runtime cannot compile costs only that pattern",
+    "yaml": "command_policy: {blocked_patterns: [mycmd]}\nscan:\n  custom_patterns: [{name: \"n\\e[2J\", regex: \"(\", severity: low}]\n",
+    "warnings": [
+      "Warning: skipping custom pattern \"n\\u001b[2J\" — invalid regex."
     ]
   }
 ]

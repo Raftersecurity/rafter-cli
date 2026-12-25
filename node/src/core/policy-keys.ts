@@ -11,8 +11,8 @@ export const POLICY_KEYS: Record<string, string[]> = {
   "": ["version", "risk_level", "command_policy", "scan", "ignore", "audit", "docs", "exclude_paths", "custom_patterns"],
   "command_policy": ["mode", "blocked_patterns", "require_approval", "allowed_patterns"],
   "scan": ["exclude_paths", "custom_patterns", "auto_update_betterleaks", "plus_requires_approval"],
-  "scan.custom_patterns[]": ["name", "regex", "severity"],
-  "custom_patterns[]": ["name", "regex", "severity"],
+  "scan.custom_patterns[]": ["name", "regex", "severity", "description"],
+  "custom_patterns[]": ["name", "regex", "severity", "description"],
   "ignore[]": ["paths", "rules", "reason"],
   "audit": ["retention_days", "log_level", "log_path"],
   "docs[]": ["id", "path", "url", "description", "tags", "cache"],
@@ -93,7 +93,7 @@ function shownKey(key: string): string {
   return escapeUnsafe(chars.length > MAX_KEY_LENGTH ? chars.slice(0, MAX_KEY_LENGTH).join("") + "…" : key);
 }
 
-/** One warning for each key in a parsed policy file that nothing reads. */
+/** One warning for each key in a parsed policy file that the CLI does not read. */
 export function unknownKeyWarnings(policy: Record<string, unknown>): string[] {
   const warnings: string[] = [];
 
@@ -104,12 +104,12 @@ export function unknownKeyWarnings(policy: Record<string, unknown>): string[] {
       const name = KNOWN.get(section)!.get(key);
       if (name === undefined) {
         if (warnings.length === MAX_WARNINGS) {
-          warnings.push("Warning: More unknown policy keys follow — ignoring them too.");
+          warnings.push("Warning: More unknown policy keys follow.");
           return false;
         }
         const meant = suggestion(section, prefix, key);
         warnings.push(
-          `Warning: Unknown policy key "${prefix}${shownKey(key)}" — ignoring.` + (meant ? ` Did you mean ${meant}?` : ""),
+          `Warning: Unknown policy key "${prefix}${shownKey(key)}" — the rafter CLI ignores it.` + (meant ? ` Did you mean ${meant}?` : ""),
         );
         continue;
       }

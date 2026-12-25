@@ -14,8 +14,8 @@ POLICY_KEYS: dict[str, list[str]] = {
     "": ["version", "risk_level", "command_policy", "scan", "ignore", "audit", "docs", "exclude_paths", "custom_patterns"],
     "command_policy": ["mode", "blocked_patterns", "require_approval", "allowed_patterns"],
     "scan": ["exclude_paths", "custom_patterns", "auto_update_betterleaks", "plus_requires_approval"],
-    "scan.custom_patterns[]": ["name", "regex", "severity"],
-    "custom_patterns[]": ["name", "regex", "severity"],
+    "scan.custom_patterns[]": ["name", "regex", "severity", "description"],
+    "custom_patterns[]": ["name", "regex", "severity", "description"],
     "ignore[]": ["paths", "rules", "reason"],
     "audit": ["retention_days", "log_level", "log_path"],
     "docs[]": ["id", "path", "url", "description", "tags", "cache"],
@@ -98,6 +98,8 @@ def _key_text(key) -> str:
         return "null"
     if isinstance(key, bool):
         return "true" if key else "false"
+    if isinstance(key, float) and key.is_integer():
+        return str(int(key))
     return str(key)
 
 
@@ -106,7 +108,7 @@ def _shown_key(key: str) -> str:
 
 
 def unknown_key_warnings(policy: dict) -> list[str]:
-    """One warning for each key in a parsed policy file that nothing reads."""
+    """One warning for each key in a parsed policy file that the CLI does not read."""
     warnings: list[str] = []
 
     # Returns False once the limit is reached, which ends the whole walk.
@@ -118,11 +120,11 @@ def unknown_key_warnings(policy: dict) -> list[str]:
             name = _KNOWN[section].get(key)
             if name is None:
                 if len(warnings) == _MAX_WARNINGS:
-                    warnings.append("Warning: More unknown policy keys follow — ignoring them too.")
+                    warnings.append("Warning: More unknown policy keys follow.")
                     return False
                 meant = _suggestion(section, prefix, key)
                 warnings.append(
-                    f'Warning: Unknown policy key "{prefix}{_shown_key(key)}" — ignoring.'
+                    f'Warning: Unknown policy key "{prefix}{_shown_key(key)}" — the rafter CLI ignores it.'
                     + (f" Did you mean {meant}?" if meant else "")
                 )
                 continue

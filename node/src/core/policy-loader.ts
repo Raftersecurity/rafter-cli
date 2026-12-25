@@ -4,7 +4,7 @@ import crypto from "crypto";
 import { execSync } from "child_process";
 import yaml from "js-yaml";
 import { camelAliases, unknownKeyWarnings } from "./policy-keys.js";
-import { warnOnce } from "./warn-once.js";
+import { readingFile, warnOnce } from "./warn-once.js";
 
 export interface PolicyCustomPattern {
   name: string;
@@ -106,6 +106,16 @@ export function findPolicyFile(startDir: string = process.cwd()): string | null 
   return null;
 }
 
+let unknownKeysReported = true;
+
+/**
+ * For the agent hooks: nobody edits the policy there, and Windsurf shows the
+ * agent stderr as the reason for a block.
+ */
+export function leaveOutUnknownKeys(): void {
+  unknownKeysReported = false;
+}
+
 /**
  * Load and parse the policy file, returning null if not found
  */
@@ -117,9 +127,10 @@ export function loadPolicy(baseDir?: string): PolicyFile | null {
 
   try {
     const content = fs.readFileSync(policyPath, "utf-8");
+    readingFile(policyPath, content);
     const loaded = yaml.load(content) as Record<string, any>;
     if (!isPlainObject(loaded)) return null;
-    unknownKeyWarnings(loaded).forEach(warnOnce);
+    if (unknownKeysReported) unknownKeyWarnings(loaded).forEach(warnOnce);
     const parsed = normalizeKeySpelling(loaded);
     return validatePolicy(mapPolicy(parsed), parsed);
   } catch (e: any) {

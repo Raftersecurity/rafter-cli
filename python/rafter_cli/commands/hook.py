@@ -822,6 +822,13 @@ def _scan_content(content: str, file_path: str) -> dict:
     return {"decision": "deny", "reason": f"Secret detected in {file_path}: {', '.join(names)}"}
 
 
+@hook_app.callback()
+def _hook() -> None:
+    from ..core.policy_loader import leave_out_unknown_keys
+
+    leave_out_unknown_keys()
+
+
 @hook_app.command(
     "pretool",
     context_settings={"allow_extra_args": True, "ignore_unknown_options": True},
