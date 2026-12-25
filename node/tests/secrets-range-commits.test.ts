@@ -441,7 +441,7 @@ describe.skipIf(process.platform === "win32")("secrets --range in a shallow clon
     const found = scan(`${before}..HEAD`, "--json", "--quiet");
     expect([found.code, found.files]).toEqual([0, []]);
     expect(found.json._history_cut_off).toEqual([after]);
-    expect(found.err).toContain("not scanned, only what differs");
+    expect(found.err).toContain("not scanned one by one, only what differs");
     expect(found.err).toContain("fetch-depth: 0");
     expect(scan(`${before}..HEAD`).out).toContain("shallow clone: history cut off");
   });
@@ -455,7 +455,7 @@ describe.skipIf(process.platform === "win32")("secrets --range in a shallow clon
     expect([found.code, found.files]).toEqual([1, ["new.py"]]);
   });
 
-  it("warns when old commits count as part of the range", () => {
+  it("does not report old keys when old commits count as part of the range", () => {
     const r = origin();
     const before = r.git("rev-parse", "HEAD");
     r.git("checkout", "-q", "longlived");
@@ -465,7 +465,7 @@ describe.skipIf(process.platform === "win32")("secrets --range in a shallow clon
     r.git("merge", "-q", "--no-edit", "longlived");
     const scan = checkout(r, 4, r.git("rev-parse", "HEAD"));
     const found = scan(`${before}..HEAD`, "--json", "--quiet");
-    expect(found.files).toContain("deleted.py");
+    expect([found.code, found.files]).toEqual([0, []]);
     expect(found.err).toContain("may count as part of it");
   });
 
@@ -476,5 +476,185 @@ describe.skipIf(process.platform === "win32")("secrets --range in a shallow clon
     const scan = checkout(r, 3, r.commit("new"));
     const found = scan(`${before}..HEAD`, "--json", "--quiet");
     expect([found.code, found.err]).toEqual([0, ""]);
+  });
+});
+
+describe.skipIf(process.platform === "win32").each(["diff.noprefix", "diff.mnemonicPrefix"])("with %s set, every patch is still read by its paths", (setting) => {
+  /** A repo that excludes b/fixtures, with a key there. */
+  function excluded() {
+    const r = repo();
+    r.git("config", setting, "true");
+    r.write(".rafter.yml", "scan:\n  exclude_paths: [b/fixtures/**]\n");
+    r.commit("policy");
+    r.write("b/fixtures/k.txt", "clean\n");
+    r.commit("fixture");
+    return r;
+  }
+  const put = (r: ReturnType<typeof repo>) => r.write("b/fixtures/k.txt", `k = "${KEY}"\n`);
+  const hook = (r: ReturnType<typeof repo>, command: string) =>
+    r.rafter(["hook", "pretool"], JSON.stringify({ tool_name: "Bash", tool_input: { command }, cwd: r.dir })).stdout;
+  const DENIED = /"permissionDecision":\s*"deny"/;
+  const patterns = ["--engine", "patterns", "--quiet"];
+
+  it("--staged, --diff and the staged scan of the hook", () => {
+    const r = excluded();
+    put(r);
+    r.git("add", "-A");
+    expect(r.rafter(["secrets", "--staged", ...patterns]).code).toBe(0);
+    expect(r.rafter(["secrets", "--diff", "HEAD", ...patterns]).code).toBe(0);
+    expect(hook(r, "git commit -m c")).not.toMatch(DENIED);
+    r.write("kept.txt", `k = "${KEY}"\n`);
+    r.git("add", "-A");
+    for (const mode of [["--staged"], ["--diff", "HEAD"]]) {
+      const out = r.rafter(["secrets", ...mode, "--engine", "patterns", "--json"]).stdout;
+      expect(JSON.parse(out).results.map((x: any) => path.relative(fs.realpathSync(r.dir), x.file))).toEqual(["kept.txt"]);
+    }
+  });
+
+  it("the hook's scan of what a command would stage", () => {
+    const r = excluded();
+    put(r);
+    expect(hook(r, "git commit -am c")).not.toMatch(DENIED);
+  });
+
+  it("--range, --history and the hook's scan of unpushed commits", () => {
+    const r = excluded();
+    put(r);
+    r.commit("key");
+    expect(r.scan(`${r.base}..HEAD`).code).toBe(0);
+    expect(r.rafter(["secrets", "--history", ...patterns]).code).toBe(0);
+    expect(hook(r, "git push origin main")).not.toMatch(DENIED);
+  });
+
+  it("the ends compared for a shallow clone, and agent exec", () => {
+    const r = excluded();
+    put(r);
+    r.write("fixtures/k.txt", `k = "${KEY}"\n`);
+    r.git("add", "-A");
+    const out = r.rafter(["agent", "exec", "git commit -qm c"], "");
+    expect(out.stdout + out.stderr).toContain("2 file(s)");
+  });
+});
+
+describe.skipIf(process.platform === "win32")("follow-ups", () => {
+  const hook = (r: ReturnType<typeof repo>, command: string) =>
+    r.rafter(["hook", "pretool"], JSON.stringify({ tool_name: "Bash", tool_input: { command }, cwd: r.dir })).stdout;
+
+  it.each(["git push --follow-tags origin main", "git push --tags origin"])("the hook reads tag messages: %s", (command) => {
+    const r = repo();
+    r.write("m.txt", "m\n");
+    r.commit("m");
+    r.git("tag", "-a", "v1", "-m", `use ${KEY}`);
+    expect(hook(r, command)).toContain("tag v1 message");
+  });
+
+  it.each(["merged.bin", 'me"rged\t.bin'])("a merge of binary files reports only what no parent holds: %s", (name) => {
+    const r = repo();
+    const write = (text: string) => r.write(name, `x\0\n${text}`);
+    write("base\n");
+    r.commit("binary");
+    r.git("checkout", "-qb", "side");
+    write(`k = "${KEY}"\n`);
+    r.commit("side");
+    r.git("checkout", "-q", "main");
+    write("main\n");
+    const start = r.commit("main");
+    expect(() => r.git("merge", "-q", "side")).toThrow();
+    write(`k = "${KEY}"\nresolved\n`);
+    r.commit("merge");
+    r.git("update-ref", "refs/remotes/origin/side", "side");
+    const found = r.scan(`${start}..HEAD`, "--range-exclude", "refs/remotes/origin");
+    expect([found.code, found.stderr.includes("could not run")]).toEqual([0, false]);
+  });
+
+  it("-F inside a quoted message is not an option", () => {
+    const r = repo();
+    r.write(".git/info/exclude", "msg.txt\n");
+    r.write("msg.txt", `use ${KEY}\n`);
+    expect(hook(r, 'git commit --allow-empty -m "see -F msg.txt" -m \'or --file=msg.txt\'')).not.toContain("message file");
+    expect(hook(r, "git commit --allow-empty -qFmsg.txt")).toContain("message file msg.txt");
+  });
+
+  it("warns, and compares the ends only, when a first commit counts as part of the range", () => {
+    const r = repo();
+    r.write("old.py", `k = "${KEY}"\n`);
+    r.commit("old key");
+    fs.rmSync(path.join(r.dir, "old.py"));
+    r.commit("delete it");
+    r.git("branch", "longlived");
+    for (let i = 0; i < 5; i++) { r.write(`m${i}.txt`, "m\n"); r.commit(`m${i}`); }
+    const before = r.git("rev-parse", "HEAD");
+    r.git("checkout", "-q", "longlived");
+    r.write("side.txt", "s\n");
+    r.commit("side");
+    r.git("checkout", "-q", "main");
+    r.git("merge", "-q", "--no-edit", "longlived");
+    const clone = path.join(r.top, "clone");
+    execFileSync("git", ["clone", "-q", "--depth", "6", `file://${r.dir}`, clone], { env: r.env, stdio: "ignore" });
+    const p = spawnSync("node", [CLI, "secrets", "--range", `${before}..HEAD`, "--engine", "patterns"], { cwd: clone, env: r.env, encoding: "utf-8" });
+    expect(p.status, p.stdout + p.stderr).toBe(0);
+    expect(p.stderr).toContain("Shallow clone");
+  });
+
+  it("exits 2 for a...b when the shallow clone has no merge base", () => {
+    const r = repo();
+    r.git("checkout", "-qb", "feature");
+    r.write("f2.txt", "f\n");
+    r.commit("feature");
+    const clone = path.join(r.top, "clone");
+    execFileSync("git", ["clone", "-q", "--depth", "1", "--branch", "feature", `file://${r.dir}`, clone], { env: r.env, stdio: "ignore" });
+    execFileSync("git", ["fetch", "-q", "--depth", "1", "origin", "main:refs/remotes/origin/main"], { cwd: clone, env: r.env, stdio: "ignore" });
+    const p = spawnSync("node", [CLI, "secrets", "--range", "origin/main...HEAD", "--engine", "patterns"], { cwd: clone, env: r.env, encoding: "utf-8" });
+    expect(p.status).toBe(2);
+    expect(p.stderr).toContain("fetch-depth: 0");
+  });
+});
+
+describe.skipIf(process.platform === "win32")("file names git would quote", () => {
+  const excluded = ["données/a.py", 'tabbed/q"t\ta.py', 'ignoré/q"t.py'];
+  const kept = 'gardé/q"t\ta.py';
+  const patterns = ["--engine", "patterns", "--json"];
+  const hook = (r: ReturnType<typeof repo>, command: string) =>
+    r.rafter(["hook", "pretool"], JSON.stringify({ tool_name: "Bash", tool_input: { command }, cwd: r.dir })).stdout;
+
+  function named() {
+    const r = repo();
+    // Each pattern ends in the extension, which a path still in git's quotes does not.
+    r.write(".rafter.yml", 'scan:\n  exclude_paths: ["données/*.py", "tabbed/*.py"]\n');
+    r.write(".rafterignore", "ignoré/*.py\n");
+    r.commit("policy");
+    for (const f of excluded) r.write(f, `k = "${KEY}"\n`);
+    return r;
+  }
+  const names = (out: string, dir: string) => JSON.parse(out).results.map((x: any) => path.relative(fs.realpathSync(dir), x.file));
+
+  it("--staged, --diff and the hook's staged scan exclude them and name the rest", () => {
+    const r = named();
+    r.git("add", "-A");
+    for (const mode of [["--staged"], ["--diff", "HEAD"]]) {
+      const found = r.rafter(["secrets", ...mode, ...patterns]);
+      expect([found.code, JSON.parse(found.stdout).results]).toEqual([0, []]);
+    }
+    expect(hook(r, "git commit -m c")).not.toMatch(/"deny"/);
+    r.write(kept, `k = "${KEY}"\n`);
+    r.git("add", "-A");
+    expect(names(r.rafter(["secrets", "--staged", ...patterns]).stdout, r.dir)).toEqual([kept]);
+    expect(hook(r, "git commit -m c")).toContain("gardé/");
+  });
+
+  it("the hook's scan of what a command would stage", () => {
+    const r = named();
+    expect(hook(r, "git add -A && git commit -m c")).not.toMatch(/"deny"/);
+  });
+
+  it("--range and the hook's scan of unpushed commits", () => {
+    const r = named();
+    r.commit("keys");
+    const found = r.scan(`${r.base}..HEAD`);
+    expect([found.code, found.json.results]).toEqual([0, []]);
+    expect(hook(r, "git push origin main")).not.toMatch(/"deny"/);
+    r.write(kept, `k = "${KEY}"\n`);
+    r.commit("kept");
+    expect(names(r.rafter(["secrets", "--range", `${r.base}..HEAD`, ...patterns]).stdout, r.dir)).toEqual([kept]);
   });
 });

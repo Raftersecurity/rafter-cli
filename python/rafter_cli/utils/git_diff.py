@@ -6,6 +6,24 @@ from dataclasses import dataclass
 
 from .time_budget import TimeBudget
 
+# The path prefixes the parser expects, whatever `diff.noprefix`,
+# `diff.mnemonicPrefix` or `diff.srcPrefix` say: without them a directory named
+# `a` or `b` is read as a prefix.
+DIFF_PREFIXES = ["--src-prefix=a/", "--dst-prefix=b/"]
+
+_ESCAPES = {"a": "\a", "b": "\b", "t": "\t", "n": "\n", "v": "\v", "f": "\f", "r": "\r"}
+
+
+def unquote_path(p: str) -> str:
+    """A path as git quotes one that holds a quote, a backslash or a control character."""
+    if not (len(p) > 1 and p.startswith('"') and p.endswith('"')):
+        return p
+    out = bytearray()
+    for octal, char, plain in re.findall(r"\\([0-7]{3})|\\(.)|([^\\]+)", p[1:-1]):
+        out += bytes([int(octal, 8) & 0xFF]) if octal else (plain or _ESCAPES.get(char, char)).encode("utf-8", "surrogateescape")
+    return out.decode("utf-8", "surrogateescape")
+
+
 HUNK_HEADER_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
 NO_NEWLINE_RE = re.compile(r"^\\ No newline at end of file$")
 # A merge's combined diff: one more "@" than it has parents.
@@ -26,7 +44,9 @@ class AddedDiffLine:
 
 def normalize_diff_path(raw: str) -> str:
     """Strip git's a/ or b/ prefix from a diff path header."""
-    p = raw.strip().replace("\\", "/")
+    p = raw.strip()
+    # In a quoted name a backslash is a character of the name, not a separator.
+    p = unquote_path(p) if p.startswith('"') else p.replace("\\", "/")
     if p.startswith("b/"):
         p = p[2:]
     elif p.startswith("a/"):
@@ -85,7 +105,7 @@ class AddedLineParser:
         if header or combined or raw_line.startswith("diff --git "):
             if header:
                 self.commit = header.group(1)
-            self.combined_path = combined.group(1) if combined else None
+            self.combined_path = unquote_path(combined.group(1)) if combined else None
             self.parents = 1
             self.current_file = None
             self.new_line = 0

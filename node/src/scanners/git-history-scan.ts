@@ -1,7 +1,7 @@
 import { execFileSync, spawn } from "child_process";
 import path from "path";
-import { AddedDiffLine, createAddedLineParser, gitDiffMaxBuffer } from "../utils/git-diff.js";
-import { TimeBudget } from "../utils/time-budget.js";
+import { AddedDiffLine, createAddedLineParser, gitDiffMaxBuffer, DIFF_PREFIXES } from "../utils/git-diff.js";
+import { TimeBudget, TimeUp } from "../utils/time-budget.js";
 import { readableText } from "./git-diff-scan.js";
 import { RegexScanner, ScanResult } from "./regex-scanner.js";
 
@@ -29,18 +29,31 @@ export const LOG_CONFIG = [
 ];
 /** `--cc` shows what a merge added by itself, such as a conflict resolution. */
 export const LOG_PATCH = [
-  "log", "-p", "-U0", "--cc", "--no-color", "--no-ext-diff", "--no-textconv", "--no-show-signature", "--text",
+  "log", "-p", "-U0", "--cc", "--no-color", "--no-ext-diff", "--no-textconv", "--no-show-signature", "--text", ...DIFF_PREFIXES,
   "--format=commit %H",
 ];
 
-/** The lines of a binary file a merge wrote, which its combined diff does not show. */
+/**
+ * The lines of a binary file a merge wrote, which its combined diff does not
+ * show: those no parent's copy holds.
+ */
 export function mergedBinaryLines(
   repoRoot: string, commit: string, file: string, gitOpts: string[] = [], budget = new TimeBudget(),
 ): AddedDiffLine[] {
-  const content = budget.child(() => execFileSync("git", [...gitOpts, "cat-file", "blob", `${commit}:${file}`], {
+  const git = (args: string[]) => budget.child(() => execFileSync("git", [...gitOpts, "--no-replace-objects", ...args], {
     cwd: repoRoot, maxBuffer: gitDiffMaxBuffer(), stdio: ["ignore", "pipe", "ignore"], timeout: budget.childTimeout,
   })).toString("utf-8");
-  return content.split("\n").map((text, i) => ({ file, line: i + 1, text, commit }));
+  const content = git(["cat-file", "blob", `${commit}:${file}`]).split("\n");
+  const held = new Set<string>();
+  for (const parent of git(["rev-parse", `${commit}^@`]).split("\n").filter(Boolean)) {
+    try {
+      for (const line of git(["cat-file", "blob", `${parent}:${file}`]).split("\n")) held.add(line);
+    } catch (error) {
+      if (error instanceof TimeUp) throw error;
+      // This parent has no such file.
+    }
+  }
+  return content.map((text, i) => ({ file, line: i + 1, text, commit })).filter((l) => !held.has(l.text));
 }
 
 /**

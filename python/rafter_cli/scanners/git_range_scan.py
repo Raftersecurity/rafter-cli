@@ -12,7 +12,7 @@ import re
 import subprocess
 from dataclasses import dataclass, field
 
-from ..utils.git_diff import AddedDiffLine, decode_patch, parse_unified_diff_added_lines
+from ..utils.git_diff import DIFF_PREFIXES, AddedDiffLine, decode_patch, parse_unified_diff_added_lines
 from ..utils.time_budget import TimeBudget
 from .git_history_scan import LOG_CONFIG, LOG_PATCH, Findings, read_added_lines
 from .regex_scanner import RegexScanner, ScanResult
@@ -31,6 +31,12 @@ class Range:
     diff: str | None = None
     # The two ends of an a..b range, as commits or trees.
     ends: tuple[str, str] | None = None
+    # `a...b`, which compares from the merge base.
+    three_dot: bool = False
+
+
+class CutOffRange(Exception):
+    """A range whose ends cannot be compared in this clone."""
 
 
 class BadRange(Exception):
@@ -76,7 +82,7 @@ def parse_range(cwd: str | None, range_: str, excludes: list[str] | None = None)
     if not start and not resolve(from_, "tree"):
         raise BadRange(f"bad range: {range_}")
     return Range(revs=[f"{start}..{end}" if start else end, *skip], tip=to,
-                 ends=(start or resolve(from_, "tree"), end))
+                 ends=(start or resolve(from_, "tree"), end), three_dot="..." in range_)
 
 
 def _message_lines(label: str, message: str, commit: str | None = None) -> list[AddedDiffLine]:
@@ -170,8 +176,17 @@ def scan_git_range(repo_root: str, cwd: str | None, range_: Range, custom_patter
         boundary = _shallow_boundary(cwd, git)
         shallow = bool(boundary)
         if shallow:
-            parentless = git([_NO_REPLACE, "rev-list", "--max-parents=0", *range_.revs, "--"]).split()
-            not_scanned.update(dict.fromkeys(sha for sha in parentless if sha in boundary))
+            def rev_list(*args: str) -> list[str]:
+                return git([_NO_REPLACE, "rev-list", *args, "--"]).split()
+
+            parentless = rev_list("--max-parents=0", *range_.revs)
+            # A root commit in the range while the history of its start is cut off: git
+            # cannot tell which commits are new, so none of their changes can be trusted.
+            is_commit = range_.ends and git([_NO_REPLACE, "cat-file", "-t", range_.ends[0]]).strip() == "commit"
+            lost = (is_commit and any(sha not in boundary for sha in parentless)
+                    and any(sha in boundary for sha in rev_list("--max-parents=0", range_.ends[0])))
+            skip = rev_list(*range_.revs) if lost else [sha for sha in parentless if sha in boundary]
+            not_scanned.update(dict.fromkeys(skip))
         read_added_lines(
             repo_root, [_NO_REPLACE, *LOG_CONFIG, *LOG_PATCH, "--reverse", *range_.revs, "--"], add_file)
         commits, lines = commit_message_lines(git(message_args([*range_.revs, "--"])))
@@ -181,10 +196,18 @@ def scan_git_range(repo_root: str, cwd: str | None, range_: Range, custom_patter
         for line in tag_message_lines(cwd, range_.tip):
             add_message(line)
     # In place of the commits left out: what differs between the two ends.
-    diffs = [range_.diff] if range_.diff else list(range_.ends) if not_scanned and range_.ends else None
+    diffs = [range_.diff] if range_.diff else None
+    if not diffs and not_scanned and range_.ends:
+        start, end = range_.ends
+        if range_.three_dot and git([_NO_REPLACE, "cat-file", "-t", start]).strip() == "commit":
+            try:
+                start = git([_NO_REPLACE, "merge-base", start, end]).strip()
+            except subprocess.CalledProcessError:
+                raise CutOffRange("the two sides have no common commit in this clone, so they cannot be compared") from None
+        diffs = [start, end]
     if diffs:
-        patch = git(["-c", "core.fsmonitor=false", "-c", "diff.relative=false", "diff", "-U0", "--no-color", "--no-ext-diff",
-                     "--no-textconv", "--text", *diffs, "--"])
+        patch = git(["-c", "core.fsmonitor=false", "-c", "core.quotePath=false", "-c", "diff.relative=false", "diff", "-U0", "--no-color", "--no-ext-diff",
+                     "--no-textconv", "--text", *DIFF_PREFIXES, *diffs, "--"])
         for added in parse_unified_diff_added_lines(patch):
             add_file(added)
     in_messages = messages.results()

@@ -13,6 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `rafter secrets --range`, `--history` and the PreToolUse hook's push scan also read the lines a merge commit adds by itself. Both Node and Python.
 - `rafter secrets --range`, the pre-push hook and the PreToolUse hook's push scan read commit messages and annotated tag messages. Run `rafter agent install-hook --push` again to update the pre-push hook. Both Node and Python.
 - The PreToolUse hook scans the text of a command that could commit, and the file `git commit -F` names. Both Node and Python.
+- Scans of git changes read file paths the same way whatever `diff.noprefix` or `diff.mnemonicPrefix` say, and read names with accents, quotes or tabs as they are, so exclusions match them. Both Node and Python.
+- The PreToolUse hook's time limit also covers the files a merge wrote and tag messages. Both Node and Python.
 
 ## [0.13.2] - 2026-12-25
 

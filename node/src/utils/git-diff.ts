@@ -28,6 +28,23 @@ export function gitDiffMaxBuffer(): number {
   return Number.isInteger(raw) && raw > 0 ? raw : 256 * 1024 * 1024;
 }
 
+/**
+ * The path prefixes the parser expects, whatever `diff.noprefix`,
+ * `diff.mnemonicPrefix` or `diff.srcPrefix` say: without them a directory named
+ * `a` or `b` is read as a prefix.
+ */
+export const DIFF_PREFIXES = ["--src-prefix=a/", "--dst-prefix=b/"];
+
+const ESCAPES: Record<string, string> = { a: "\x07", b: "\b", t: "\t", n: "\n", v: "\v", f: "\f", r: "\r" };
+
+/** A path as git quotes one that holds a quote, a backslash or a control character. */
+export function unquotePath(p: string): string {
+  if (!(p.length > 1 && p.startsWith('"') && p.endsWith('"'))) return p;
+  const parts = [...p.slice(1, -1).matchAll(/\\([0-7]{3})|\\(.)|([^\\]+)/g)].map(([, octal, char, plain]) =>
+    octal ? Buffer.from([parseInt(octal, 8)]) : Buffer.from(plain ?? ESCAPES[char] ?? char));
+  return Buffer.concat(parts).toString("utf-8");
+}
+
 const HUNK_HEADER_RE = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/;
 const NO_NEWLINE_RE = /^\\ No newline at end of file$/;
 /** A merge's combined diff: one more "@" than it has parents. */
@@ -38,7 +55,9 @@ const COMMIT_RE = /^commit ([0-9a-f]{40,64})$/;
  * Strip the `b/` prefix git adds to paths in `+++ b/path` headers.
  */
 export function normalizeDiffPath(raw: string): string {
-  let p = raw.trim().replace(/\\/g, "/");
+  const quoted = raw.trim();
+  // In a quoted name a backslash is a character of the name, not a separator.
+  let p = quoted.startsWith('"') ? unquotePath(quoted) : quoted.replace(/\\/g, "/");
   if (p.startsWith("b/")) p = p.slice(2);
   else if (p.startsWith("a/")) p = p.slice(2);
   return p;
@@ -90,7 +109,7 @@ export function createAddedLineParser(
     const combined = /^diff --(?:cc|combined) (.*)$/.exec(rawLine);
     if (header || combined || rawLine.startsWith("diff --git ")) {
       if (header) commit = header[1];
-      combinedPath = combined ? combined[1] : null;
+      combinedPath = combined ? unquotePath(combined[1]) : null;
       parents = 1;
       currentFile = null;
       newLine = 0;

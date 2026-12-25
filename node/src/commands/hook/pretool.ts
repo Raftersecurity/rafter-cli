@@ -14,7 +14,7 @@ import { runHookAutoUpdate } from "../agent/auto-update.js";
 import { scanAddedDiffLines } from "../../scanners/git-diff-scan.js";
 import { LOG_CONFIG, LOG_PATCH, mergedBinaryLines } from "../../scanners/git-history-scan.js";
 import { commitMessageLines, messageArgs, tagMessageLines } from "../../scanners/git-range-scan.js";
-import { AddedDiffLine, parseUnifiedDiffAddedLines, gitDiffMaxBuffer } from "../../utils/git-diff.js";
+import { AddedDiffLine, parseUnifiedDiffAddedLines, gitDiffMaxBuffer, DIFF_PREFIXES } from "../../utils/git-diff.js";
 import { atMost, TimeBudget, TimeUp } from "../../utils/time-budget.js";
 import { commitPlan, stageStepPatch } from "./would-stage.js";
 import type { ScanIgnoreRule } from "../../core/config-schema.js";
@@ -484,7 +484,21 @@ function evaluateBash(command: string, control: HookControl, cwd: string = proce
 
 /** The rest of one command: up to a separator outside quotes. */
 const COMMAND_REST = /^(?:"[^"\\]*(?:\\.[^"\\]*)*"|'[^']*'|[^;&|\n"']+)*/;
-const MESSAGE_FILE = /(?:^|\s)(?:-[a-zA-Z]*F[ \t]*|--file(?:=|[ \t]+))("[^"\n]*"|'[^'\n]*'|[^\s;&|()<>]+)/g;
+/** A shell word with its quotes, so that nothing inside a quoted message reads as an option. */
+const SHELL_WORD = /(?:"[^"\\]*(?:\\.[^"\\]*)*"|'[^']*'|[^\s"'()<>]+)+/g;
+/** `-F`, alone or after flags that take no value, or `--file`; then the name when it is attached. */
+const FILE_OPTION = /^(?:-[aeinqsv]*F|--file(?:=|$))(.*)$/s;
+
+/** The file names the `-F` and `--file` options among `rest` give. */
+function messageFileNames(rest: string): string[] {
+  const words = rest.match(SHELL_WORD) ?? [];
+  const names: string[] = [];
+  for (let i = 0; i < words.length; i++) {
+    const option = FILE_OPTION.exec(words[i]);
+    if (option) names.push(option[1] || (words[++i] ?? ""));
+  }
+  return names.filter(Boolean);
+}
 const MAX_MESSAGE_FILE = 1024 * 1024;
 const COMMAND_TEXT = "command text";
 
@@ -497,8 +511,8 @@ function messageFileLines(command: string, cwd: string): { lines: AddedDiffLine[
   for (const m of command.matchAll(new RegExp(`${GIT_CALL}commit(?![\\w-])`, "g"))) {
     const dir = gitOptionDir(m[1], shellDirAt(command.slice(0, m.index), cwd) ?? cwd)?.dir ?? cwd;
     const rest = COMMAND_REST.exec(command.slice(m.index! + m[0].length))![0];
-    for (const option of rest.matchAll(MESSAGE_FILE)) {
-      const name = shellWord(option[1]);
+    for (const word of messageFileNames(rest)) {
+      const name = shellWord(word);
       if (name === null || name === "-") continue;
       const file = path.resolve(dir, name);
       try {
@@ -732,7 +746,7 @@ interface StagedScanResult {
  * `gitOpts` are the `--git-dir`/`--work-tree` options the command gave git.
  */
 export function scanStagedFiles(cwd: string = process.cwd(), gitOpts: string[] = []): StagedScanResult {
-  return scanGitPatch(cwd, "staged", [...gitOpts, "-c", "core.fsmonitor=false", "diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--text", "--cached", "--diff-filter=ACMRT"], gitOpts);
+  return scanGitPatch(cwd, "staged", [...gitOpts, "-c", "core.fsmonitor=false", "-c", "core.quotePath=false", "diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--text", ...DIFF_PREFIXES, "--cached", "--diff-filter=ACMRT"], gitOpts);
 }
 
 /**
@@ -742,7 +756,9 @@ export function scanStagedFiles(cwd: string = process.cwd(), gitOpts: string[] =
  * a commit (a remote name, an option's value) are dropped.
  */
 export function scanUnpushedCommits(cwd: string, revisions: string[], gitOpts: string[] = []): StagedScanResult {
-  const revs = revisions.filter((r) => r.startsWith("--") || resolvesToCommit(cwd, r, gitOpts));
+  // Not a revision: it sends the annotated tags of the commits being pushed.
+  const followTags = revisions.includes("--follow-tags");
+  const revs = revisions.filter((r) => r !== "--follow-tags" && (r.startsWith("--") || resolvesToCommit(cwd, r, gitOpts)));
   if (revs.length === 0) {
     return { kind: "unpushed", secretsFound: false, count: 0, files: 0, findings: [], repoRoot: cwd };
   }
@@ -751,10 +767,29 @@ export function scanUnpushedCommits(cwd: string, revisions: string[], gitOpts: s
     const log = scanBudget.child(() => execFileSync("git", [...gitOpts, ...messageArgs(sent)], {
       cwd, encoding: "utf-8", stdio: ["pipe", "pipe", "ignore"], maxBuffer: gitDiffMaxBuffer(), timeout: scanBudget.childTimeout,
     }));
-    const tags = revs.filter((r) => !r.startsWith("--")).flatMap((r) => tagMessageLines(cwd, r, gitOpts, scanBudget));
-    return [...commitMessageLines(log).lines, ...tags];
+    const commits = commitMessageLines(log).lines;
+    const named = revs.filter((r) => !r.startsWith("--")).flatMap((r) => tagMessageLines(cwd, r, gitOpts, scanBudget));
+    const sentTags = revs.includes("--tags") ? allTagLines(cwd, gitOpts)
+      : followTags ? allTagLines(cwd, gitOpts, new Set(commits.map((l) => l.commit!))) : [];
+    const seen = new Set(named.map((l) => l.file));
+    return [...commits, ...named, ...sentTags.filter((l) => !seen.has(l.file))];
   };
-  return scanGitPatch(cwd, "unpushed", [...gitOpts, ...LOG_CONFIG, ...LOG_PATCH, ...sent], gitOpts, messages);
+  return scanGitPatch(cwd, "unpushed", [...gitOpts, "--no-replace-objects", ...LOG_CONFIG, ...LOG_PATCH, ...sent], gitOpts, messages);
+}
+
+/** The messages of the annotated tags, or of those on one of `targets`, in one git call. */
+function allTagLines(cwd: string, gitOpts: string[], targets?: Set<string>): AddedDiffLine[] {
+  const out = scanBudget.child(() => execFileSync("git", [
+    ...gitOpts, "--no-replace-objects", "for-each-ref", "--format=%(objecttype)%00%(refname:lstrip=2)%00%(*objectname)%00%(contents)%00", "refs/tags",
+  ], { cwd, encoding: "utf-8", stdio: ["pipe", "pipe", "ignore"], maxBuffer: gitDiffMaxBuffer(), timeout: scanBudget.childTimeout }));
+  const fields = out.split("\0");
+  const lines: AddedDiffLine[] = [];
+  for (let i = 0; i + 3 < fields.length; i += 4) {
+    const [type, name, target, message] = [fields[i].trim(), fields[i + 1], fields[i + 2], fields[i + 3]];
+    if (type !== "tag" || (targets && !targets.has(target))) continue;
+    message.split("\n").forEach((text, n) => lines.push({ file: `tag ${name} message`, line: n + 1, text }));
+  }
+  return lines;
 }
 
 function resolvesToCommit(cwd: string, rev: string, gitOpts: string[]): boolean {
@@ -801,7 +836,7 @@ export function gitTargets(command: string, cwd: string): GitTarget[] {
     const args = command.slice(m.index! + m[0].length).split(/[\n;&|)`]/, 1)[0];
     for (const tok of args.trim().split(/\s+/)) {
       if (tok === "--all" || tok === "--mirror") t.pushed.add("--branches");
-      else if (tok === "--tags") t.pushed.add("--tags");
+      else if (tok === "--tags" || tok === "--follow-tags") t.pushed.add(tok);
       else if (tok && !tok.startsWith("-")) {
         const src = tok.replace(/^\+/, "").split(":")[0];
         if (src) t.pushed.add(src);

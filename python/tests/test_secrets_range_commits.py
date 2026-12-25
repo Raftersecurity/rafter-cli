@@ -445,7 +445,7 @@ def test_shallow_boundary_commit_does_not_report_every_file(origin):
     r, files, data = scan(f"{before}..HEAD", "--json", "--quiet")
     assert (r.returncode, files) == (0, [])
     assert data["_history_cut_off"] == [after]
-    assert "not scanned, only what differs" in r.stderr and "fetch-depth: 0" in r.stderr
+    assert "not scanned one by one, only what differs" in r.stderr and "fetch-depth: 0" in r.stderr
     assert "shallow clone: history cut off" in scan(f"{before}..HEAD")[0].stdout
 
 
@@ -457,7 +457,7 @@ def test_shallow_still_finds_a_key_the_range_adds(origin):
     assert (r.returncode, files) == (1, ["new.py"])
 
 
-def test_shallow_warns_when_old_commits_count_as_part_of_the_range(origin):
+def test_shallow_does_not_report_old_keys_when_old_commits_count_as_part_of_the_range(origin):
     before = origin.git("rev-parse", "HEAD")
     origin.git("checkout", "-q", "longlived")
     origin.write("side.txt", "s\n")
@@ -466,7 +466,7 @@ def test_shallow_warns_when_old_commits_count_as_part_of_the_range(origin):
     origin.git("merge", "-q", "--no-edit", "longlived")
     scan = _checkout(origin, 4, origin.git("rev-parse", "HEAD"))
     r, files, _ = scan(f"{before}..HEAD", "--json", "--quiet")
-    assert "deleted.py" in files
+    assert (r.returncode, files) == (0, [])
     assert "may count as part of it" in r.stderr
 
 
@@ -476,3 +476,184 @@ def test_shallow_says_nothing_when_the_history_is_enough_and_clean(origin):
     scan = _checkout(origin, 3, origin.commit("new"))
     r, _, _ = scan(f"{before}..HEAD", "--json", "--quiet")
     assert (r.returncode, r.stderr) == (0, "")
+
+
+# ── Path prefixes, whatever the config says
+
+
+@pytest.fixture(params=["diff.noprefix", "diff.mnemonicPrefix"])
+def excluded(request, repo):
+    """A repo that excludes b/fixtures, with a clean file there."""
+    repo.git("config", request.param, "true")
+    repo.write(".rafter.yml", "scan:\n  exclude_paths: [b/fixtures/**]\n")
+    repo.commit("policy")
+    repo.write("b/fixtures/k.txt", "clean\n")
+    repo.commit("fixture")
+    return repo
+
+
+_PATTERNS = ("--engine", "patterns", "--quiet")
+
+
+def _put(repo):
+    repo.write("b/fixtures/k.txt", f'k = "{KEY}"\n')
+
+
+def test_prefixes_staged_diff_and_the_staged_scan(excluded):
+    _put(excluded)
+    excluded.git("add", "-A")
+    assert excluded.rafter("secrets", "--staged", *_PATTERNS).returncode == 0
+    assert excluded.rafter("secrets", "--diff", "HEAD", *_PATTERNS).returncode == 0
+    assert '"deny"' not in _hook(excluded, "git commit -m c")
+    excluded.write("kept.txt", f'k = "{KEY}"\n')
+    excluded.git("add", "-A")
+    for mode in (("--staged",), ("--diff", "HEAD")):
+        out = json.loads(excluded.rafter("secrets", *mode, "--engine", "patterns", "--json").stdout)
+        assert [os.path.relpath(x["file"], os.path.realpath(excluded.dir)) for x in out["results"]] == ["kept.txt"]
+
+
+def test_prefixes_what_a_command_would_stage(excluded):
+    _put(excluded)
+    assert '"deny"' not in _hook(excluded, "git commit -am c")
+
+
+def test_prefixes_range_history_and_unpushed(excluded):
+    _put(excluded)
+    excluded.commit("key")
+    assert excluded.scan(f"{excluded.base}..HEAD")[0] == 0
+    assert excluded.rafter("secrets", "--history", *_PATTERNS).returncode == 0
+    assert '"deny"' not in _hook(excluded, "git push origin main")
+
+
+def test_prefixes_agent_exec(excluded):
+    _put(excluded)
+    excluded.write("fixtures/k.txt", f'k = "{KEY}"\n')
+    excluded.git("add", "-A")
+    r = excluded.rafter("agent", "exec", "git commit -qm c")
+    assert "2 file(s)" in r.stdout + r.stderr
+
+
+# ── Follow-ups
+
+
+@pytest.mark.parametrize("command", ["git push --follow-tags origin main", "git push --tags origin"])
+def test_pretool_reads_tag_messages(repo, command):
+    repo.write("m.txt", "m\n")
+    repo.commit("m")
+    repo.git("tag", "-a", "v1", "-m", f"use {KEY}")
+    assert "tag v1 message" in _hook(repo, command)
+
+
+@pytest.mark.parametrize("name", ["merged.bin", 'me"rged\t.bin'], ids=["plain", "quoted"])
+def test_a_merged_binary_file_reports_only_what_no_parent_holds(repo, name):
+    def write(text: str) -> None:
+        repo.write(name, f"x\0\n{text}")
+
+    write("base\n")
+    repo.commit("binary")
+    repo.git("checkout", "-qb", "side")
+    write(f'k = "{KEY}"\n')
+    repo.commit("side")
+    repo.git("checkout", "-q", "main")
+    write("main\n")
+    start = repo.commit("main")
+    with pytest.raises(subprocess.CalledProcessError):
+        repo.git("merge", "-q", "side")
+    write(f'k = "{KEY}"\nresolved\n')
+    repo.commit("merge")
+    repo.git("update-ref", "refs/remotes/origin/side", "side")
+    r = repo.rafter("secrets", "--range", f"{start}..HEAD", "--range-exclude", "refs/remotes/origin", *_PATTERNS)
+    assert r.returncode == 0, r.stderr
+
+
+def test_dash_f_inside_a_quoted_message_is_not_an_option(repo):
+    repo.write(".git/info/exclude", "msg.txt\n")
+    repo.write("msg.txt", f"use {KEY}\n")
+    assert "message file" not in _hook(repo, "git commit --allow-empty -m \"see -F msg.txt\" -m 'or --file=msg.txt'")
+    assert "message file msg.txt" in _hook(repo, "git commit --allow-empty -qFmsg.txt")
+
+
+def test_shallow_three_dots_without_a_merge_base_exits_2(repo):
+    repo.git("checkout", "-qb", "feature")
+    repo.write("f2.txt", "f\n")
+    repo.commit("feature")
+    clone = repo.top / "clone"
+
+    def git(*args: str, cwd) -> None:
+        subprocess.run(["git", *args], cwd=cwd, env=repo.env, check=True, capture_output=True, stdin=subprocess.DEVNULL)
+
+    git("clone", "-q", "--depth", "1", "--branch", "feature", f"file://{repo.dir}", str(clone), cwd=repo.top)
+    git("fetch", "-q", "--depth", "1", "origin", "main:refs/remotes/origin/main", cwd=clone)
+    r = subprocess.run(
+        [sys.executable, "-m", "rafter_cli", "secrets", "--range", "origin/main...HEAD", "--engine", "patterns"],
+        cwd=clone, env=repo.env, capture_output=True, text=True, timeout=60,
+    )
+    assert r.returncode == 2 and "fetch-depth: 0" in r.stderr
+
+
+def test_shallow_compares_the_ends_when_a_first_commit_counts_as_part_of_the_range(repo):
+    repo.add_then_remove("old.py")
+    repo.git("branch", "longlived")
+    for i in range(5):
+        repo.write(f"m{i}.txt", "m\n")
+        repo.commit(f"m{i}")
+    before = repo.git("rev-parse", "HEAD")
+    repo.git("checkout", "-q", "longlived")
+    repo.write("side.txt", "s\n")
+    repo.commit("side")
+    repo.git("checkout", "-q", "main")
+    repo.git("merge", "-q", "--no-edit", "longlived")
+    clone = repo.top / "clone"
+    subprocess.run(["git", "clone", "-q", "--depth", "6", f"file://{repo.dir}", str(clone)], env=repo.env, check=True,
+                   capture_output=True, stdin=subprocess.DEVNULL)
+    r = subprocess.run(
+        [sys.executable, "-m", "rafter_cli", "secrets", "--range", f"{before}..HEAD", "--engine", "patterns"],
+        cwd=clone, env=repo.env, capture_output=True, text=True, timeout=60,
+    )
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "Shallow clone" in r.stderr
+
+
+# ── File names git would quote
+
+_EXCLUDED = ["données/a.py", 'tabbed/q"t\ta.py', 'ignoré/q"t.py']
+_KEPT = 'gardé/q"t\ta.py'
+
+
+@pytest.fixture
+def named(repo):
+    # Each pattern ends in the extension, which a path still in git's quotes does not.
+    repo.write(".rafter.yml", 'scan:\n  exclude_paths: ["données/*.py", "tabbed/*.py"]\n')
+    repo.write(".rafterignore", "ignoré/*.py\n")
+    repo.commit("policy")
+    for file in _EXCLUDED:
+        repo.write(file, f'k = "{KEY}"\n')
+    return repo
+
+
+def test_quoted_names_staged_diff_and_the_staged_scan(named):
+    named.git("add", "-A")
+    for mode in (("--staged",), ("--diff", "HEAD")):
+        r = named.rafter("secrets", *mode, "--engine", "patterns", "--json")
+        assert (r.returncode, json.loads(r.stdout)["results"]) == (0, []), r.stdout + r.stderr
+    assert '"deny"' not in _hook(named, "git commit -m c")
+    named.write(_KEPT, f'k = "{KEY}"\n')
+    named.git("add", "-A")
+    out = json.loads(named.rafter("secrets", "--staged", "--engine", "patterns", "--json").stdout)
+    assert [os.path.relpath(x["file"], os.path.realpath(named.dir)) for x in out["results"]] == [_KEPT]
+    assert "gard" in _hook(named, "git commit -m c")
+
+
+def test_quoted_names_in_what_a_command_would_stage(named):
+    assert '"deny"' not in _hook(named, "git add -A && git commit -m c")
+
+
+def test_quoted_names_range_and_unpushed(named):
+    named.commit("keys")
+    code, _, data = named.scan(f"{named.base}..HEAD")
+    assert (code, data["results"]) == (0, [])
+    assert '"deny"' not in _hook(named, "git push origin main")
+    named.write(_KEPT, f'k = "{KEY}"\n')
+    named.commit("kept")
+    data = named.scan(f"{named.base}..HEAD")[2]
+    assert [os.path.relpath(x["file"], os.path.realpath(named.dir)) for x in data["results"]] == [_KEPT]

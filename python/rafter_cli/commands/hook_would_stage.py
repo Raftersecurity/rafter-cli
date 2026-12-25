@@ -27,7 +27,7 @@ import shutil
 import subprocess
 import tempfile
 
-from ..utils.git_diff import decode_patch
+from ..utils.git_diff import DIFF_PREFIXES, decode_patch
 from ..utils.time_budget import TimeBudget
 
 _WHOLE_TREE = ":/"
@@ -467,7 +467,7 @@ def stage_step_patch(step: dict, budget: TimeBudget | None = None) -> str:
         # Without autoRefreshIndex=false, git diff rewrites the index with fresh timestamps.
         return git([
             "-c", "core.quotePath=false", "-c", "diff.autoRefreshIndex=false", "diff", "-U0", "--no-color", "--no-ext-diff",
-            "--no-textconv", "--text", "--diff-filter=ACMRT", "--", *specs,
+            "--no-textconv", "--text", *DIFF_PREFIXES, "--diff-filter=ACMRT", "--", *specs,
         ], directory, env=env)
     except RuntimeError as exc:
         # git add refuses the same names, and then stages nothing.

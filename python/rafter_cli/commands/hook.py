@@ -397,9 +397,11 @@ def _scan_staged_files(cwd: str | None = None, git_opts: list[str] | None = None
     phantom-blocked commits on findings the CLI would suppress. ``git_opts``
     are the ``--git-dir``/``--work-tree`` options the command gave git.
     """
+    from ..utils.git_diff import DIFF_PREFIXES
+
     opts = git_opts or []
     return _scan_git_patch(
-        "staged", ["git", *opts, "-c", "core.fsmonitor=false", "diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--text", "--cached", "--diff-filter=ACMRT"], cwd or os.getcwd(), opts,
+        "staged", ["git", *opts, "-c", "core.fsmonitor=false", "-c", "core.quotePath=false", "diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--text", *DIFF_PREFIXES, "--cached", "--diff-filter=ACMRT"], cwd or os.getcwd(), opts,
     )
 
 
@@ -411,7 +413,9 @@ def _scan_unpushed_commits(revisions: list[str], cwd: str | None = None, git_opt
     """
     cwd = cwd or os.getcwd()
     opts = git_opts or []
-    revs = [r for r in revisions if r.startswith("--") or _resolves_to_commit(r, cwd, opts)]
+    # Not a revision: it sends the annotated tags of the commits being pushed.
+    follow_tags = "--follow-tags" in revisions
+    revs = [r for r in revisions if r != "--follow-tags" and (r.startswith("--") or _resolves_to_commit(r, cwd, opts))]
     if not revs:
         return {"kind": "unpushed", "secrets_found": False, "count": 0, "files": 0, "findings": [], "repo_root": cwd}
     from ..scanners.git_history_scan import LOG_CONFIG, LOG_PATCH
@@ -423,13 +427,35 @@ def _scan_unpushed_commits(revisions: list[str], cwd: str | None = None, git_opt
         from ..utils.git_diff import decode_patch
 
         log = _scan_budget.run(["git", *opts, *message_args(sent)], capture_output=True, cwd=cwd, check=True)
-        lines = commit_message_lines(decode_patch(log.stdout, "replace"))[1]
-        for rev in revs:
-            if not rev.startswith("--"):
-                lines += tag_message_lines(cwd, rev, opts, _scan_budget)
-        return lines
+        commits = commit_message_lines(decode_patch(log.stdout, "replace"))[1]
+        named = [line for rev in revs if not rev.startswith("--")
+                 for line in tag_message_lines(cwd, rev, opts, _scan_budget)]
+        sent_tags = (_all_tag_lines(cwd, opts) if "--tags" in revs
+                     else _all_tag_lines(cwd, opts, {line.commit for line in commits}) if follow_tags else [])
+        seen = {line.file for line in named}
+        return [*commits, *named, *(line for line in sent_tags if line.file not in seen)]
 
-    return _scan_git_patch("unpushed", ["git", *opts, *LOG_CONFIG, *LOG_PATCH, *sent], cwd, opts, messages)
+    return _scan_git_patch(
+        "unpushed", ["git", *opts, "--no-replace-objects", *LOG_CONFIG, *LOG_PATCH, *sent], cwd, opts, messages)
+
+
+def _all_tag_lines(cwd: str, git_opts: list[str], targets: set | None = None) -> list:
+    """The messages of the annotated tags, or of those on one of ``targets``, in one git call."""
+    from ..utils.git_diff import AddedDiffLine, decode_patch
+
+    out = _scan_budget.run(
+        ["git", *git_opts, "--no-replace-objects", "for-each-ref",
+         "--format=%(objecttype)%00%(refname:lstrip=2)%00%(*objectname)%00%(contents)%00", "refs/tags"],
+        capture_output=True, cwd=cwd, check=True,
+    )
+    fields = decode_patch(out.stdout, "replace").split("\0")
+    lines: list = []
+    for i in range(0, len(fields) - 3, 4):
+        kind, name, target, message = fields[i].strip(), fields[i + 1], fields[i + 2], fields[i + 3]
+        if kind != "tag" or (targets is not None and target not in targets):
+            continue
+        lines += [AddedDiffLine(file=f"tag {name} message", line=n + 1, text=t) for n, t in enumerate(message.split("\n"))]
+    return lines
 
 
 def _resolves_to_commit(rev: str, cwd: str, git_opts: list[str]) -> bool:
@@ -470,8 +496,8 @@ def _git_targets(command: str, cwd: str) -> list[dict]:
         for tok in args.split():
             if tok in ("--all", "--mirror"):
                 t["pushed"]["--branches"] = None
-            elif tok == "--tags":
-                t["pushed"]["--tags"] = None
+            elif tok in ("--tags", "--follow-tags"):
+                t["pushed"][tok] = None
             elif not tok.startswith("-"):
                 src = tok.lstrip("+").split(":")[0]
                 if src:
@@ -552,8 +578,22 @@ def _shell_word(word: str) -> str | None:
 _COMMIT_CALL = re.compile(_GIT_CALL + r"commit(?![\w-])")
 # The rest of one command: up to a separator outside quotes.
 _COMMAND_REST = re.compile(r"""(?:"[^"\\]*(?:\\.[^"\\]*)*"|'[^']*'|[^;&|\n"']+)*""")
-_MESSAGE_FILE = re.compile(
-    r"""(?:^|\s)(?:-[a-zA-Z]*F[ \t]*|--file(?:=|[ \t]+))("[^"\n]*"|'[^'\n]*'|[^\s;&|()<>]+)""")
+# A shell word with its quotes, so that nothing inside a quoted message reads as an option.
+_SHELL_WORD = re.compile(r"""(?:"[^"\\]*(?:\\.[^"\\]*)*"|'[^']*'|[^\s"'()<>]+)+""")
+# `-F`, alone or after flags that take no value, or `--file`; then the name when it is attached.
+_FILE_OPTION = re.compile(r"^(?:-[aeinqsv]*F|--file(?:=|$))(.*)$", re.S)
+
+
+def _message_file_names(rest: str) -> list[str]:
+    """The file names the ``-F`` and ``--file`` options among ``rest`` give."""
+    words = iter(_SHELL_WORD.findall(rest))
+    names = []
+    for word in words:
+        option = _FILE_OPTION.match(word)
+        if option:
+            names.append(option.group(1) or next(words, ""))
+    return [n for n in names if n]
+
 _MAX_MESSAGE_FILE = 1024 * 1024
 _COMMAND_TEXT = "command text"
 
@@ -570,8 +610,8 @@ def _message_file_lines(command: str, cwd: str) -> tuple[list, str | None]:
         where = _git_option_dir(m.group(1), shell_dir if shell_dir is not None else cwd)
         directory = where[0] if where else cwd
         rest = _COMMAND_REST.match(command, m.end()).group(0)
-        for option in _MESSAGE_FILE.finditer(rest):
-            name = _shell_word(option.group(1))
+        for word in _message_file_names(rest):
+            name = _shell_word(word)
             if name is None or name == "-":
                 continue
             file = os.path.join(directory, name)

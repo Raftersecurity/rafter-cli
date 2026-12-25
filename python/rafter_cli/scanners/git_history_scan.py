@@ -5,7 +5,7 @@ import os
 import subprocess
 import tempfile
 
-from ..utils.git_diff import AddedDiffLine, AddedLineParser
+from ..utils.git_diff import DIFF_PREFIXES, AddedDiffLine, AddedLineParser
 from ..utils.time_budget import TimeBudget
 from .git_diff_scan import readable_text
 from .regex_scanner import RegexScanner, ScanResult
@@ -36,7 +36,7 @@ LOG_CONFIG = [
 ]
 # `--cc` shows what a merge added by itself, such as a conflict resolution.
 LOG_PATCH = [
-    "log", "-p", "-U0", "--cc", "--no-color", "--no-ext-diff", "--no-textconv", "--no-show-signature", "--text",
+    "log", "-p", "-U0", "--cc", "--no-color", "--no-ext-diff", "--no-textconv", "--no-show-signature", "--text", *DIFF_PREFIXES,
     "--format=commit %H",
 ]
 
@@ -44,11 +44,22 @@ LOG_PATCH = [
 def merged_binary_lines(
     repo_root: str, commit: str, file: str, git_opts: list[str] | None = None, budget: TimeBudget | None = None,
 ) -> list[AddedDiffLine]:
-    """The lines of a binary file a merge wrote, which its combined diff does not show."""
-    content = (budget or TimeBudget()).run(
-        ["git", *(git_opts or []), "cat-file", "blob", f"{commit}:{file}"], cwd=repo_root, capture_output=True, check=True,
-    ).stdout.decode("utf-8", errors="replace")
-    return [AddedDiffLine(file=file, line=i + 1, text=text, commit=commit) for i, text in enumerate(content.split("\n"))]
+    """The lines of a binary file a merge wrote, which its combined diff does not
+    show: those no parent's copy holds."""
+    def git(*args: str) -> str:
+        return (budget or TimeBudget()).run(
+            ["git", *(git_opts or []), "--no-replace-objects", *args], cwd=repo_root, capture_output=True, check=True,
+        ).stdout.decode("utf-8", errors="replace")
+
+    content = git("cat-file", "blob", f"{commit}:{file}").split("\n")
+    held: set[str] = set()
+    for parent in git("rev-parse", f"{commit}^@").split():
+        try:
+            held.update(git("cat-file", "blob", f"{parent}:{file}").split("\n"))
+        except subprocess.CalledProcessError:
+            pass  # This parent has no such file.
+    return [AddedDiffLine(file=file, line=i + 1, text=text, commit=commit)
+            for i, text in enumerate(content) if text not in held]
 
 
 def read_added_lines(repo_root: str, args: list[str], on_added) -> None:

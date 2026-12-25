@@ -9,7 +9,7 @@
 import { execFileSync } from "child_process";
 import fs from "fs";
 import path from "path";
-import { AddedDiffLine, gitDiffMaxBuffer, parseUnifiedDiffAddedLines } from "../utils/git-diff.js";
+import { AddedDiffLine, gitDiffMaxBuffer, parseUnifiedDiffAddedLines, DIFF_PREFIXES } from "../utils/git-diff.js";
 import { TimeBudget } from "../utils/time-budget.js";
 import { createFindings, LOG_CONFIG, LOG_PATCH, readAddedLines } from "./git-history-scan.js";
 import { RegexScanner, ScanResult } from "./regex-scanner.js";
@@ -26,7 +26,12 @@ export interface Range {
   diff?: string;
   /** The two ends of an a..b range, as commits or trees. */
   ends?: [string, string];
+  /** `a...b`, which compares from the merge base. */
+  threeDot?: boolean;
 }
+
+/** A range whose ends cannot be compared in this clone. */
+export class CutOffRange extends Error {}
 
 /** A range git cannot read. `status` is git's own exit code for that. */
 export class BadRange extends Error {
@@ -74,7 +79,7 @@ export function parseRange(cwd: string | undefined, range: string, excludes: str
   }
   // The empty tree, the start of a range that includes a first commit.
   if (!start && !resolve(from, "tree")) throw new BadRange(`bad range: ${range}`);
-  return { revs: [start ? `${start}..${end}` : end, ...skip], tip: to, ends: [start ?? resolve(from, "tree")!, end] };
+  return { revs: [start ? `${start}..${end}` : end, ...skip], tip: to, ends: [start ?? resolve(from, "tree")!, end], threeDot: range.includes("...") };
 }
 
 function messageLines(label: string, message: string, commit?: string): AddedDiffLine[] {
@@ -165,8 +170,14 @@ export async function scanGitRange(
     const boundary = shallowBoundary(cwd, git);
     shallow = boundary.size > 0;
     if (shallow) {
-      parentless = git([NO_REPLACE, "rev-list", "--max-parents=0", ...range.revs, "--"]).split("\n").filter(Boolean);
-      for (const sha of parentless) if (boundary.has(sha)) notScanned.add(sha);
+      const list = (args: string[]) => git([NO_REPLACE, "rev-list", ...args, "--"]).split("\n").filter(Boolean);
+      parentless = list(["--max-parents=0", ...range.revs]);
+      // A root commit in the range while the history of its start is cut off: git
+      // cannot tell which commits are new, so none of their changes can be trusted.
+      const isCommit = range.ends && git([NO_REPLACE, "cat-file", "-t", range.ends[0]]).trim() === "commit";
+      const lost = isCommit && parentless.some((sha) => !boundary.has(sha)) &&
+        list(["--max-parents=0", range.ends![0]]).some((sha) => boundary.has(sha));
+      for (const sha of lost ? list(range.revs) : parentless.filter((c) => boundary.has(c))) notScanned.add(sha);
     }
     await readAddedLines(repoRoot, [NO_REPLACE, ...LOG_CONFIG, ...LOG_PATCH, "--reverse", ...range.revs, "--"], addFile);
     const found = commitMessageLines(git(messageArgs([...range.revs, "--"])));
@@ -175,10 +186,21 @@ export async function scanGitRange(
   }
   if (range.tip) tagMessageLines(cwd, range.tip).forEach(addMessage);
   // In place of the commits left out: what differs between the two ends.
-  const diffs = range.diff ? [range.diff] : notScanned.size && range.ends ? range.ends : null;
+  let diffs = range.diff ? [range.diff] : null;
+  if (!diffs && notScanned.size && range.ends) {
+    let [start] = range.ends;
+    if (range.threeDot && git([NO_REPLACE, "cat-file", "-t", start]).trim() === "commit") {
+      try {
+        start = git([NO_REPLACE, "merge-base", start, range.ends[1]]).trim();
+      } catch {
+        throw new CutOffRange("the two sides have no common commit in this clone, so they cannot be compared");
+      }
+    }
+    diffs = [start, range.ends[1]];
+  }
   if (diffs) {
-    const patch = git(["-c", "core.fsmonitor=false", "-c", "diff.relative=false", "diff", "-U0", "--no-color", "--no-ext-diff",
-      "--no-textconv", "--text", ...[diffs].flat(), "--"]);
+    const patch = git(["-c", "core.fsmonitor=false", "-c", "core.quotePath=false", "-c", "diff.relative=false", "diff", "-U0", "--no-color", "--no-ext-diff",
+      "--no-textconv", "--text", ...DIFF_PREFIXES, ...diffs, "--"]);
     parseUnifiedDiffAddedLines(patch).forEach(addFile);
   }
   const found = files.results();

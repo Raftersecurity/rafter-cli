@@ -2063,14 +2063,14 @@ def _run_git_added_line_scan(
     driver would replace the patch the scan reads (and run a command), so
     neither runs.
     """
-    from ..utils.git_diff import decode_patch, parse_unified_diff_added_lines
+    from ..utils.git_diff import DIFF_PREFIXES, decode_patch, parse_unified_diff_added_lines
     from ..scanners.git_diff_scan import scan_added_diff_lines
 
     report = _diff_mode_report(engine_pref).with_exclusions(scan_cfg)
 
     try:
         patch = decode_patch(subprocess.run(
-            ["git", "-c", "core.fsmonitor=false", "diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--text",
+            ["git", "-c", "core.fsmonitor=false", "-c", "core.quotePath=false", "diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--text", *DIFF_PREFIXES,
              *diff_args],
             capture_output=True,
             check=True,
@@ -2122,7 +2122,7 @@ def _run_git_added_line_scan(
     )
 
 
-_FETCH_ALL = "Fetch the full history (actions/checkout: fetch-depth: 0)."
+_FETCH_ALL = "Fetch the full history (actions/checkout: fetch-depth: 0) to scan every commit."
 
 
 def _shallow_hint(git_cwd: str | None) -> str:
@@ -2153,7 +2153,7 @@ def _run_git_range_scan(
     messages, and the message of an annotated tag at the end. Patterns engine;
     git line scope is incompatible with betterleaks' whole-file ``dir`` scan.
     """
-    from ..scanners.git_range_scan import BadRange, parse_range, scan_git_range
+    from ..scanners.git_range_scan import BadRange, CutOffRange, parse_range, scan_git_range
 
     # git would parse a leading "-" as one of its own options, not a revision range.
     for value in [range_, *(excludes or [])]:
@@ -2172,6 +2172,9 @@ def _run_git_range_scan(
         bare = rev_parse("--is-bare-repository") == "true"
         repo_root = str(git_cwd or os.getcwd()) if bare else rev_parse("--show-toplevel")
         found = scan_git_range(repo_root, git_cwd, parse_range(git_cwd, range_, excludes), custom_patterns)
+    except CutOffRange as exc:
+        print(f"Error: shallow clone: {exc}. {_FETCH_ALL}", file=sys.stderr)
+        raise typer.Exit(code=2)
     except (BadRange, subprocess.CalledProcessError):
         print("Error: Not in a git repository or invalid ref" + _shallow_hint(git_cwd), file=sys.stderr)
         raise typer.Exit(code=2)
@@ -2194,7 +2197,7 @@ def _run_git_range_scan(
         left_out = ""
         if not_scanned:
             ends = ", only what differs between the two ends" if compared_ends else ""
-            left_out = f"The changes of {len(not_scanned)} commit(s) whose parents git does not have were not scanned{ends}. "
+            left_out = f"The changes of {len(not_scanned)} commit(s) were not scanned one by one{ends}. "
         print_stderr(fmt.warning(
             f"Shallow clone: history is cut off, so this scan of {range_} is not exact. {left_out}"
             f"Commits older than the range may count as part of it. {_FETCH_ALL}"
@@ -3144,11 +3147,11 @@ def exec_cmd(
             rev = None
         # Outside a git repo there is nothing staged to scan.
         if rev is not None and rev.returncode == 0:
-            from ..utils.git_diff import decode_patch, parse_unified_diff_added_lines
+            from ..utils.git_diff import DIFF_PREFIXES, decode_patch, parse_unified_diff_added_lines
             from ..scanners.git_diff_scan import scan_added_diff_lines
 
             diff = subprocess.run(
-                ["git", "-c", "core.fsmonitor=false", "diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--text",
+                ["git", "-c", "core.fsmonitor=false", "-c", "core.quotePath=false", "diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--text", *DIFF_PREFIXES,
                  "--cached", "--diff-filter=ACMRT"],
                 capture_output=True,
             )

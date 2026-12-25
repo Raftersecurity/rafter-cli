@@ -2,8 +2,8 @@ import { Command } from "commander";
 import { RegexScanner, ScanResult } from "../../scanners/regex-scanner.js";
 import { scanAddedDiffLines } from "../../scanners/git-diff-scan.js";
 import { gitRepoRoot, scanGitHistory } from "../../scanners/git-history-scan.js";
-import { parseRange, scanGitRange } from "../../scanners/git-range-scan.js";
-import { parseUnifiedDiffAddedLines, gitDiffMaxBuffer } from "../../utils/git-diff.js";
+import { CutOffRange, parseRange, scanGitRange } from "../../scanners/git-range-scan.js";
+import { parseUnifiedDiffAddedLines, gitDiffMaxBuffer, DIFF_PREFIXES } from "../../utils/git-diff.js";
 import { BetterleaksScanner } from "../../scanners/betterleaks.js";
 import { unionScanResults } from "../../scanners/union.js";
 import { BinaryManager, BETTERLEAKS_VERSION } from "../../utils/binary-manager.js";
@@ -750,7 +750,7 @@ async function scanDiffFiles(
   );
 }
 
-const FETCH_ALL = "Fetch the full history (actions/checkout: fetch-depth: 0).";
+const FETCH_ALL = "Fetch the full history (actions/checkout: fetch-depth: 0) to scan every commit.";
 
 /** Why a ref may not resolve here, when the clone is shallow. */
 function shallowHint(cwd: string | undefined): string {
@@ -795,7 +795,9 @@ async function scanRangeFiles(
     repoRoot = revParse("--is-bare-repository") === "true" ? cwd ?? process.cwd() : revParse("--show-toplevel");
     found = await scanGitRange(repoRoot, cwd, parseRange(cwd, range, opts.rangeExclude), scanCfg?.customPatterns);
   } catch (error: any) {
-    if (error.status === 128 || error.status === 129) {
+    if (error instanceof CutOffRange) {
+      console.error(`Error: shallow clone: ${error.message}. ${FETCH_ALL}`);
+    } else if (error.status === 128 || error.status === 129) {
       console.error("Error: Not in a git repository or invalid ref" + shallowHint(cwd));
     } else {
       console.error(`Error: secret scan could not run (${error?.message ?? error}); no scan was performed`);
@@ -815,7 +817,7 @@ async function scanRangeFiles(
     console.error(fmt.warning(
       `Shallow clone: history is cut off, so this scan of ${range} is not exact. ` +
       (notScanned.length
-        ? `The changes of ${notScanned.length} commit(s) whose parents git does not have were not scanned` +
+        ? `The changes of ${notScanned.length} commit(s) were not scanned one by one` +
           `${comparedEnds ? ", only what differs between the two ends" : ""}. `
         : "") +
       `Commits older than the range may count as part of it. ${FETCH_ALL}`,
@@ -869,7 +871,7 @@ async function runGitAddedLineScan(
   const cwd = scanPath && fs.existsSync(scanPath) && fs.statSync(scanPath).isDirectory() ? scanPath : undefined;
   const diffReport: EngineReport = { ...diffModeReport(opts), exclusions: exclusionsOf(scanCfg) };
   try {
-    const gitArgs = ["-c", "core.fsmonitor=false", "diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--text", ...diffArgs];
+    const gitArgs = ["-c", "core.fsmonitor=false", "-c", "core.quotePath=false", "diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--text", ...DIFF_PREFIXES, ...diffArgs];
     const patch = execFileSync("git", gitArgs, {
       encoding: "utf-8",
       cwd,
