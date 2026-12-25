@@ -168,7 +168,7 @@ export class ConfigManager {
   /** What the file holds, as it is; the default config when there is no file. */
   private readForChange(): Record<string, any> {
     if (this.isMissing()) return getDefaultConfig();
-    const refuse = (why: string) => new ConfigFileError(`${this.configPath} ${why}. Fix the file first; nothing was written to it.`);
+    const refuse = (why: string) => new ConfigFileError(`${this.configPath} ${why}. Fix the file first; nothing was written to it, and it is unchanged.`);
     let text: string;
     try {
       text = new TextDecoder("utf-8", { fatal: true }).decode(fs.readFileSync(this.configPath));

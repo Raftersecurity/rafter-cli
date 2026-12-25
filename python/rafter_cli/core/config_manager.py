@@ -118,7 +118,7 @@ class ConfigManager:
             return self._to_dict(get_default_config())
 
         def refuse(why: str) -> ConfigFileError:
-            return ConfigFileError(f"{self._path} {why}. Fix the file first; nothing was written to it.")
+            return ConfigFileError(f"{self._path} {why}. Fix the file first; nothing was written to it, and it is unchanged.")
 
         try:
             text = self._path.read_bytes().decode("utf-8-sig")
