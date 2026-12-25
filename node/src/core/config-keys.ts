@@ -1,3 +1,4 @@
+import { getDefaultConfig } from "./config-defaults.js";
 import { warnOnce } from "./warn-once.js";
 
 /**
@@ -186,20 +187,36 @@ const FILE_ENTRIES = [...ENTRIES, { segments: ["version"], type: "string" }, { s
 /** Values that have always worked in the file, beyond the ones `config set` offers. */
 const FILE_CHOICES: Record<string, string> = { "agent.notifications.minRiskLevel": "low|medium|high|critical" };
 
-/** Switches of a protection, with the value that keeps it on. */
-const PROTECTED_VALUE: Record<string, boolean> = {
-  "agent.hooks.enabled": true,
-  "agent.hooks.secretScan": true,
-  "agent.hooks.commandPolicy": true,
-  "agent.commandPolicy.allowProjectOverride": false,
-  "agent.outputFiltering.redactSecrets": true,
-  "agent.outputFiltering.blockPatterns": true,
-  "agent.audit.logAllActions": true,
-  "agent.scan.plusRequiresApproval": true,
+const allow = (safe: boolean) => (values: boolean[]) => values.includes(safe) ? safe : values[0];
+const join = (lists: string[][]) => [...new Set(lists.flat())];
+const inAll = (lists: string[][]) => lists.reduce((kept, list) => kept.filter((v) => list.includes(v)));
+const firstOf = (...order: string[]) => (values: string[]) => order.find((v) => values.includes(v));
+
+/**
+ * What counts when the file gives a key more than once, for the keys that can
+ * loosen a protection: only as much as every copy allows. Older Python releases
+ * wrote a second section on `config set`. For other keys the first copy counts.
+ */
+const COMBINE: Record<string, (values: any[]) => unknown> = {
+  "agent.hooks.enabled": allow(true),
+  "agent.hooks.secretScan": allow(true),
+  "agent.hooks.commandPolicy": allow(true),
+  "agent.commandPolicy.mode": firstOf("approve-dangerous", "deny-list", "allow-all"),
+  "agent.commandPolicy.blockedPatterns": join,
+  "agent.commandPolicy.requireApproval": join,
+  "agent.commandPolicy.allowedPatterns": inAll,
+  "agent.commandPolicy.allowProjectOverride": allow(false),
+  "agent.outputFiltering.redactSecrets": allow(true),
+  "agent.outputFiltering.blockPatterns": allow(true),
+  "agent.audit.logAllActions": allow(true),
+  "agent.audit.retentionDays": (days: number[]) => Math.max(...days),
+  "agent.notifications.minRiskLevel": firstOf("low", "medium", "high", "critical"),
+  "agent.scan.excludePaths": inAll,
+  "agent.scan.plusRequiresApproval": allow(true),
 };
 
-/** Lists where every usable spelling counts: older Python releases wrote a second section on `config set`. */
-const JOINED_LISTS = new Set(["agent.commandPolicy.blockedPatterns", "agent.commandPolicy.requireApproval"]);
+/** A switch that the default config leaves out is off. */
+const defaultOf = (path: string[]) => path.reduce((node: any, k) => node?.[k], getDefaultConfig()) ?? false;
 
 const has = (o: object, k: string) => Object.prototype.hasOwnProperty.call(o, k);
 
@@ -219,8 +236,9 @@ function validComponents(components: Record<string, any>): Record<string, any> {
   }));
 }
 
-/** The value of one known key, from what the file holds under its spellings. */
-function readValue(path: string[], found: unknown[]): unknown {
+/** The value of one known key, from what each section of the file holds under its spellings. */
+function readValue(path: string[], foundPerSection: unknown[][]): unknown {
+  const found = foundPerSection.flat();
   const key = path.join(".");
   const type = FILE_CHOICES[key] ?? FILE_ENTRIES.find((e) => e.segments.length === path.length && matches(e.segments, path))?.type;
   const usable = (v: unknown) => !type ? isObject(v) : type === "object[]" ? Array.isArray(v) : !typeError(key, type, v);
@@ -234,12 +252,10 @@ function readValue(path: string[], found: unknown[]): unknown {
   if (key === "agent.components") return validComponents(values[0] as Record<string, any>);
   if (!type) return readConfigFile(values as Record<string, any>[], path);
   if (LIST_ENTRIES[key]) return LIST_ENTRIES[key](values[0] as unknown[]);
-  if (JOINED_LISTS.has(key)) return [...new Set((values as string[][]).flat())];
-  // An allowlist is a grant, so only what every spelling allows counts.
-  if (key === "agent.commandPolicy.allowedPatterns") {
-    return (values as string[][]).reduce((kept, list) => kept.filter((p) => list.includes(p)));
-  }
-  return has(PROTECTED_VALUE, key) && values.includes(PROTECTED_VALUE[key]) ? PROTECTED_VALUE[key] : values[0];
+  if (!has(COMBINE, key)) return values[0];
+  // A section without the key asks for its default.
+  const copies = foundPerSection.flatMap((f) => f.some(usable) ? f.filter(usable) : [defaultOf(path)]);
+  return COMBINE[key](copies);
 }
 
 /**
@@ -262,7 +278,7 @@ export function readConfigFile(sections: Record<string, any>[], path: string[] =
     }
   }
   for (const name of names) {
-    const found = sections.flatMap((s) => spellings(name).filter((k) => has(s, k)).map((k) => s[k]));
+    const found = sections.map((s) => spellings(name).filter((k) => has(s, k)).map((k) => s[k]));
     const value = readValue([...path, name], found);
     if (value !== undefined) out[name] = value;
   }
@@ -272,6 +288,15 @@ export function readConfigFile(sections: Record<string, any>[], path: string[] =
 /** Is the Plus gate on under `scan` at the top level, where releases through 0.13.0 wrote it? */
 export function hasTopLevelPlusApproval(raw: Record<string, any>): boolean {
   return isObject(raw.scan) && spellings("plusRequiresApproval").some((k) => raw.scan[k] === true);
+}
+
+/**
+ * A command policy without its lists makes the Node CLI up to 0.13.1, which may
+ * be installed beside this one, deny every command.
+ */
+function withCommandLists(policy: Record<string, any>): Record<string, any> {
+  const { blockedPatterns, requireApproval } = getDefaultConfig().agent!.commandPolicy;
+  return { blockedPatterns, requireApproval, ...policy };
 }
 
 /**
@@ -286,15 +311,23 @@ export function setInConfigFile(raw: Record<string, any>, path: string[], value:
   let sections = [raw];
   path.slice(0, -1).forEach((name, i) => {
     const next = sections.flatMap((s) => names(i).filter((k) => has(s, k)).map((k) => s[k])).filter(isObject);
-    if (next.length === 0) next.push(sections[0][name] = {});
+    if (next.length === 0) {
+      const stored = names(i).find((k) => has(sections[0], k)) ?? name;
+      const isPolicy = path.slice(0, i + 1).join(".") === "agent.commandPolicy";
+      next.push(sections[0][stored] = isPolicy ? withCommandLists({}) : {});
+    }
     sections = next;
   });
   const last = path.length - 1;
-  const stored = names(last).find((k) => has(sections[0], k)) ?? path[last];
-  for (const s of sections) for (const k of names(last)) if (k !== stored || s !== sections[0]) delete s[k];
-  sections[0][stored] = value;
-
   const key = path.join(".");
+  if (key === "agent.commandPolicy" && isObject(value)) value = withCommandLists(value);
+  // Every section gets the value: one that lacks it would ask for the default.
+  for (const s of sections) {
+    const [stored = path[last], ...others] = names(last).filter((k) => has(s, k));
+    for (const k of others) delete s[k];
+    s[stored] = value;
+  }
+
   if (isObject(raw.scan) && (key === "agent" || key === "agent.scan" || key === "agent.scan.plusRequiresApproval")) {
     for (const k of spellings("plusRequiresApproval")) delete raw.scan[k];
     if (Object.keys(raw.scan).length === 0) delete raw.scan;

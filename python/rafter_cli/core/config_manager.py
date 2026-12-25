@@ -1,6 +1,7 @@
 """Configuration manager: load, save, merge, policy overlay."""
 from __future__ import annotations
 
+import errno
 import json
 import re as _re
 from dataclasses import asdict, fields as _fields, replace
@@ -55,6 +56,15 @@ class ConfigFileError(Exception):
 class ConfigManager:
     def __init__(self, config_path: Path | None = None):
         self._path = config_path or get_config_path()
+        #: Did ``record`` have to leave something out?
+        self.unrecorded = False
+
+    def _is_missing(self) -> bool:
+        """No file, or one with nothing in it."""
+        try:
+            return not self._path.exists() or not self._path.read_bytes().decode("utf-8-sig", errors="replace").strip()
+        except OSError:
+            return False  # the reader says why
 
     # ------------------------------------------------------------------
     # Load / Save
@@ -65,7 +75,7 @@ class ConfigManager:
 
     def _load(self) -> tuple[RafterConfig, dict]:
         """The config, and the usable part of the file it came from."""
-        if not self._path.exists():
+        if self._is_missing():
             return get_default_config(), {}
         try:
             content = self._path.read_bytes()
@@ -108,7 +118,7 @@ class ConfigManager:
 
     def _read_for_change(self) -> dict:
         """What the file holds, as it is; the default config when there is no file."""
-        if not self._path.exists():
+        if self._is_missing():
             return self._to_dict(get_default_config())
 
         def refuse(why: str) -> ConfigFileError:
@@ -122,7 +132,7 @@ class ConfigManager:
             raise refuse("cannot be read") from None
         try:
             raw = json.loads(text)
-            json.dumps(raw, allow_nan=False)
+            json.dumps(raw, allow_nan=False, indent=2)  # as written: with indent, nesting is more limited
         except (ValueError, RecursionError):
             raise refuse("is not valid JSON") from None
         if not isinstance(raw, dict):
@@ -164,15 +174,21 @@ class ConfigManager:
         Raises ConfigFileError when the file cannot be read in full."""
         raw = self._read_for_change()
         set_in_config_file(raw, key_path if isinstance(key_path, list) else key_path.split("."), value)
-        self._write(raw)
+        try:
+            self._write(raw)
+        except OSError as exc:
+            raise ConfigFileError(f"{self._path} cannot be written ({errno.errorcode.get(exc.errno, exc.errno)}).") from None
 
-    def record(self, key_path: str | list[str], value) -> None:
+    def record(self, key_path: str | list[str], value) -> bool:
         """``set``, for a caller whose own work is done whether or not the
-        config can record it."""
+        config can record it. False when it could not."""
         try:
             self.set(key_path, value)
+            return True
         except ConfigFileError as exc:
             warn_once(f"Warning: {exc}")
+            self.unrecorded = True
+            return False
 
     def initialize(self) -> None:
         """Create ~/.rafter/ directory and default config."""
@@ -198,7 +214,7 @@ class ConfigManager:
                 ]) + "\n"
             )
 
-        if not self._path.exists():
+        if self._is_missing():
             self.save(get_default_config())
 
     def exists(self) -> bool:

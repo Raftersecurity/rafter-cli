@@ -476,7 +476,7 @@
     ]
   },
   {
-    "name": "of two usable spellings camelCase counts, and a protection stays on",
+    "name": "of two usable spellings the one that protects more counts",
     "config": {
       "agent": {
         "commandPolicy": {
@@ -486,24 +486,37 @@
         "hooks": {
           "secretScan": false,
           "secret_scan": true,
-          "command_policy": false,
-          "commandPolicy": true
+          "command_policy": true,
+          "commandPolicy": false
         },
         "audit": {
           "logAllActions": false,
           "log_all_actions": true,
-          "retention_days": 5,
-          "retentionDays": 6
+          "retention_days": 6,
+          "retentionDays": 5
         },
         "outputFiltering": {
           "redactSecrets": false,
           "redact_secrets": true,
-          "block_patterns": false,
-          "blockPatterns": true
+          "block_patterns": true,
+          "blockPatterns": false
         },
         "scan": {
           "plusRequiresApproval": false,
-          "plus_requires_approval": true
+          "plus_requires_approval": true,
+          "excludePaths": [
+            "x/",
+            "y/"
+          ],
+          "exclude_paths": [
+            "y/",
+            "z/"
+          ]
+        },
+        "notifications": {
+          "minRiskLevel": "critical",
+          "min_risk_level": "medium",
+          "webhook": "https://example.com/h"
         }
       }
     },
@@ -512,7 +525,32 @@
       "agent.hooks.secretScan": true,
       "agent.hooks.commandPolicy": true,
       "agent.audit.retentionDays": 6,
-      "agent.scan.plusRequiresApproval": true
+      "agent.scan.plusRequiresApproval": true,
+      "agent.scan.excludePaths": [
+        "y/"
+      ],
+      "agent.notifications.minRiskLevel": "medium",
+      "agent.notifications.webhook": "https://example.com/h"
+    },
+    "warnings": []
+  },
+  {
+    "name": "for the other keys the camelCase spelling counts",
+    "config": {
+      "backend": {
+        "api_key": "snake",
+        "apiKey": "camel"
+      },
+      "agent": {
+        "audit": {
+          "log_path": "/s",
+          "logPath": "/c"
+        }
+      }
+    },
+    "values": {
+      "backend.apiKey": "camel",
+      "agent.audit.logPath": "/c"
     },
     "warnings": []
   },
@@ -566,25 +604,79 @@
     "warnings": []
   },
   {
-    "name": "a section under both spellings is read from both",
+    "name": "a grant in one of two sections does not count, and a list it lacks is the default",
     "config": {
       "agent": {
         "commandPolicy": {
-          "mode": "deny-list"
+          "mode": "allow-all",
+          "blockedPatterns": [
+            "b"
+          ]
         },
         "command_policy": {
-          "mode": "allow-all",
-          "blocked_patterns": [
+          "allowed_patterns": [
             "a"
+          ],
+          "allow_project_override": true,
+          "require_approval": [
+            "r"
           ]
+        },
+        "outputFiltering": {
+          "redactSecrets": false,
+          "blockPatterns": false
+        },
+        "output_filtering": {
+          "block_patterns": false
+        }
+      }
+    },
+    "values": {
+      "agent.commandPolicy.blockedPatterns": [
+        "b",
+        "@default"
+      ],
+      "agent.commandPolicy.requireApproval": [
+        "@default",
+        "r"
+      ],
+      "agent.outputFiltering.blockPatterns": false,
+      "agent.commandPolicy.allowProjectOverride": false
+    },
+    "warnings": []
+  },
+  {
+    "name": "what two sections agree on counts",
+    "config": {
+      "agent": {
+        "commandPolicy": {
+          "mode": "allow-all",
+          "blockedPatterns": [],
+          "requireApproval": [],
+          "allowedPatterns": [
+            "a"
+          ],
+          "allowProjectOverride": true
+        },
+        "command_policy": {
+          "mode": "deny-list",
+          "blocked_patterns": [],
+          "require_approval": [],
+          "allowed_patterns": [
+            "a"
+          ],
+          "allow_project_override": true
         }
       }
     },
     "values": {
       "agent.commandPolicy.mode": "deny-list",
-      "agent.commandPolicy.blockedPatterns": [
+      "agent.commandPolicy.blockedPatterns": [],
+      "agent.commandPolicy.requireApproval": [],
+      "agent.commandPolicy.allowedPatterns": [
         "a"
-      ]
+      ],
+      "agent.commandPolicy.allowProjectOverride": true
     },
     "warnings": []
   },

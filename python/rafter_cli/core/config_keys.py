@@ -11,6 +11,7 @@ from __future__ import annotations
 import re
 import sys
 
+from .config_schema import get_default_config
 from .warn_once import warn_once
 
 CONFIG_KEYS: dict[str, str] = {
@@ -198,22 +199,49 @@ _FILE_ENTRIES = [*_ENTRIES, (["version"], "string"), (["initialized"], "string")
 #: Values that have always worked in the file, beyond the ones ``config set`` offers.
 _FILE_CHOICES = {"agent.notifications.min_risk_level": "low|medium|high|critical"}
 
-#: Switches of a protection, with the value that keeps it on.
-_PROTECTED_VALUE = {
-    "agent.hooks.enabled": True,
-    "agent.hooks.secret_scan": True,
-    "agent.hooks.command_policy": True,
-    "agent.command_policy.allow_project_override": False,
-    "agent.output_filtering.redact_secrets": True,
-    "agent.output_filtering.block_patterns": True,
-    "agent.audit.log_all_actions": True,
-    "agent.scan.plus_requires_approval": True,
+def _allow(safe: bool):
+    return lambda values: safe if safe in values else values[0]
+
+
+def _join(lists: list[list]) -> list:
+    return list(dict.fromkeys(v for values in lists for v in values))
+
+
+def _in_all(lists: list[list]) -> list:
+    return [v for v in lists[0] if all(v in values for values in lists[1:])]
+
+
+def _first_of(*order: str):
+    return lambda values: next(v for v in order if v in values)
+
+
+#: What counts when the file gives a key more than once, for the keys that can
+#: loosen a protection: only as much as every copy allows. Older releases wrote
+#: a second section on ``config set``. For other keys the first copy counts.
+_COMBINE = {
+    "agent.hooks.enabled": _allow(True),
+    "agent.hooks.secret_scan": _allow(True),
+    "agent.hooks.command_policy": _allow(True),
+    "agent.command_policy.mode": _first_of("approve-dangerous", "deny-list", "allow-all"),
+    "agent.command_policy.blocked_patterns": _join,
+    "agent.command_policy.require_approval": _join,
+    "agent.command_policy.allowed_patterns": _in_all,
+    "agent.command_policy.allow_project_override": _allow(False),
+    "agent.output_filtering.redact_secrets": _allow(True),
+    "agent.output_filtering.block_patterns": _allow(True),
+    "agent.audit.log_all_actions": _allow(True),
+    "agent.audit.retention_days": max,
+    "agent.notifications.min_risk_level": _first_of("low", "medium", "high", "critical"),
+    "agent.scan.exclude_paths": _in_all,
+    "agent.scan.plus_requires_approval": _allow(True),
 }
 
 
-#: Lists where every usable spelling counts: older releases wrote a second
-#: section on ``config set``.
-_JOINED_LISTS = {"agent.command_policy.blocked_patterns", "agent.command_policy.require_approval"}
+def _default_of(path: list[str]):
+    node = get_default_config()
+    for name in path:
+        node = getattr(node, name)
+    return node
 
 
 def _known_name(path: list[str], key: str) -> str | None:
@@ -235,8 +263,9 @@ def _valid_components(components: dict) -> dict:
     return {k: v for k, v in components.items() if isinstance(v, dict)}
 
 
-def _read_value(path: list[str], found: list):
-    """The value of one known key, from what the file holds under its spellings."""
+def _read_value(path: list[str], found_per_section: list[list]):
+    """The value of one known key, from what each section of the file holds under its spellings."""
+    found = [v for section in found_per_section for v in section]
     key = ".".join(path)
     type_ = _FILE_CHOICES.get(key) or next((t for p, t in _FILE_ENTRIES if len(p) == len(path) and _matches(p, path)), None)
 
@@ -257,12 +286,13 @@ def _read_value(path: list[str], found: list):
         return read_config_file(values, path)
     if key in _LIST_ENTRIES:
         return _LIST_ENTRIES[key](values[0])
-    if key in _JOINED_LISTS:
-        return list(dict.fromkeys(p for v in values for p in v))
-    if key == "agent.command_policy.allowed_patterns":
-        # An allowlist is a grant, so only what every spelling allows counts.
-        return [p for p in values[0] if all(p in v for v in values[1:])]
-    return _PROTECTED_VALUE[key] if _PROTECTED_VALUE.get(key) in values else values[0]
+    if key not in _COMBINE:
+        return values[0]
+    copies = []
+    for section in found_per_section:
+        # A section without the key asks for its default.
+        copies += [v for v in section if usable(v)] or [_default_of(path)]
+    return _COMBINE[key](copies)
 
 
 def read_config_file(sections: list[dict], path: list[str] | None = None) -> dict:
@@ -278,7 +308,7 @@ def read_config_file(sections: list[dict], path: list[str] | None = None) -> dic
     names = dict.fromkeys(name for s in sections for name in (_known_name(path, k) for k in s) if name)
     out = {}
     for name in names:
-        value = _read_value([*path, name], [s[k] for s in sections for k in _spellings(name) if k in s])
+        value = _read_value([*path, name], [[s[k] for k in _spellings(name) if k in s] for s in sections])
         if value is not None:
             out[name] = value
     return out
@@ -289,6 +319,14 @@ def has_top_level_plus_approval(raw: dict) -> bool:
     it there, and Node releases through 0.13.0 wrote it there."""
     scan = raw.get("scan")
     return isinstance(scan, dict) and any(scan.get(k) is True for k in _spellings("plus_requires_approval"))
+
+
+def _with_command_lists(policy: dict) -> dict:
+    """A command policy without its lists makes the Node CLI up to 0.13.1, which
+    may be installed beside this one, deny every command."""
+    defaults = get_default_config().agent.command_policy
+    lists = {"blocked_patterns": defaults.blocked_patterns, "require_approval": defaults.require_approval}
+    return {**{k: v for k, v in lists.items() if not any(s in policy for s in _spellings(k))}, **policy}
 
 
 def set_in_config_file(raw: dict, path: list[str], value) -> None:
@@ -303,16 +341,18 @@ def set_in_config_file(raw: dict, path: list[str], value) -> None:
     for i, name in enumerate(path[:-1]):
         found = [s[k] for s in sections for k in names(i) if isinstance(s.get(k), dict)]
         if not found:
-            found = [{}]
-            sections[0][name] = found[0]
+            stored = next((k for k in names(i) if k in sections[0]), name)
+            found = [_with_command_lists({}) if path[: i + 1] == ["agent", "command_policy"] else {}]
+            sections[0][stored] = found[0]
         sections = found
-    last = names(len(path) - 1)
-    stored = next((k for k in last if k in sections[0]), path[-1])
+    if path == ["agent", "command_policy"] and isinstance(value, dict):
+        value = _with_command_lists(value)
+    # Every section gets the value: one that lacks it would ask for the default.
     for section in sections:
-        for k in last:
-            if k != stored or section is not sections[0]:
-                section.pop(k, None)
-    sections[0][stored] = value
+        stored, *others = [k for k in names(len(path) - 1) if k in section] or [path[-1]]
+        for k in others:
+            del section[k]
+        section[stored] = value
 
     if ".".join(path) in ("agent", "agent.scan", "agent.scan.plus_requires_approval") and isinstance(raw.get("scan"), dict):
         for k in _spellings("plus_requires_approval"):

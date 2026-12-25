@@ -1,6 +1,6 @@
 import { Command } from "commander";
 import { ConfigManager } from "../../core/config-manager.js";
-import { getRafterDir } from "../../core/config-defaults.js";
+import { getConfigPath, getRafterDir } from "../../core/config-defaults.js";
 import { BinaryManager } from "../../utils/binary-manager.js";
 import { SkillScannerInstaller, SKILL_SCANNER_VERSION } from "../../scanners/skill-scanner.js";
 import fs from "fs";
@@ -1752,8 +1752,11 @@ export async function runAgentInit(opts: AgentInitOptions): Promise<void> {
   if (hookWarnings.length > 0) {
     for (const w of hookWarnings) out.warn(fmt.warning(w));
     out.warn(fmt.warning("Agent security initialized WITH WARNINGS — the command gate may NOT be active (see above). Run 'rafter agent verify' to confirm."));
-  } else {
+  } else if (!manager.unrecorded) {
     out.info(fmt.success("Agent security initialized!"));
+  }
+  if (manager.unrecorded) {
+    out.warn(fmt.warning(`Agent security initialized WITH WARNINGS — not everything could be recorded in ${getConfigPath()} (see above).`));
   }
   out.info();
 

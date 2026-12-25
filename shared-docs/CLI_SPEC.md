@@ -423,7 +423,7 @@ Persists `agent.components.<id>.enabled = true` in `~/.rafter/config.json`.
 
 Uninstall one or more components without affecting other components on the same platform. For MCP files, removes the `rafter` server entry while preserving unrelated entries. For hooks, removes only rafter's hook commands. For instruction files, strips the `<!-- rafter:start -->` / `<!-- rafter:end -->` block and leaves surrounding content intact.
 
-Exit code: 0 on success (missing/not-installed components are reported, not errored).
+Exit codes: `0` on success (missing/not-installed components are reported, not errored); `1` for an unknown component ID, a failed removal, or a config file that cannot record the component as disabled.
 
 Persists `agent.components.<id>.enabled = false` in `~/.rafter/config.json`.
 
@@ -1052,7 +1052,7 @@ Manage agent configuration (dot-notation paths).
 - `rafter agent config get <key>` — read value
 - `rafter agent config set <key> <value>` — write value
 
-Keys may be spelled in camelCase or snake_case, and `scan.<key>` (the `.rafter.yml` form) means `agent.scan.<key>`. `set` exits 2 and writes nothing when no such key exists or the value has the wrong type, or when the config file is not valid UTF-8 or JSON; otherwise it changes that value and leaves the rest of the file as it is. When the file holds both spellings of a key, an unusable one gives way to the other, and of two usable ones the camelCase value counts, except that a switch of a protection takes the safer value, `blockedPatterns` and `requireApproval` are joined, and `allowedPatterns` keeps only what both list. `get` exits 1 for a key that is not set.
+Keys may be spelled in camelCase or snake_case, and `scan.<key>` (the `.rafter.yml` form) means `agent.scan.<key>`. `set` exits 2 and writes nothing when no such key exists or the value has the wrong type, or when the config file is not valid UTF-8 or JSON; otherwise it changes that value and leaves the rest of the file as it is. When the file holds both spellings of a key, an unusable one gives way to the other, and of two usable ones the camelCase value counts, except for a key that can loosen a protection: it loosens only as far as every copy allows (the stricter mode, the joined block and approval lists, the shared part of `allowedPatterns` and `excludePaths`), and a section without the key counts as asking for its default. A config file with nothing in it counts as missing. `get` exits 1 for a key that is not set.
 
 Config keys: `agent.riskLevel`, `agent.skills.autoUpdate`, `agent.skills.installOnInit`, `agent.skills.backupBeforeUpdate`, `agent.commandPolicy.mode`, `agent.commandPolicy.blockedPatterns`, `agent.commandPolicy.requireApproval`, `agent.outputFiltering.redactSecrets`, `agent.audit.logAllActions`, `agent.audit.retentionDays`, `agent.audit.logLevel`, `agent.notifications.webhook`, `agent.notifications.minRiskLevel`, `backend.apiKey` (Python: `backend.api_key`).
 

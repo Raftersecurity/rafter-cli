@@ -1095,9 +1095,10 @@ export function snapshotComponents(): ComponentStatus[] {
 /**
  * Update ~/.rafter/config.json to record that `id` was just installed (enabled=true)
  * or uninstalled (enabled=false). Safe to call multiple times; idempotent.
+ * Returns false when the config file could not be changed.
  *
  * The path is an array because component IDs contain dots.
  */
-export function recordComponentState(id: string, enabled: boolean): void {
-  new ConfigManager().record(["agent", "components", id], { enabled, updatedAt: new Date().toISOString() });
+export function recordComponentState(id: string, enabled: boolean): boolean {
+  return new ConfigManager().record(["agent", "components", id], { enabled, updatedAt: new Date().toISOString() });
 }

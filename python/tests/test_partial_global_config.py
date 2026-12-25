@@ -33,7 +33,10 @@ def test_missing_and_bad_values_get_the_default(case, tmp_path, capsys):
     file.write_text(json.dumps(case["config"]))
     loaded = ConfigManager(file).load()
     for key in (k for k in CONFIG_KEYS if "*" not in k):
-        want = case["values"][key] if key in case["values"] else _at(get_default_config(), key)
+        usual = _at(get_default_config(), key)
+        want = case["values"][key] if key in case["values"] else usual
+        if isinstance(want, list):
+            want = [w for v in want for w in (usual if v == "@default" else [v])]
         assert _at(loaded, key) == want, key
     assert capsys.readouterr().err.split("\n")[:-1] == case["warnings"]
     assert json.loads(file.read_text()) == case["config"]
@@ -84,7 +87,8 @@ def test_the_hook_denies_when_the_config_cannot_be_read_for_an_unexpected_reason
     ("is not valid UTF-8", ('{"agent":{%s,"note":"caf\xe9"}}' % BLOCKED).encode("latin-1")),
     ("is not valid JSON", ('{"agent":{%s,}}' % BLOCKED).encode()),
     ("is not a JSON object", b"[]"),
-])
+    ("is not valid JSON", ('{"agent":{%s,"zz":%s}}' % (BLOCKED, "[" * 2500 + "]" * 2500)).encode()),
+], ids=["not UTF-8", "not JSON", "not an object", "nested too deep to write"])
 def test_config_set_refuses_a_file_it_cannot_read_in_full(why, content, home_file, tmp_path):
     home_file.write_bytes(content)
     r = _cli(tmp_path, "agent", "config", "set", "agent.riskLevel", "minimal")
@@ -109,6 +113,56 @@ def test_config_set_changes_one_value_and_leaves_the_rest_of_the_file_alone(home
     agent["components"]["a.b"] = {"enabled": True}
     assert json.loads(home_file.read_text()) == {"version": "0.9", "scan": {"other": 1}, "agent": agent}
     assert manager.get("agent.components") == {"my_Comp.x": {"enabled": False}, "a.b": {"enabled": True}}
+
+
+@pytest.mark.parametrize("key,value", [("mode", "deny-list"), ("blockedPatterns", '["b"]')])
+def test_a_new_command_policy_section_gets_the_lists_the_released_node_cli_needs(key, value, home_file, tmp_path):
+    usual = get_default_config().agent.command_policy
+    home_file.write_text('{"agent":{"commandPolicy":null},"backend":{}}')
+    assert _cli(tmp_path, "agent", "config", "set", f"agent.commandPolicy.{key}", value).returncode == 0
+    policy = json.loads(home_file.read_text())["agent"]["commandPolicy"]
+    assert policy["require_approval"] == usual.require_approval
+    assert policy["blocked_patterns"] == (usual.blocked_patterns if key == "mode" else ["b"])
+    _cli(tmp_path, "agent", "config", "set", "agent.commandPolicy", '{"mode":"deny-list"}')
+    assert set(json.loads(home_file.read_text())["agent"]["commandPolicy"]) == {"mode", "blocked_patterns", "require_approval"}
+
+
+def test_config_set_takes_effect_in_a_file_with_two_sections(home_file, tmp_path):
+    home_file.write_text('{"agent":{"commandPolicy":{"mode":"approve-dangerous"},"command_policy":{"blocked_patterns":["b"]}}}')
+    _cli(tmp_path, "agent", "config", "set", "agent.commandPolicy.mode", "allow-all")
+    _cli(tmp_path, "agent", "config", "set", "agent.commandPolicy.allowProjectOverride", "true")
+    policy = ConfigManager(home_file).load().agent.command_policy
+    assert (policy.mode, policy.allow_project_override) == ("allow-all", True)
+
+
+@pytest.mark.parametrize("content", ["", " \n"])
+def test_a_file_with_nothing_in_it_is_written_in_full(content, home_file, tmp_path):
+    home_file.write_text(content)
+    r = _cli(tmp_path, "agent", "config", "set", "agent.riskLevel", "minimal")
+    assert (r.returncode, r.stderr) == (0, "")
+    agent = json.loads(home_file.read_text())["agent"]
+    assert (agent["risk_level"], agent["audit"]["log_all_actions"]) == ("minimal", True)
+
+
+def test_init_and_disable_say_when_the_config_cannot_record_what_they_did(home_file, tmp_path):
+    (tmp_path / ".claude").mkdir()
+    home_file.write_text("{")
+    r = _cli(tmp_path, "agent", "init", "--with-claude-code")
+    assert r.returncode == 0
+    said = "".join((r.stdout + r.stderr).split())
+    assert "".join(f"WITH WARNINGS — not everything could be recorded in {home_file}".split()) in said
+    assert "initialized!" not in r.stdout
+    r = _cli(tmp_path, "agent", "disable", "claude-code.hooks")
+    assert r.returncode == 1
+    assert "could not be recorded as disabled" in " ".join(r.stderr.split())
+    assert home_file.read_text() == "{"
+
+
+def test_a_project_policy_cannot_loosen_a_partial_config(home_file, tmp_path):
+    home_file.write_text('{"agent":{"commandPolicy":{"blockedPatterns":["b"]}}}')
+    (tmp_path / ".rafter.yml").write_text("command_policy: {mode: allow-all, allowed_patterns: [x], blocked_patterns: []}\n")
+    policy = ConfigManager(home_file).load_with_policy(tmp_path).agent.command_policy
+    assert (policy.mode, policy.allowed_patterns, policy.blocked_patterns) == ("approve-dangerous", [], ["b"])
 
 
 @pytest.mark.parametrize("config", [

@@ -46,18 +46,27 @@ export class ConfigFileError extends Error {}
 
 export class ConfigManager {
   private configPath: string;
+  /** Did `record` have to leave something out? */
+  unrecorded = false;
 
   constructor(configPath?: string) {
     this.configPath = configPath || getConfigPath();
+  }
+
+  /** No file, or one with nothing in it. */
+  private isMissing(): boolean {
+    try {
+      return !fs.existsSync(this.configPath) || fs.readFileSync(this.configPath, "utf-8").trim() === "";
+    } catch {
+      return false; // the reader says why
+    }
   }
 
   /**
    * Load config from disk, creating default if it doesn't exist
    */
   load(): RafterConfig {
-    if (!fs.existsSync(this.configPath)) {
-      return getDefaultConfig();
-    }
+    if (this.isMissing()) return getDefaultConfig();
 
     let parsed: any;
     try {
@@ -140,22 +149,30 @@ export class ConfigManager {
   set(keyPath: string | string[], value: any): void {
     const raw = this.readForChange();
     setInConfigFile(raw, Array.isArray(keyPath) ? keyPath : keyPath.split("."), value);
-    this.save(raw as RafterConfig);
+    try {
+      this.save(raw as RafterConfig);
+    } catch (e: any) {
+      if (!e.code) throw e;
+      throw new ConfigFileError(`${this.configPath} cannot be written (${e.code}).`);
+    }
   }
 
-  /** `set`, for a caller whose own work is done whether or not the config can record it. */
-  record(keyPath: string | string[], value: any): void {
+  /** `set`, for a caller whose own work is done whether or not the config can record it. False when it could not. */
+  record(keyPath: string | string[], value: any): boolean {
     try {
       this.set(keyPath, value);
+      return true;
     } catch (e) {
       if (!(e instanceof ConfigFileError)) throw e;
       warnOnce(`Warning: ${e.message}`);
+      this.unrecorded = true;
+      return false;
     }
   }
 
   /** What the file holds, as it is; the default config when there is no file. */
   private readForChange(): Record<string, any> {
-    if (!fs.existsSync(this.configPath)) return getDefaultConfig();
+    if (this.isMissing()) return getDefaultConfig();
     const refuse = (why: string) => new ConfigFileError(`${this.configPath} ${why}. Fix the file first; nothing was written to it.`);
     let text: string;
     try {
@@ -215,7 +232,7 @@ export class ConfigManager {
     }
 
     // Create default config if it doesn't exist
-    if (!fs.existsSync(this.configPath)) {
+    if (this.isMissing()) {
       const config = getDefaultConfig();
       this.save(config);
     }
