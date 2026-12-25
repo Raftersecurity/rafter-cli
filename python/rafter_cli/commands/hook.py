@@ -529,15 +529,12 @@ def _shell_word(word: str) -> str | None:
 
 def _scan_git_patch(kind: str, git_args: list[str], cwd: str, git_opts: list[str]) -> dict:
     def read_patch() -> str:
-        # surrogateescape: a non-UTF-8 diff is still scanned instead of raising
-        # into the pretool's outer error-handling catch.
-        diff = _scan_budget.run(
-            git_args,
-            capture_output=True, text=True, encoding="utf-8", errors="surrogateescape", cwd=cwd,
-        )
+        from ..utils.git_diff import decode_patch
+
+        diff = _scan_budget.run(git_args, capture_output=True, cwd=cwd)
         if diff.returncode != 0:
-            raise RuntimeError(diff.stderr.strip() or f"git exited {diff.returncode}")
-        return diff.stdout
+            raise RuntimeError(decode_patch(diff.stderr, "replace").strip() or f"git exited {diff.returncode}")
+        return decode_patch(diff.stdout)
 
     return _scan_patch(kind, read_patch, cwd, git_opts)
 

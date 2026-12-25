@@ -29,6 +29,12 @@ def normalize_diff_path(raw: str) -> str:
     return p
 
 
+def decode_patch(raw: bytes, errors: str = "surrogateescape") -> str:
+    """git's output as text. Never ``text=True``: that turns a lone carriage return
+    into a line break, and what follows it no longer starts with ``+``."""
+    return raw.decode("utf-8", errors)
+
+
 def parse_unified_diff_added_lines(patch: str, budget: TimeBudget | None = None) -> list[AddedDiffLine]:
     """Extract added lines from a unified diff. Ignores context and deletions."""
     parser = AddedLineParser()

@@ -2061,20 +2061,19 @@ def _run_git_added_line_scan(
     driver would replace the patch the scan reads (and run a command), so
     neither runs.
     """
-    from ..utils.git_diff import parse_unified_diff_added_lines
+    from ..utils.git_diff import decode_patch, parse_unified_diff_added_lines
     from ..scanners.git_diff_scan import scan_added_diff_lines
 
     report = _diff_mode_report(engine_pref).with_exclusions(scan_cfg)
 
     try:
-        patch = subprocess.run(
+        patch = decode_patch(subprocess.run(
             ["git", "-c", "core.fsmonitor=false", "diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv",
              *diff_args],
             capture_output=True,
-            text=True,
             check=True,
             cwd=git_cwd,
-        ).stdout
+        ).stdout, "replace")
     except subprocess.CalledProcessError:
         print(not_repo_message, file=sys.stderr)
         raise typer.Exit(code=2)
@@ -3043,23 +3042,22 @@ def exec_cmd(
             rev = None
         # Outside a git repo there is nothing staged to scan.
         if rev is not None and rev.returncode == 0:
-            from ..utils.git_diff import parse_unified_diff_added_lines
+            from ..utils.git_diff import decode_patch, parse_unified_diff_added_lines
             from ..scanners.git_diff_scan import scan_added_diff_lines
 
-            # surrogateescape: a non-UTF-8 diff is still scanned, not a crash.
             diff = subprocess.run(
                 ["git", "-c", "core.fsmonitor=false", "diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv",
                  "--cached", "--diff-filter=ACMRT"],
-                capture_output=True, text=True, encoding="utf-8", errors="surrogateescape",
+                capture_output=True,
             )
             if diff.returncode != 0:
                 # A scan that could not run is a scan error (exit 2), never a pass.
-                detail = diff.stderr.strip() or f"git diff exited {diff.returncode}"
+                detail = decode_patch(diff.stderr, "replace").strip() or f"git diff exited {diff.returncode}"
                 print(f"Error: secret scan could not run ({detail}); command blocked", file=sys.stderr)
                 interceptor.log_evaluation(evaluation, "blocked")
                 raise typer.Exit(code=2)
             if diff.stdout.strip():
-                added = parse_unified_diff_added_lines(diff.stdout)
+                added = parse_unified_diff_added_lines(decode_patch(diff.stdout))
                 results = scan_added_diff_lines(added, rev.stdout.strip())
                 total = sum(len(r.matches) for r in results)
                 if results:

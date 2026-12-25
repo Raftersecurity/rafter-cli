@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import tempfile
 
+from ..utils.git_diff import decode_patch
 from ..utils.time_budget import TimeBudget
 
 _WHOLE_TREE = ":/"
@@ -208,12 +209,11 @@ def stage_step_patch(step: dict, budget: TimeBudget | None = None) -> str:
     def git(args: list[str], cwd: str, stdin: str | None = None, env: dict | None = None) -> str:
         r = budget.run(
             ["git", *step["git_opts"], "-c", "core.fsmonitor=false", *args], cwd=cwd, env=env,
-            input=stdin if stdin is not None else "", capture_output=True, text=True,
-            encoding="utf-8", errors="surrogateescape",
+            input=(stdin or "").encode("utf-8", "surrogateescape"), capture_output=True,
         )
         if r.returncode != 0:
-            raise RuntimeError(r.stderr.strip() or f"git exited {r.returncode}")
-        return r.stdout
+            raise RuntimeError(decode_patch(r.stderr, "replace").strip() or f"git exited {r.returncode}")
+        return decode_patch(r.stdout)
 
     directory, specs = step["dir"], step["specs"]
     tmp = None
