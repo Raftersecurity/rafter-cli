@@ -22,10 +22,15 @@ class Repo:
             d.mkdir()
         for tool in ("git", "bash", "sh", "env", "cat", "head"):
             (self.sys / tool).symlink_to(shutil.which(tool))
+        # The real Python may be a file others can change, as on GitHub's runners,
+        # and then the hooks do not run it. This one is ours.
+        own = root / "own python"
+        own.write_text(f"#!/bin/sh\nexec '{sys.executable}' \"$@\"\n")
+        own.chmod(0o755)
         # A console script as pip writes it, in a directory with a space.
         script = root / "it's bin" / "rafter"
         script.parent.mkdir()
-        script.write_text(f"#!{sys.executable}\nfrom rafter_cli.__main__ import app\napp()\n")
+        script.write_text(f"#!{sys.executable}\nimport sys\nsys.executable = {str(own)!r}\nfrom rafter_cli.__main__ import app\napp()\n")
         script.chmod(0o755)
         self.script = script
         self.git("init", "-q", "-b", "main")

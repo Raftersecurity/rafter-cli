@@ -192,16 +192,21 @@ jobs:
           (cd node && corepack enable && corepack prepare pnpm@10 --activate \
             && pnpm install --frozen-lockfile && pnpm run build && npm pack --pack-destination "$RUNNER_TEMP")
           npm install --prefix "$DIR" "$(cygpath -m "$RUNNER_TEMP")"/rafter-security-cli-*.tgz
+          FAILED=0
           for test in git-hooks agent-hook; do
             scripts/test-$test.sh "$DIR/node.exe" \
-              "$(cygpath -m "$DIR")/node_modules/@rafter-security/cli/dist/index.js" || exit 1
+              "$(cygpath -m "$DIR")/node_modules/@rafter-security/cli/dist/index.js" || FAILED=1
           done
+          exit $FAILED
 
       - name: Git hooks and agent hook from the Python package
+        if: ${{ !cancelled() }}
         run: |
           VENV="$(cygpath "$RUNNER_TEMP")/py dir"
           python -m venv "$(cygpath -w "$VENV")"
           "$VENV/Scripts/python.exe" -m pip install ./python
+          FAILED=0
           for test in git-hooks agent-hook; do
-            scripts/test-$test.sh "$VENV/Scripts/rafter.exe" || exit 1
+            scripts/test-$test.sh "$VENV/Scripts/rafter.exe" || FAILED=1
           done
+          exit $FAILED

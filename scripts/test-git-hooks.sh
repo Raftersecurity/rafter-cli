@@ -12,7 +12,7 @@ export GIT_CONFIG_NOSYSTEM=1
 case "$(uname -s)" in
   MINGW*|MSYS*)
     USERPROFILE=$(cygpath -w "$HOME"); export USERPROFILE
-    SHORT=/mingw64/bin:/usr/bin
+    SHORT="$(dirname "$(command -v git)"):/usr/bin"
     ;;
   *)
     SHORT="$WORK/short"; mkdir "$SHORT"

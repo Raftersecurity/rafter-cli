@@ -23,7 +23,13 @@ const run = (cmd: string, args: string[], PATH: string, cwd = repo) =>
     env: { PATH, HOME: path.join(root, "home"), GIT_CONFIG_NOSYSTEM: "1" },
   });
 const git = (...args: string[]) => run("git", args, sys);
-const install = (...args: string[]) => run(process.execPath, [CLI, "agent", "install-hook", ...args], sys);
+/**
+ * Installs as the node at `root/own/node`. The real one may be a file others can
+ * change, as on GitHub's runners, and then the hooks do not run it.
+ */
+const installIn = (cwd: string, ...args: string[]) =>
+  run(process.execPath, ["-r", path.join(root, "own", "as-own.cjs"), CLI, "agent", "install-hook", ...args], sys, cwd);
+const install = (...args: string[]) => installIn(repo, ...args);
 
 function commit(content: string, PATH = sys) {
   fs.writeFileSync(path.join(repo, "f.txt"), content);
@@ -42,6 +48,10 @@ function bin(name: string, script: string): string {
 beforeAll(() => {
   root = fs.mkdtempSync(path.join(os.tmpdir(), "rafter's hook "));
   fs.mkdirSync(path.join(root, "home"));
+  const own = path.join(root, "own");
+  fs.mkdirSync(own);
+  fs.writeFileSync(path.join(own, "node"), `#!/bin/sh\nexec ${shellQuote(process.execPath)} "$@"\n`, { mode: 0o755 });
+  fs.writeFileSync(path.join(own, "as-own.cjs"), `process.execPath = ${JSON.stringify(path.join(own, "node"))};\n`);
   sys = path.join(root, "sys");
   fs.mkdirSync(sys);
   for (const tool of ["git", "bash", "sh", "env", "cat", "head"]) {
@@ -277,7 +287,7 @@ describe("install-hook on an existing hook", () => {
 
   it("installs where git looks when run in a linked worktree", () => {
     git("worktree", "add", "-q", "-b", "wt", `${repo}-wt`);
-    run(process.execPath, [CLI, "agent", "install-hook"], sys, `${repo}-wt`);
+    installIn(`${repo}-wt`);
     expect(fs.existsSync(hook)).toBe(true);
   });
 });
