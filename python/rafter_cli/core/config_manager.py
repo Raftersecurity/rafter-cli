@@ -3,10 +3,10 @@ from __future__ import annotations
 
 import json
 import re as _re
-import sys
 from dataclasses import asdict, fields as _fields
 from pathlib import Path
 
+from .config_keys import drop_invalid_config_values
 from .config_schema import (
     CONFIG_VERSION,
     RafterConfig,
@@ -15,10 +15,6 @@ from .config_schema import (
     get_rafter_dir,
 )
 from .warn_once import warn_once
-
-_VALID_RISK_LEVELS = {"minimal", "moderate", "aggressive"}
-_VALID_COMMAND_MODES = {"allow-all", "approve-dangerous", "deny-list"}
-_VALID_LOG_LEVELS = {"debug", "info", "warn", "error"}
 
 # Config keys whose leaf name names a bearer credential — their values must be
 # masked before the config is shown to a human or handed to an MCP client.
@@ -66,16 +62,21 @@ class ConfigManager:
         try:
             raw = json.loads(self._path.read_text())
             if not isinstance(raw, dict):
-                print("rafter: config file is not a JSON object — using defaults.", file=sys.stderr)
+                warn_once("Warning: config file is not a JSON object — using defaults.")
                 return get_default_config()
-            self._validate_raw_config(raw)
-            config = self._from_dict(raw)
-            return self._migrate(config)
-        except (json.JSONDecodeError, KeyError) as exc:
-            print(f"rafter: malformed config, using defaults: {exc}", file=sys.stderr)
-            return get_default_config()
+            raw = self._snake_case_keys(raw)
+            for key in ("version", "initialized"):
+                if key in raw and not isinstance(raw[key], str):
+                    if raw[key] is not None:
+                        warn_once(f'Warning: config "{key}" must be a string — using default.')
+                    del raw[key]
+            drop_invalid_config_values(raw)
+            return self._migrate(self._from_dict(raw))
         except OSError as exc:
-            print(f"rafter: cannot read config, using defaults: {exc}", file=sys.stderr)
+            warn_once(f"rafter: cannot read config, using defaults: {exc}")
+            return get_default_config()
+        except Exception as exc:
+            warn_once(f"rafter: malformed config, using defaults: {exc}")
             return get_default_config()
 
     def save(self, config: RafterConfig) -> None:
@@ -179,100 +180,6 @@ class ConfigManager:
             policy.require_approval = fixed
             self.save(config)
         return config
-
-    @staticmethod
-    def _validate_raw_config(raw: dict) -> None:
-        """Validate a raw config dict in-place, warning and fixing invalid fields."""
-        defaults = get_default_config()
-
-        if "version" in raw and not isinstance(raw["version"], str):
-            print('rafter: config "version" must be a string — using default.', file=sys.stderr)
-            raw["version"] = defaults.version
-
-        agent = raw.get("agent")
-        if not isinstance(agent, dict):
-            return
-
-        # risk_level / riskLevel
-        rl = agent.get("riskLevel", agent.get("risk_level"))
-        if rl is not None and rl not in _VALID_RISK_LEVELS:
-            print(f'rafter: config "agent.riskLevel" must be one of: {", ".join(sorted(_VALID_RISK_LEVELS))} — using default.', file=sys.stderr)
-            agent.pop("riskLevel", None)
-            agent.pop("risk_level", None)
-
-        # commandPolicy / command_policy
-        cp = agent.get("commandPolicy") or agent.get("command_policy")
-        if isinstance(cp, dict):
-            if "mode" in cp and cp["mode"] not in _VALID_COMMAND_MODES:
-                print(f'rafter: config "commandPolicy.mode" must be one of: {", ".join(sorted(_VALID_COMMAND_MODES))} — using default.', file=sys.stderr)
-                del cp["mode"]
-            for key in ("blockedPatterns", "blocked_patterns"):
-                if key in cp and (not isinstance(cp[key], list) or not all(isinstance(v, str) for v in cp[key])):
-                    print(f'rafter: config "commandPolicy.{key}" must be an array of strings — using default.', file=sys.stderr)
-                    del cp[key]
-            for key in ("requireApproval", "require_approval"):
-                if key in cp and (not isinstance(cp[key], list) or not all(isinstance(v, str) for v in cp[key])):
-                    print(f'rafter: config "commandPolicy.{key}" must be an array of strings — using default.', file=sys.stderr)
-                    del cp[key]
-            # Every sibling key is validated; this one was added to node's
-            # validator and not to python's. A bare STRING is the shape
-            # `rafter agent config set agent.commandPolicy.allowedPatterns
-            # '^git status'` actually writes — json.loads fails, the raw string
-            # is stored — and python then iterates its CHARACTERS, so the first
-            # one, "^", matches every command and the allowlist allows
-            # everything. Node warned and fell back to []; python did not.
-            for key in ("allowedPatterns", "allowed_patterns"):
-                if key in cp and (not isinstance(cp[key], list) or not all(isinstance(v, str) for v in cp[key])):
-                    print(f'rafter: config "commandPolicy.{key}" must be an array of strings — using default.', file=sys.stderr)
-                    del cp[key]
-            for key in ("allowProjectOverride", "allow_project_override"):
-                if key in cp and not isinstance(cp[key], bool):
-                    print(f'rafter: config "commandPolicy.{key}" must be a boolean — ignoring (project policies cannot loosen command policy).', file=sys.stderr)
-                    del cp[key]
-
-        # audit
-        audit = agent.get("audit")
-        if isinstance(audit, dict):
-            rd = audit.get("retentionDays", audit.get("retention_days"))
-            if rd is not None and not isinstance(rd, (int, float)):
-                print('rafter: config "audit.retentionDays" must be a number — using default.', file=sys.stderr)
-                audit.pop("retentionDays", None)
-                audit.pop("retention_days", None)
-            ll = audit.get("logLevel", audit.get("log_level"))
-            if ll is not None and ll not in _VALID_LOG_LEVELS:
-                print(f'rafter: config "audit.logLevel" must be one of: {", ".join(sorted(_VALID_LOG_LEVELS))} — using default.', file=sys.stderr)
-                audit.pop("logLevel", None)
-                audit.pop("log_level", None)
-
-        # scan.customPatterns — validate regex compilation
-        scan = agent.get("scan")
-        if isinstance(scan, dict):
-            for key in ("excludePaths", "exclude_paths"):
-                if key in scan and (not isinstance(scan[key], list) or not all(isinstance(v, str) for v in scan[key])):
-                    print(f'rafter: config "scan.{key}" must be an array of strings — using default.', file=sys.stderr)
-                    del scan[key]
-            for key in ("customPatterns", "custom_patterns"):
-                if key in scan and isinstance(scan[key], list):
-                    valid = []
-                    for p in scan[key]:
-                        if not isinstance(p, dict) or not isinstance(p.get("name"), str) or not p.get("name") or not isinstance(p.get("regex"), str) or not p.get("regex"):
-                            print(f'rafter: skipping malformed scan.customPatterns entry — must have name and regex.', file=sys.stderr)
-                            continue
-                        try:
-                            _re.compile(p["regex"])
-                        except _re.error as exc:
-                            print(f'rafter: skipping custom pattern {p["name"]!r} — invalid regex: {exc}', file=sys.stderr)
-                            continue
-                        valid.append(p)
-                    scan[key] = valid
-            for key in ("autoUpdateBetterleaks", "auto_update_betterleaks"):
-                if key in scan and not isinstance(scan[key], bool):
-                    print(f'rafter: config "scan.{key}" must be a boolean — using default.', file=sys.stderr)
-                    del scan[key]
-            for key in ("plusRequiresApproval", "plus_requires_approval"):
-                if key in scan and not isinstance(scan[key], bool):
-                    print(f'rafter: config "scan.{key}" must be a boolean — using default.', file=sys.stderr)
-                    del scan[key]
 
     # ------------------------------------------------------------------
     # Policy-merged config
@@ -380,15 +287,28 @@ class ConfigManager:
         return _re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", name).lower()
 
     @classmethod
-    def _pick_fields(cls, dc_class: type, raw: dict) -> dict:
-        """Filter and remap a dict to only valid dataclass fields, handling camelCase."""
-        valid = {f.name for f in _fields(dc_class)}
+    def _snake_case_keys(cls, value):
+        """Rename the camelCase keys the Node CLI writes. Where both spellings
+        exist the camelCase one wins, as in Node. Component IDs under
+        ``agent.components`` are data, not field names, and stay as they are."""
+        if isinstance(value, list):
+            return [cls._snake_case_keys(v) for v in value]
+        if not isinstance(value, dict):
+            return value
+        renamed = {cls._camel_to_snake(k) for k in value if cls._camel_to_snake(k) != k}
         out: dict = {}
-        for k, v in raw.items():
+        for k, v in value.items():
             snake = cls._camel_to_snake(k)
-            if snake in valid:
-                out[snake] = v
+            if snake == k and k in renamed:
+                continue
+            out[snake] = v if snake == "components" else cls._snake_case_keys(v)
         return out
+
+    @staticmethod
+    def _pick_fields(dc_class: type, raw: dict) -> dict:
+        """Filter a dict to the fields of a dataclass."""
+        valid = {f.name for f in _fields(dc_class)}
+        return {k: v for k, v in raw.items() if k in valid}
 
     @classmethod
     def _from_dict(cls, d: dict) -> RafterConfig:
@@ -407,47 +327,40 @@ class ConfigManager:
             UsageConfig,
         )
 
+        d = cls._snake_case_keys(d)
         backend = BackendConfig(**cls._pick_fields(BackendConfig, d.get("backend") or {}))
 
         agent_raw = d.get("agent") or {}
+
+        def section(dc_class: type, name: str, raw: dict = agent_raw):
+            return dc_class(**cls._pick_fields(dc_class, raw.get(name) or {}))
+
         envs_raw = agent_raw.get("environments") or {}
+        scan_raw = agent_raw.get("scan") or {}
         agent = AgentConfig(
-            risk_level=agent_raw.get("riskLevel", agent_raw.get("risk_level", "moderate")),
+            risk_level=agent_raw.get("risk_level") or "moderate",
             environments=EnvironmentsConfig(
-                openclaw=EnvironmentConfig(**cls._pick_fields(EnvironmentConfig, envs_raw.get("openclaw") or {})),
-                claude_code=EnvironmentConfig(**cls._pick_fields(EnvironmentConfig, envs_raw.get("claudeCode") or envs_raw.get("claude_code") or {})),
-                codex=EnvironmentConfig(**cls._pick_fields(EnvironmentConfig, envs_raw.get("codex") or {})),
+                openclaw=section(EnvironmentConfig, "openclaw", envs_raw),
+                claude_code=section(EnvironmentConfig, "claude_code", envs_raw),
+                codex=section(EnvironmentConfig, "codex", envs_raw),
             ),
-            command_policy=CommandPolicyConfig(**cls._pick_fields(CommandPolicyConfig, agent_raw.get("commandPolicy") or agent_raw.get("command_policy") or {})),
-            output_filtering=OutputFilteringConfig(**cls._pick_fields(OutputFilteringConfig, agent_raw.get("outputFiltering") or agent_raw.get("output_filtering") or {})),
-            audit=AuditConfig(**cls._pick_fields(AuditConfig, agent_raw.get("audit") or {})),
-            notifications=NotificationsConfig(**cls._pick_fields(NotificationsConfig, agent_raw.get("notifications") or {})),
+            command_policy=section(CommandPolicyConfig, "command_policy"),
+            output_filtering=section(OutputFilteringConfig, "output_filtering"),
+            audit=section(AuditConfig, "audit"),
+            notifications=section(NotificationsConfig, "notifications"),
             scan=ScanConfig(
-                exclude_paths=(agent_raw.get("scan") or {}).get("exclude_paths", (agent_raw.get("scan") or {}).get("excludePaths", [])),
+                exclude_paths=scan_raw.get("exclude_paths") or [],
                 custom_patterns=[
                     ScanCustomPattern(**cls._pick_fields(ScanCustomPattern, p))
-                    for p in (agent_raw.get("scan") or {}).get("custom_patterns", (agent_raw.get("scan") or {}).get("customPatterns", []))
+                    for p in scan_raw.get("custom_patterns") or []
                 ],
-                ignore=cls._parse_ignore_rules((agent_raw.get("scan") or {}).get("ignore", [])),
-                auto_update_betterleaks=bool(
-                    (agent_raw.get("scan") or {}).get(
-                        "auto_update_betterleaks",
-                        (agent_raw.get("scan") or {}).get("autoUpdateBetterleaks", True),
-                    )
-                ),
+                ignore=cls._parse_ignore_rules(scan_raw.get("ignore")),
+                auto_update_betterleaks=scan_raw.get("auto_update_betterleaks") is not False,
                 plus_requires_approval=cls._plus_requires_approval(d, agent_raw),
             ),
-            hooks=HooksConfig(
-                enabled=(agent_raw.get("hooks") or {}).get("enabled"),
-                secret_scan=(agent_raw.get("hooks") or {}).get(
-                    "secret_scan", (agent_raw.get("hooks") or {}).get("secretScan")
-                ),
-                command_policy=(agent_raw.get("hooks") or {}).get(
-                    "command_policy", (agent_raw.get("hooks") or {}).get("commandPolicy")
-                ),
-            ),
+            hooks=section(HooksConfig, "hooks"),
             components=agent_raw.get("components") or {},
-            usage=UsageConfig(**cls._pick_fields(UsageConfig, agent_raw.get("usage") or {})),
+            usage=section(UsageConfig, "usage"),
         )
 
         return RafterConfig(
@@ -463,9 +376,8 @@ class ConfigManager:
         global config, and Node releases through 0.13.0 wrote it there. Either
         place turns the gate on; saving keeps only the ``agent.scan`` one."""
         return any(
-            isinstance(scan, dict) and scan.get(key) is True
+            isinstance(scan, dict) and scan.get("plus_requires_approval") is True
             for scan in (d.get("scan"), agent_raw.get("scan"))
-            for key in ("plusRequiresApproval", "plus_requires_approval")
         )
 
     @staticmethod

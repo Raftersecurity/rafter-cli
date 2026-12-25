@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - An unknown key in any section or list entry of `.rafter.yml` now gets a warning on stderr, with a suggestion when a known key is close or belongs in another section: `Unknown policy key "scan.exclude_path" — ignoring. Did you mean "scan.exclude_paths"?`. Only unknown top-level and `docs` keys were reported before. Each policy warning prints once per run. Results and exit codes are the same. Both Node and Python.
 
+### Fixed
+
+- A hand-written `~/.rafter/config.json` may hold any subset of the settings. In the Node CLI, one with part of `agent.commandPolicy` made the PreToolUse hook deny every command (`policy.blockedPatterns is not iterable`), and one without `agent.audit` wrote no audit log. Python stopped on a section of the wrong type. Now a missing or `null` value gets its default, and a value of the wrong type gets its default and a warning, the same in both CLIs.
+
 ## [0.13.2] - Unreleased
 
 ### Changed

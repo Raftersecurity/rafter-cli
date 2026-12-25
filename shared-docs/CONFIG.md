@@ -88,6 +88,11 @@ Everything in the policy file, plus: `backend.{apiKey,endpoint}`,
 `agent.outputFiltering.*`, `agent.notifications.*`, and **`agent.hooks.*`** (the
 hook off-switch). Global JSON uses `camelCase`.
 
+The file may hold any subset of these. A missing or `null` section or value gets its
+default. One of the wrong type gets its default and a warning on stderr:
+`Warning: config "agent.audit" must be an object — using default.` In
+`agent.scan.customPatterns` and `agent.scan.ignore`, only the unusable entries are skipped.
+
 ---
 
 ## Toggle matrix — what you can turn on/off, and where it is honored
