@@ -117,6 +117,10 @@ def main():
         Path(bin_dir, "sleep").write_text("#!/bin/sh\n")
         Path(bin_dir, "sleep").chmod(0o755)
         fast = {**poll, "PATH": f"{bin_dir}:{os.environ['PATH']}"}
+        REPLY["get"] = [{"status": "##[stop-commands]x"}, {"status": "completed"}]
+        _, log, _ = run("Wait for scan completion", **fast)
+        check("a polled status cannot carry an old-style log command",
+              "Scan status: # #[stop-commands]x (poll 1" in log and "##[" not in log, log)
         REPLY["get"] = [{"status": "queued\n::error::forged\r\x1b[2J"}, {"status": "completed"}]
         code, log, out = run("Wait for scan completion", **fast)
         check("a polled status is logged on one line without control characters",
@@ -140,6 +144,26 @@ def main():
     code, log, out = run("Fetch results", **results)
     check("a failed scan with no findings list is failed, not unreadable",
           code == 1 and "failed: The clone broke." in log and "status=failed" in out, log)
+
+    REPLY["get"] = {"status": "failed", "error": "50% done%0A###[error]x"}
+    _, log, _ = run("Fetch results", **results)
+    check("server text in an annotation is shown as it was sent, on one line",
+          "failed: 50%25 done%250A## #[error]x\n" in log, log)
+
+    REPLY["get"] = {"status": "completed", "vulnerabilities": [], "partial": True, "missing_scanners": ["a%0Ab"]}
+    _, log, out = run("Fetch results", **results)
+    check("a step output keeps its text and only the annotation is encoded",
+          "missing_scanners=a%0Ab\n" in out and "(a%250Ab)" in log, log + out)
+
+    for state in ("processing", "cancelled", "FAILED", "comp\nleted", ""):
+        REPLY["get"] = {"status": state, "vulnerabilities": []}
+        code, log, out = run("Fetch results", **results)
+        check(f"a report with status {state!r} is not a finished result",
+              code == 1 and "status=unreadable" in out and "_count=" not in out
+              and f"has status '{state}'".replace("\n", "") in log, f"exit {code}\n{log}\n{out}")
+    REPLY["get"] = {"vulnerabilities": []}
+    code, log, out = run("Fetch results", **results)
+    check("a report without a status is counted", code == 0 and "findings_count=0" in out, log)
 
     clean = json.dumps({"status": "completed", "vulnerabilities": []})
     for label, body in (("an empty report", ""), ("two reports in one body", clean + clean)):

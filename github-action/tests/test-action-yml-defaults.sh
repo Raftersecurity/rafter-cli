@@ -162,10 +162,18 @@ fi
 #     ::stop-commands:: / fabricated ::error:: annotations.
 sanitized=$(grep -c 'rafter_clean [0-9]' "$ACTION_YML" || true)
 inline=$(grep -cF 'cut -c1-' "$ACTION_YML" || true)
-if [ "$sanitized" -ge 12 ] && [ "$inline" -eq 0 ]; then
+if [ "$sanitized" -ge 13 ] && [ "$inline" -eq 0 ]; then
   echo "PASS: server-controlled text cleaned and capped at ${sanitized} sites"
 else
-  echo "FAIL: expected >=12 rafter_clean sites and no inline copy, found ${sanitized} and ${inline}"
+  echo "FAIL: expected >=13 rafter_clean sites and no inline copy, found ${sanitized} and ${inline}"
+  failures=$((failures+1))
+fi
+raw_notes=$(grep -cE 'echo "::[a-z]+::.*(rafter_clean|\$\{?(BODY|ERROR|LAST_ERROR|last|REASON|STATE|SNIPPET|MISSING))' "$ACTION_YML" || true)
+said=$(grep -c 'rafter_say [a-z]' "$ACTION_YML" || true)
+if [ "$raw_notes" -eq 0 ] && [ "$said" -ge 18 ]; then
+  echo "PASS: annotations with server text go through rafter_say (${said} sites)"
+else
+  echo "FAIL: ${raw_notes} annotations print server text without rafter_say (${said} sites use it, need >=18)"
   failures=$((failures+1))
 fi
 

@@ -11,9 +11,18 @@
 # rafter_clean MAX_CHARS < TEXT
 #
 # Server text for one log line. A newline in it would start a line of its own,
-# so every control character goes.
+# so every control character goes. The runner reads `##[name]` anywhere in a
+# line as a command, so that is broken up.
 rafter_clean() {
-  LC_ALL=C tr -d '\000-\037\177' | cut -c1-"$1"
+  LC_ALL=C tr -d '\000-\037\177' | LC_ALL=C sed 's/##\[/# #[/g' | cut -c1-"$1"
+}
+
+# rafter_say LEVEL MESSAGE
+#
+# Prints an annotation. The runner decodes %0A, %0D and %25 in one, so a % in
+# the message is encoded here and nowhere else.
+rafter_say() {
+  printf '::%s::%s\n' "$1" "${2//[%]/%25}"
 }
 
 # rafter_fit_report MAX_CHARS < MARKDOWN
