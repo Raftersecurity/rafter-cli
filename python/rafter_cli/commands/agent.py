@@ -3352,7 +3352,7 @@ def _warn_if_hooks_path_elsewhere(hooks_dir: Path, hook_name: str) -> None:
     # Runs the hook just installed, so it works without rafter on PATH, and does
     # nothing for people who share the file but have not installed the hook.
     command = f'h="$(git rev-parse --git-common-dir)/hooks/{hook_name}"; [ ! -x "$h" ] || "$h" "$@"'
-    print(
+    rprint(
         fmt.warning(f"git runs this repository's hooks from {active} (core.hooksPath), so this hook will not run"),
         file=sys.stderr,
     )
