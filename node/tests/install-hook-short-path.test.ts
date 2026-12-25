@@ -130,6 +130,13 @@ describe("git hooks without rafter or node on PATH", () => {
       expect(git("push", "-q", `${repo}.git`, "later").status).toBe(1);
     });
 
+    it("by URL, with what only another remote has", () => {
+      secret();
+      git("push", "-q", "--no-verify", "origin", "main");
+      git("init", "-q", "--bare", `${repo}-public.git`);
+      expect(git("push", "-q", `${repo}-public.git`, "main").status).toBe(1);
+    });
+
     it("a branch that is not checked out, alone or with others", () => {
       git("checkout", "-qb", "a");
       secret();

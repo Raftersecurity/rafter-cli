@@ -121,6 +121,9 @@ def test_push_scans_what_is_pushed_not_what_is_checked_out(repo):
     repo.git("push", "-q", "--no-verify", "origin", "own-root")
     add("l", "l\n")
     assert repo.git("push", "-q", f"{repo.dir}.git", "own-root:later").returncode == 0
+    # What only another remote has is new to this one.
+    repo.git("init", "-q", "--bare", f"{repo.dir}-public.git")
+    assert repo.git("push", "-q", f"{repo.dir}-public.git", "own-root").returncode == 1
 
     bare = f"{repo.dir}-bare.git"
     repo.git("clone", "-q", "--bare", str(repo.dir), bare)

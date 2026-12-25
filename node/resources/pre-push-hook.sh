@@ -122,9 +122,14 @@ FOUND_SECRETS=0
 UNFINISHED=0
 
 # What the remote has, as far as earlier fetches know. A push to a URL has no
-# remote of its own, so there everything any remote has counts.
-KNOWN="--remotes=$1"
-git config --get "remote.$1.url" > /dev/null 2>&1 || KNOWN=--remotes
+# remote of its own: then the remotes with that URL count, and with none the whole
+# history is scanned.
+KNOWN=()
+while read -r name; do
+    if [ "$name" = "$1" ] || [ "$(git remote get-url "$name" 2>/dev/null)" = "$2" ]; then
+        KNOWN+=("--remotes=$name")
+    fi
+done < <(git remote)
 
 # Set RANGE to what a ref sends: from the last commit the remote has to the
 # pushed one, whatever is checked out. Empty when there is nothing new. A branch
@@ -136,7 +141,7 @@ find_range() {
     # Unknown when someone else moved the remote branch: then only what earlier
     # fetches show the remote to have is left out.
     old=$(git rev-parse -q --verify "$2^{commit}" 2>/dev/null) || old=
-    commits=$(git rev-list --topo-order --reverse "$tip" --not ${old:+"$old"} "$KNOWN") || return 1
+    commits=$(git rev-list --topo-order --reverse "$tip" --not ${old:+"$old"} ${KNOWN[@]+"${KNOWN[@]}"}) || return 1
     [ -n "$commits" ] || return 0
     first=${commits%%$'\n'*}
     old=$(git rev-parse -q --verify "$first^" 2>/dev/null) || old=$(git hash-object -t tree --stdin < /dev/null) || return 1
