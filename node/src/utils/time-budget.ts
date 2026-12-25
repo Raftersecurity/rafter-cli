@@ -1,3 +1,20 @@
+import vm from "vm";
+
+/**
+ * Run `work`, but no longer than `ms`, whatever it is doing: V8 stops even a
+ * regular expression that is still matching. Undefined when it was stopped.
+ */
+export function atMost<T>(ms: number, work: () => T): T | undefined {
+  let result: T | undefined;
+  try {
+    vm.runInNewContext("run()", { run: () => { result = work(); } }, { timeout: Math.max(1, Math.floor(ms)) });
+    return result;
+  } catch (error: any) {
+    if (error?.code === "ERR_SCRIPT_EXECUTION_TIMEOUT") return undefined;
+    throw error;
+  }
+}
+
 /** Thrown when a scan's time is up. `partial` holds what it had found by then. */
 export class TimeUp extends Error {
   partial: unknown[] = [];

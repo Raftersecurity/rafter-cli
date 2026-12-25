@@ -24,6 +24,20 @@ export function readableText(text: string): string {
   return stretches.join("\n");
 }
 
+const PART = 65_536;
+/** Longer than any token a pattern can match, so none is lost between two parts. */
+const OVERLAP = 8_192;
+
+/** Scan a very long line in parts, so the budget is checked between them. */
+function scanParts(scanner: RegexScanner, text: string, line: number, budget?: TimeBudget): ScanResult["matches"] {
+  if (!budget || text.length <= PART) return scanner.scanLine(text, line, budget);
+  const found = new Map<string, ScanResult["matches"][number]>();
+  for (let start = 0; start < text.length; start += PART - OVERLAP) {
+    for (const m of scanner.scanLine(text.slice(start, start + PART), line, budget)) found.set(`${m.pattern.name}\0${m.match}`, m);
+  }
+  return [...found.values()];
+}
+
 export function scanAddedDiffLines(
   addedLines: AddedDiffLine[],
   repoRoot: string,
@@ -39,7 +53,7 @@ export function scanAddedDiffLines(
 
   try {
     for (const { file, line, text } of addedLines) {
-      const matches = scanner.scanLine(readableText(text), line, budget);
+      const matches = scanParts(scanner, readableText(text), line, budget);
       if (matches.length === 0) continue;
       const absPath = path.resolve(repoRoot, file);
       const existing = byFile.get(absPath) ?? [];

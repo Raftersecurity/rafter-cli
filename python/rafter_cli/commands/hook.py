@@ -14,7 +14,7 @@ from pathlib import Path
 
 import typer
 
-from ..utils.time_budget import TimeBudget, TimeUp
+from ..utils.time_budget import OutOfTime, TimeBudget, TimeUp, at_most, can_interrupt
 from ..core.audit_logger import AuditLogger
 from ..core.risk_rules import modifies_rafter_security_config
 from ..core.command_interceptor import CommandInterceptor
@@ -811,9 +811,21 @@ def pretool(
 ):
     """PreToolUse hook handler. Reads tool input JSON from stdin, writes decision to stdout."""
     global _scan_budget
-    _scan_budget = TimeBudget(time.monotonic() - _STARTUP_S + _scan_budget_ms() / 1000)
+    start = time.monotonic() - _STARTUP_S
+    _scan_budget = TimeBudget(start + _scan_budget_ms() / 1000)
+    raw = ""
     try:
-        decision = decide_pretool(_read_stdin(), format)
+        # The scans keep their own time and report what they had found. This limit
+        # holds for everything else, such as rating a very long command.
+        end = max(start + _scan_budget_ms() / 1000 + 0.3, time.monotonic() + 0.5)
+        with at_most(end - time.monotonic()):
+            raw = _read_stdin()
+            if can_interrupt() or not _may_take_long(raw):
+                decision = decide_pretool(raw, format)
+            else:
+                decision = _decide_in_child(raw, format, end)
+    except OutOfTime:
+        decision = _out_of_time(raw, format)
     except Exception as exc:
         decision = _deny_on_error(exc)
     finally:
@@ -828,6 +840,52 @@ def pretool(
         run_hook_auto_update()
     except Exception:
         pass  # the decision is written; exiting non-zero now would make the agent ignore it
+
+
+def _may_take_long(raw: str) -> bool:
+    return len(raw) > 10_000 or bool(re.search(r"git|commit", re.sub(r"[\"'\\]", "", raw)))
+
+
+def _decide_in_child(raw: str, fmt: str, end: float) -> dict:
+    """``decide_pretool`` in a process of its own, stopped at ``end``. For Windows:
+    a thread could not answer in time, since a regular expression lets no other
+    thread run while it matches."""
+    left = end - time.monotonic()
+    # The scans inside stop earlier, so that what they found is still reported.
+    scan = max(0.1, left - _STARTUP_S - 0.3)
+    code = "import sys; from rafter_cli.commands.hook import _child_main; _child_main(sys.argv[1], float(sys.argv[2]))"
+    try:
+        # -P: a package of the same name in the current directory is not ours.
+        r = subprocess.run(
+            [sys.executable, "-P", "-c", code, fmt, str(scan)], input=json.dumps(raw).encode("ascii"),
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=max(0.1, left),
+        )
+    except subprocess.TimeoutExpired:
+        raise OutOfTime() from None
+    if r.returncode != 0:
+        raise RuntimeError(f"the check stopped with exit code {r.returncode}")
+    return json.loads(r.stdout)
+
+
+def _child_main(fmt: str, scan_seconds: float) -> None:
+    global _scan_budget
+    _scan_budget = TimeBudget(time.monotonic() + scan_seconds)
+    decision = decide_pretool(json.loads(sys.stdin.buffer.read()), fmt)
+    sys.stdout.buffer.write(json.dumps(decision).encode("ascii"))
+
+
+def _out_of_time(raw: str, fmt: str) -> dict:
+    try:
+        ask = _claude_can_ask(json.loads(raw), fmt)
+    except (ValueError, AttributeError):
+        ask = False
+    return {
+        "decision": "deny",
+        "approval": True,
+        "ask": ask,
+        "reason": f"Rafter: not fully checked. This call is too large to check in the {_scan_budget_ms() / 1000:g} seconds "
+        "the hook has. Split it into smaller calls.",
+    }
 
 
 def decide_pretool(raw: str, fmt: str) -> dict:

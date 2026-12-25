@@ -13,7 +13,7 @@ import { shellQuote } from "../agent/exec.js";
 import { runHookAutoUpdate } from "../agent/auto-update.js";
 import { scanAddedDiffLines } from "../../scanners/git-diff-scan.js";
 import { parseUnifiedDiffAddedLines, gitDiffMaxBuffer } from "../../utils/git-diff.js";
-import { TimeBudget, TimeUp } from "../../utils/time-budget.js";
+import { atMost, TimeBudget, TimeUp } from "../../utils/time-budget.js";
 import { stageStepPatch, stageSteps } from "./would-stage.js";
 import type { ScanIgnoreRule } from "../../core/config-schema.js";
 import { execFileSync, ExecSyncOptionsWithStringEncoding } from "child_process";
@@ -141,7 +141,11 @@ export function createHookPretoolCommand(): Command {
       const format = (opts.format || "claude") as HookFormat;
       let decision: HookDecision;
       try {
-        decision = decidePretool(await readStdin(), format);
+        const input = await readStdin();
+        // The scans keep their own time and report what they had found. This limit
+        // holds for everything else, such as rating a very long command.
+        const left = Math.max(500, SCAN_BUDGET_MS + 300 - process.uptime() * 1000);
+        decision = atMost(left, () => decidePretool(input, format)) ?? outOfTime(input, format);
       } catch (e) {
         decision = denyOnError(e);
       }
@@ -159,6 +163,18 @@ export function createHookPretoolCommand(): Command {
  * safe. Conditions the loaders already handle (a malformed .rafter.yml warns
  * and falls back to defaults) never throw, so they do not reach this.
  */
+function outOfTime(input: string, format: HookFormat): HookDecision {
+  let ask = false;
+  try { ask = claudeCanAsk(JSON.parse(input), format); } catch { /* deny */ }
+  return {
+    decision: "deny",
+    approval: true,
+    ask,
+    reason: `Rafter: not fully checked. This call is too large to check in the ${SCAN_BUDGET_MS / 1000} seconds the hook has. ` +
+      "Split it into smaller calls.",
+  };
+}
+
 export function decidePretool(input: string, format: HookFormat): HookDecision {
   let raw: Record<string, any>;
   try {

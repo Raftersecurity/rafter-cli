@@ -24,6 +24,22 @@ def readable_text(text: str) -> str:
     return "\n".join(stretches)
 
 
+_PART = 65_536
+# Longer than any token a pattern can match, so none is lost between two parts.
+_OVERLAP = 8_192
+
+
+def _scan_parts(scanner: RegexScanner, text: str, line: int, budget: TimeBudget | None) -> list:
+    """Scan a very long line in parts, so the budget is checked between them."""
+    if budget is None or len(text) <= _PART:
+        return scanner.scan_line(text, line, budget)
+    found: dict = {}
+    for start in range(0, len(text), _PART - _OVERLAP):
+        for m in scanner.scan_line(text[start:start + _PART], line, budget):
+            found[(m.pattern.name, m.match)] = m
+    return list(found.values())
+
+
 def scan_added_diff_lines(
     added_lines: list[AddedDiffLine],
     repo_root: str,
@@ -42,7 +58,7 @@ def scan_added_diff_lines(
 
     try:
         for entry in added_lines:
-            matches = scanner.scan_line(readable_text(entry.text), entry.line, budget)
+            matches = _scan_parts(scanner, readable_text(entry.text), entry.line, budget)
             if matches:
                 by_file.setdefault(os.path.join(repo_root, entry.file), []).extend(matches)
     except TimeUp as exc:

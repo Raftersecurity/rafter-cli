@@ -63,7 +63,7 @@ export const DEFAULT_SECRET_PATTERNS: Pattern[] = [
   },
   {
     name: "Google OAuth",
-    regex: "[0-9]+-[0-9A-Za-z_]{32}\\.apps\\.googleusercontent\\.com",
+    regex: "(?<![0-9])[0-9]+-[0-9A-Za-z_]{32}\\.apps\\.googleusercontent\\.com",
     severity: "critical",
     description: "Google OAuth Client ID detected"
   },
@@ -171,7 +171,7 @@ export const DEFAULT_SECRET_PATTERNS: Pattern[] = [
   // Database connection strings
   {
     name: "Database Connection String",
-    regex: "(?i)(postgres|mysql|mongodb)://[^\\s:@]+:[^\\s@]+@[^\\s]+",
+    regex: "(?i)(postgres|mysql|mongodb)://[^\\s:@]{1,256}:[^\\s@]{1,512}@[^\\s]+",
     severity: "critical",
     description: "Database connection string with credentials detected"
   },

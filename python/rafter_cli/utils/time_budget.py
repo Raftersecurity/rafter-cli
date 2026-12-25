@@ -1,8 +1,40 @@
 """How long a scan may still run. Twin of node/src/utils/time-budget.ts."""
 from __future__ import annotations
 
+import contextlib
+import signal
 import subprocess
+import threading
 import time
+
+
+class OutOfTime(BaseException):
+    """``at_most`` stopped the work. Not an Exception, so no handler inside takes it for an error of its own."""
+
+
+def can_interrupt() -> bool:
+    """Whether ``at_most`` can stop work here. Windows has no SIGALRM."""
+    return hasattr(signal, "setitimer")
+
+
+@contextlib.contextmanager
+def at_most(seconds: float):
+    """Stop the block after ``seconds``, whatever it is doing: Python's regular
+    expressions look for signals while they match."""
+    if not can_interrupt() or threading.current_thread() is not threading.main_thread():
+        yield
+        return
+
+    def stop(_signum, _frame):
+        raise OutOfTime()
+
+    previous = signal.signal(signal.SIGALRM, stop)
+    signal.setitimer(signal.ITIMER_REAL, max(0.001, seconds))
+    try:
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
 
 
 class TimeUp(Exception):

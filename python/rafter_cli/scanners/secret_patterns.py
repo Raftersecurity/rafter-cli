@@ -60,7 +60,7 @@ DEFAULT_SECRET_PATTERNS: list[Pattern] = [
     ),
     Pattern(
         name="Google OAuth",
-        regex=r"[0-9]+-[0-9A-Za-z_]{32}\.apps\.googleusercontent\.com",
+        regex=r"(?<![0-9])[0-9]+-[0-9A-Za-z_]{32}\.apps\.googleusercontent\.com",
         severity="critical",
         description="Google OAuth Client ID detected",
     ),
@@ -160,7 +160,7 @@ DEFAULT_SECRET_PATTERNS: list[Pattern] = [
     # Database
     Pattern(
         name="Database Connection String",
-        regex=r"(?i)(postgres|mysql|mongodb)://[^\s:@]+:[^\s@]+@[^\s]+",
+        regex=r"(?i)(postgres|mysql|mongodb)://[^\s:@]{1,256}:[^\s@]{1,512}@[^\s]+",
         severity="critical",
         description="Database connection string with credentials detected",
     ),
