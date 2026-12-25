@@ -10,14 +10,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Before rafter changes or deletes a file of yours, it keeps a copy in `~/.rafter/backups/` (the last 10 per file) and says where. Both Node and Python.
-- Changes to your files are written to a temporary file and renamed into place, keeping the file's mode and any symlink to it. Comments in YAML files are kept. Both Node and Python.
-- A file that cannot be read, has an unexpected shape, is read-only, or is a symlink leading out of its project is left as it is and named. Both Node and Python.
-- Python: files, git output and the output of other tools are read and written as UTF-8, whatever the system's encoding.
-- Python: policy, ignore, pattern and JSON config files may start with a byte order mark. A policy, ignore or pattern file with a byte that is not UTF-8 is still applied, with a warning.
-- Python: `rafter agent init` keeps the line endings, byte order mark and other bytes of the instruction files it adds to, and writes the JSON and YAML configs with `\n` line endings, as Node does.
-- `rafter agent init`, `agent enable` and `agent disable` leave a config file of another tool as it is when they cannot read it, and say so. Both Node and Python.
+- Changes to your files are written to a temporary file and renamed into place, keeping the file's mode and any symlink to it. Both Node and Python.
+- A file that cannot be read, is not UTF-8, holds a value of an unexpected type, is read-only, or is a symlink leading out of its project is left as it is and named. Both Node and Python.
+- `rafter agent init` exits 1 and names what is not installed when it left a config file as it was. Both Node and Python.
+- YAML configs (`.aider.conf.yml`, `~/.hermes/config.yaml`) are edited line by line, so comments, anchors and order stay. Where that is not possible the file is left as it is and the lines to add are printed. Both Node and Python.
+- The `suppress_finding` tool keeps the comments in `.rafter.yml`, and says why when it cannot change the file. Both Node and Python.
 - JSON config, pattern, baseline and piped input files may start with a byte order mark. Both Node and Python.
-- The `suppress_finding` tool leaves a `.rafter.yml` it cannot read as it is, and says why. Both Node and Python.
+- Python: files, git output and the output of other tools are read and written as UTF-8, whatever the system's encoding.
+- Python: a policy, ignore or pattern file may start with a byte order mark, and one with a byte that is not UTF-8 is still applied, with a warning.
+- Python: JSON and YAML configs are written with their letters as they are, and a JSON config keeps its byte order mark and line endings.
 
 ## [0.13.2] - 2026-12-25
 
