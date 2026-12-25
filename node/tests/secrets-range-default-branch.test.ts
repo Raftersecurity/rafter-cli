@@ -124,6 +124,19 @@ describe.skipIf(process.platform === "win32")("secrets --range and the default b
     expect(r.scan("HEAD~1..HEAD").files).toEqual(["f.txt"]);
   });
 
+  it("counts only the remote the range starts at, as for a fork", () => {
+    const r = repo();
+    r.bare("upstream");
+    r.git("push", "-q", "upstream", "main");
+    r.addThenRemove("fork.py");
+    r.git("push", "-q", "origin", "main");
+    r.git("checkout", "-qb", "feature");
+    r.commit("feature");
+    expect(r.scan("upstream/main..HEAD").files).toEqual(["fork.py"]);
+    expect(r.scan("upstream/main...HEAD").files).toEqual(["fork.py"]);
+    expect(r.scan("origin/main..HEAD").code).toBe(0);
+  });
+
   it("leaves out nothing where the ref is missing, or --range-exclude is given", () => {
     const r = mainHasOldKey();
     r.git("merge", "-q", "--no-edit", "origin/main");

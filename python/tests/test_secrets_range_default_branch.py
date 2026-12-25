@@ -103,6 +103,18 @@ def test_a_key_only_the_merge_holds_is_found(repo, conflict):
     assert repo.scan("HEAD~1..HEAD")[1] == ["f.txt"]
 
 
+def test_only_the_remote_the_range_starts_at_counts(repo):
+    _bare(repo, "upstream")
+    repo.git("push", "-q", "upstream", "main")
+    repo.add_then_remove("fork.py")
+    repo.git("push", "-q", "origin", "main")
+    repo.git("checkout", "-qb", "feature")
+    _commit(repo, "feature")
+    assert repo.scan("upstream/main..HEAD")[1] == ["fork.py"]
+    assert repo.scan("upstream/main...HEAD")[1] == ["fork.py"]
+    assert repo.scan("origin/main..HEAD")[0] == 0
+
+
 def test_nothing_is_left_out_without_the_ref_or_with_range_exclude(old_key):
     old_key.git("merge", "-q", "--no-edit", "origin/main")
     assert old_key.scan("HEAD~1..HEAD", "--range-exclude", "refs/rafter/none")[0] == 1

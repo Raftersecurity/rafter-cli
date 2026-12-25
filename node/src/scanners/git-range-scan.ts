@@ -32,9 +32,16 @@ export interface Range {
   onDefault?: { commits: number; refs: string[] };
 }
 
-/** `<remote>/HEAD` where set, else `<remote>/main` and `<remote>/master`, for every remote. */
-function defaultBranches(git: (args: string[]) => string | null): string[] {
-  return (git(["remote"]) ?? "").split("\n").filter(Boolean).flatMap((remote) => {
+/**
+ * `<remote>/HEAD` where set, else `<remote>/main` and `<remote>/master`. For the
+ * remote whose branch `from` names, else for every remote: in a fork, what the
+ * fork's main has is still new to upstream.
+ */
+function defaultBranches(git: (args: string[]) => string | null, from: string): string[] {
+  const remotes = (git(["remote"]) ?? "").split("\n").filter(Boolean);
+  const start = git(["rev-parse", "--symbolic-full-name", "--verify", "-q", from]) ?? "";
+  const named = remotes.filter((remote) => start.startsWith(`refs/remotes/${remote}/`));
+  return (named.length ? named : remotes).flatMap((remote) => {
     const under = `refs/remotes/${remote}/`;
     const exists = (ref: string) => git(["rev-parse", "--verify", "-q", `${ref}^{commit}`]) !== null;
     const head = git(["symbolic-ref", "-q", `${under}HEAD`]);
@@ -47,7 +54,7 @@ function defaultBranches(git: (args: string[]) => string | null): string[] {
  * branch, or rebasing onto it, is not adding its history. A default branch that
  * has the end too is kept in, or a push to it would scan nothing.
  */
-function withoutDefaultBranches(cwd: string | undefined, found: Range, end: string): Range {
+function withoutDefaultBranches(cwd: string | undefined, found: Range, from: string, end: string): Range {
   const git = (args: string[]) => {
     try {
       return execFileSync("git", [NO_REPLACE, ...args], { cwd, encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"] }).trim();
@@ -60,7 +67,7 @@ function withoutDefaultBranches(cwd: string | undefined, found: Range, end: stri
   const revs = [...found.revs];
   const refs: string[] = [];
   let left = before;
-  for (const ref of defaultBranches(git)) {
+  for (const ref of defaultBranches(git, from)) {
     if (git(["merge-base", "--is-ancestor", end, ref]) !== null) continue;
     const now = count([...revs, `^${ref}`]);
     if (now === left) continue;
@@ -134,7 +141,7 @@ export function parseRange(cwd: string | undefined, range: string, excludes: str
   };
   // A caller that says what to leave out, as the pre-push hook does, knows what
   // its remote has; another remote's default branch says nothing about that.
-  return excludes.length ? found : withoutDefaultBranches(cwd, found, end);
+  return excludes.length ? found : withoutDefaultBranches(cwd, found, from, end);
 }
 
 function messageLines(label: string, message: string, commit?: string): AddedDiffLine[] {

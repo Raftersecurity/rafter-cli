@@ -37,22 +37,24 @@ class Range:
     on_default: tuple[int, list[str]] | None = None
 
 
-def _default_branches(git) -> list[str]:
-    """``<remote>/HEAD`` where set, else ``<remote>/main`` and ``<remote>/master``, for every remote."""
+def _default_branches(git, start: str) -> list[str]:
+    """``<remote>/HEAD`` where set, else ``<remote>/main`` and ``<remote>/master``. For
+    the remote whose branch ``start`` names, else for every remote: in a fork, what
+    the fork's main has is still new to upstream."""
     def exists(ref: str) -> bool:
         return git("rev-parse", "--verify", "-q", f"{ref}^{{commit}}") is not None
 
     found: list[str] = []
-    for remote in (git("remote") or "").split("\n"):
-        if not remote:
-            continue
+    remotes = [r for r in (git("remote") or "").split("\n") if r]
+    full = git("rev-parse", "--symbolic-full-name", "--verify", "-q", start) or ""
+    for remote in [r for r in remotes if full.startswith(f"refs/remotes/{r}/")] or remotes:
         under = f"refs/remotes/{remote}/"
         head = git("symbolic-ref", "-q", f"{under}HEAD")
         found += [head] if head and exists(head) else [r for r in (f"{under}main", f"{under}master") if exists(r)]
     return found
 
 
-def _without_default_branches(cwd: str | None, found: Range, end: str) -> Range:
+def _without_default_branches(cwd: str | None, found: Range, start: str, end: str) -> Range:
     """Leave out of ``found`` what a default branch already has: merging it into a
     branch, or rebasing onto it, is not adding its history. A default branch that
     has the end too is kept in, or a push to it would scan nothing."""
@@ -66,7 +68,7 @@ def _without_default_branches(cwd: str | None, found: Range, end: str) -> Range:
     before = left = count(found.revs)
     revs = list(found.revs)
     refs: list[str] = []
-    for ref in _default_branches(git):
+    for ref in _default_branches(git, start):
         if git("merge-base", "--is-ancestor", end, ref) is not None:
             continue
         now = count([*revs, f"^{ref}"])
@@ -140,7 +142,7 @@ def parse_range(cwd: str | None, range_: str, excludes: list[str] | None = None)
                   ends=(start or resolve(from_, "tree"), end), three_dot="..." in range_)
     # A caller that says what to leave out, as the pre-push hook does, knows what
     # its remote has; another remote's default branch says nothing about that.
-    return found if excludes else _without_default_branches(cwd, found, end)
+    return found if excludes else _without_default_branches(cwd, found, from_, end)
 
 
 def _message_lines(label: str, message: str, commit: str | None = None) -> list[AddedDiffLine]:
