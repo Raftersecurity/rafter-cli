@@ -803,6 +803,10 @@ def _sanitize(command: str, depth: int, output_executed: bool = False) -> str:
         return command
 
     command = _strip_line_continuations(command)
+    # An inner shell parses its operand afresh, so an ANSI-C string that was only
+    # text to the outer shell is decoded here.
+    if depth > 0:
+        command = _decode_ansi_c_quotes(command, _all_dollar_quotes(command))
     pieces, unterminated = _tokenize(command)
     # Fail closed: an unterminated quote means the parse desynchronized from the
     # shell, so a sanitized view could hide an executable payload. Match the raw
@@ -1129,9 +1133,9 @@ def modifies_rafter_security_config(command: str) -> bool:
         return True
     if _writes_rafter_dir(command):
         return True
-    normalized = normalize_for_matching(command)
-    if normalized != command and _disarms_rafter(normalized):
-        return True
+    for normalized in normalized_views(command):
+        if normalized != command and _disarms_rafter(normalized):
+            return True
     sanitized = sanitize_command_for_matching(command)
     return sanitized != command and _disarms_rafter(sanitized)
 
@@ -1154,8 +1158,7 @@ def _writes_rafter_dir(command: str) -> bool:
     """
     if _rafter_dir_scan(command):
         return True
-    normalized = normalize_for_matching(command)
-    return normalized != command and _rafter_dir_scan(normalized)
+    return any(n != command and _rafter_dir_scan(n) for n in normalized_views(command))
 
 
 _RAFTER_DIR_NAME = ".rafter"
@@ -1528,20 +1531,197 @@ def _decode_ansi_c_string_at(s: str, i: int) -> tuple[str, int]:
     return "".join(decoded), i
 
 
-def _decode_ansi_c_quotes(s: str) -> str:
-    """Decode every ANSI-C ``$'…'`` string, keeping each result ONE quoted word."""
-    if "$'" not in s:
-        return s
-    out: list[str] = []
+_DQ_UNSAFE = re.compile(r"[$`\\]")
+_WORD_ENDS = frozenset(" \t\n;&|()<>")
+# Words that lead up to a plain grep's pattern, from the start of its command.
+_GREP_PATTERN_PREFIX = re.compile(
+    r"[ \t]*(?:(?:time|!|if|while|until|then|do|else|git|LC_ALL=C)[ \t]+)*[ef]?grep"
+    r"(?:[ \t]+-[A-Za-z0-9_-]+(?:[ \t]+[0-9]+)?)*[ \t]+"
+)
+# Ways a command can hand a finished command's arguments to a later one, or redefine grep.
+_REPLAYS_ARGS = re.compile(
+    r"\$\{?_(?![A-Za-z0-9_])|(?<![A-Za-z0-9_])BASH_"
+    r"|(?<![A-Za-z0-9_])(?:eval|alias|trap|source|function|set|fc|history|hash|enable)(?![A-Za-z0-9_])|(?<![A-Za-z0-9_])PATH="
+    r"""|(?:^|[;&|\n({!]|(?<![A-Za-z0-9_])(?:if|while|until|then|do|else|time|command|builtin)(?=[ \t]))[ \t]*["']?\.["']?[ \t]|[ \t]["']?\.["']?[ \t]+(?![ \t]|[0-9]*[<>;&|)\n]|-[A-Za-z]|$)"""
+    r"|[A-Za-z0-9_-]+[ \t]*\(\)[ \t\n]*[{(]"
+)
+_MAX_GREP_PREFIX = 200
+
+
+def _all_dollar_quotes(s: str) -> list[int]:
+    starts: list[int] = []
+    k = s.find("$'")
+    while k != -1:
+        starts.append(k)
+        k = s.find("$'", k + 1)
+    return starts
+
+
+_QUOTE_ESCAPE = re.compile(r"\\(?:0?47|x27|[uU]0*27)")
+
+
+def _carries_quote(s: str) -> bool:
+    """Can the command hold a ``'`` as data? Joining a cleared string to later
+    text can form a new ``$'`` only through such a quote. Once a simple scan is
+    not enough to tell, the rest counts if it has both a ``'`` and a ``"`` or
+    backslash."""
+    if _QUOTE_ESCAPE.search(s):
+        return True
     i = 0
     n = len(s)
     while i < n:
-        if s[i] == "$" and i + 1 < n and s[i + 1] == "'":
-            decoded, i = _decode_ansi_c_string_at(s, i)
-            out.append("'" + decoded.replace("'", "'\\''") + "'")
+        c = s[i]
+        if c == "'":
+            close = s.find("'", i + 1)
+            if close == -1:
+                return True
+            i = close + 1
             continue
-        out.append(s[i])
+        if c == '"':
+            close = s.find('"', i + 1)
+            if close == -1:
+                return True
+            if not _DQ_UNSAFE.search(s, i + 1, close):
+                if s.find("'", i + 1, close) != -1:
+                    return True
+                i = close + 1
+                continue
+        if c in "\"\\`#" or (c == "$" and s[i + 1:i + 2] in ("(", "{", "'", '"')) or s.startswith("<<", i):
+            rest = s[i:]
+            return "'" in rest and ('"' in rest or "\\" in rest)
         i += 1
+    return False
+
+
+# Programs that only read and print text, and never run any of it.
+_NON_EXECUTING = frozenset({
+    "grep", "egrep", "fgrep", "git", "ls", "wc", "head", "tail", "sort", "uniq", "cut", "cat",
+    "echo", "true", "false", "pwd", "cd", ":",
+})
+
+
+def _runs_no_text(s: str) -> bool:
+    """True if nothing in the command can run text: every command is a plain
+    tool from _NON_EXECUTING, with no substitution, ``${…}``, arithmetic or
+    heredoc. A string cleared as a grep pattern then never reaches a shell, even
+    as the command's own text read back at run time. ``git`` counts only as
+    ``git grep`` without ``-O``, and ``sort`` only without long options: those
+    can start a program."""
+    if re.search(r"\$[({[]|`|\(\(", s):
+        return False
+    pieces, unterminated = _tokenize(s)
+    if unterminated:
+        return False
+    words: list[_Piece] = []
+
+    def plain() -> bool:
+        if not words:
+            return True
+        first, args = words[0], words[1:]
+        if first.quoted or first.escaped or first.text not in _NON_EXECUTING:
+            return False
+        if first.text == "sort":
+            return not any(a.text.startswith("--") for a in args)
+        if first.text != "git":
+            return True
+        return (
+            bool(args) and args[0].text == "grep" and not args[0].quoted
+            and not any(re.match(r"-(?:-|[^-]*O)", a.text) for a in args)
+        )
+
+    for p in pieces:
+        if p.substs or p.op in ("<<", "<<<"):
+            return False
+        if p.op is not None and p.op in _CHAIN_OPS:
+            if not plain():
+                return False
+            words = []
+        elif p.op is None:
+            words.append(p)
+    return plain()
+
+
+def _ansi_c_quote_starts(s: str, grep_only: bool = False) -> list[int]:
+    """Offsets of the ``$'`` to read as opening ANSI-C strings. Every ``$'``
+    counts, except one proven to be the closing quote of a plain single-quoted
+    string, as in ``grep 'done$' f; ls`` (#405): bash reads ``$'`` as ANSI-C
+    quoting only where the ``$`` is unquoted. The word must end at that quote:
+    glued to more text (``'bash -c $'\\''…'``) the ``$`` can meet a quote in an
+    inner shell.
+
+    The proof holds only while everything before that string is plain words,
+    complete ``'…'`` strings, and ``"…"`` strings with no ``$``, backtick or
+    backslash. From the first comment, backslash, backtick, ``$(``, ``${``,
+    ``$'``, ``$"`` or heredoc on, bash's quoting can differ from a simple scan
+    (an inner shell or eval, a ``#`` that is not a comment), so every later
+    ``$'`` counts. Reading a closing quote as ANSI-C can only flag more; missing
+    a real one could hide a payload.
+
+    With ``grep_only``, the string must also be the pattern of a plain grep,
+    and nothing in the command may replay arguments or redefine grep. A string
+    the outer shell closes can still be run later (``a='x$'; b=…; eval "$a$b"``);
+    grep never runs or prints its pattern. An unquoted ``(`` ends the proof too:
+    in an array, ``grep`` is only a word."""
+    all_starts = _all_dollar_quotes(s)
+    if not all_starts:
+        return all_starts
+    if grep_only and (
+        not _runs_no_text(s) or _carries_quote(s) or _REPLAYS_ARGS.search(s)
+        or _REPLAYS_ARGS.search(s.replace("'", "").replace('"', ""))
+    ):
+        return all_starts
+
+    closers: set[int] = set()
+    command_start = 0
+    i = 0
+    n = len(s)
+    while i < n:
+        c = s[i]
+        nxt = s[i + 1] if i + 1 < n else ""
+        if c == "'":
+            close = s.find("'", i + 1)
+            if close == -1:
+                break
+            if (
+                close - 1 > i and s[close - 1] == "$" and (close + 1 == n or s[close + 1] in _WORD_ENDS)
+                and (not grep_only or (
+                    i - command_start <= _MAX_GREP_PREFIX
+                    and _GREP_PATTERN_PREFIX.fullmatch(s, command_start, i)
+                ))
+            ):
+                closers.add(close - 1)
+            i = close + 1
+            continue
+        if c == '"':
+            close = s.find('"', i + 1)
+            if close == -1 or _DQ_UNSAFE.search(s, i + 1, close):
+                break
+            i = close + 1
+            continue
+        if c in "#\\`" or (grep_only and c == "("):
+            break
+        if c == "$" and nxt and nxt in "({'\"":
+            break
+        if c == "<" and nxt == "<":
+            break
+        if c in ";&|\n":
+            command_start = i + 1
+        i += 1
+    return [k for k in all_starts if k not in closers]
+
+
+def _decode_ansi_c_quotes(s: str, starts: list[int]) -> str:
+    """Decode the ANSI-C ``$'…'`` strings opening at ``starts``, keeping each
+    result ONE quoted word."""
+    out: list[str] = []
+    i = 0
+    for start in starts:
+        if start < i:
+            continue
+        decoded, nxt = _decode_ansi_c_string_at(s, start)
+        out.append(s[i:start] + "'" + decoded.replace("'", "'\\''") + "'")
+        i = nxt
+    out.append(s[i:])
     return "".join(out)
 
 
@@ -1552,16 +1732,59 @@ def _ansi_c_hides_word_boundary(s: str) -> bool:
     ``$'…'`` that decodes to a lone separator (``$'\\t'``, ``$'\\n'``) or a single
     token (``$'hi'``, a color escape) is a legitimate data literal and is NOT
     flagged -- matching on bare presence over-blocked idioms like ``grep -P $'\\t'``."""
+    def hides(text: str, start: int) -> bool:
+        return len(_decode_ansi_c_string_at(text, start)[0].split()) > 1
+
+    # Each ``$'`` is decoded on its own: decoding one that is not real must
+    # not swallow the opening of a real one after it.
+    if any(hides(s, start) for start in _ansi_c_quote_starts(s, grep_only=True)):
+        return True
+    # A ``$`` glued to a quoted quote (``'bash -c $'\''…'\''``) forms a ``$'…'``
+    # only once the word is unquoted, for an inner shell to decode.
+    return any(hides(word, at) for word, at in _glued_dollar_quotes(s))
+
+
+def _glued_dollar_quotes(s: str) -> list[tuple[str, int]]:
+    """Each word as bash unquotes it (single-quoted text, backslash escapes,
+    plain double-quoted text), with the offsets in it where a ``$`` is followed
+    by a quote that was itself quoted. Every word is unquoted once, and a decode
+    from one offset stops at the next, so the work stays linear in the input."""
+    found: list[tuple[str, int]] = []
     if "$'" not in s:
-        return False
+        return found
     i = 0
-    while True:
-        i = s.find("$'", i)
-        if i == -1:
-            return False
-        decoded, i = _decode_ansi_c_string_at(s, i)
-        if len(decoded.split()) > 1:
-            return True
+    n = len(s)
+    while i < n:
+        if s[i] in _WORD_ENDS:
+            i += 1
+            continue
+        parts: list[str] = []
+        length = 0
+        last = ""
+        at: list[int] = []
+        while i < n and s[i] not in _WORD_ENDS:
+            c = s[i]
+            if c in "'\"":
+                close = s.find(c, i + 1)
+                end = n if close == -1 else close
+                piece = s[i + 1:end]
+                i = end + 1
+            elif c == "\\":
+                piece = s[i + 1:i + 2]
+                i += 2
+            else:
+                piece = c
+                i += 1
+            if c in "'\"\\" and piece[:1] == "'" and last == "$":
+                at.append(length - 1)
+            if piece:
+                parts.append(piece)
+                length += len(piece)
+                last = piece[-1]
+        if at:
+            word = "".join(parts)
+            found.extend((word, k) for k in at)
+    return found
 
 
 def _expand_brace_lists(s: str) -> str:
@@ -1806,10 +2029,26 @@ def normalize_for_matching(command: str) -> str:
     canonicalizes destructive-flag spellings, and collapses whitespace runs.
     Executes nothing; bounded against hostile input.
     """
+    return _normalize_with(command, _ansi_c_quote_starts)
+
+
+def normalized_views(command: str) -> list[str]:
+    """Every spelling-normalized view to match: normalize_for_matching(), and
+    the view that decodes EVERY ``$'`` in turn. A ``$'`` read as ANSI-C that is
+    not one swallows the text up to the next quote, which can be the opening of
+    a real ``$'…'``, so neither reading alone decodes every payload."""
+    views = [normalize_for_matching(command)]
+    every_start = _normalize_with(command, _all_dollar_quotes)
+    if every_start != views[0]:
+        views.append(every_start)
+    return views
+
+
+def _normalize_with(command: str, ansi_c_starts) -> str:
     if not command:
         return command
     s = command[:_MAX_NORMALIZE_INPUT] if len(command) > _MAX_NORMALIZE_INPUT else command
-    s = _decode_ansi_c_quotes(s)
+    s = _decode_ansi_c_quotes(s, ansi_c_starts(s))
     s = re.sub(r"\$\{IFS\}", " ", s)
     s = re.sub(r"\$IFS(?![A-Za-z0-9_])", " ", s)
     s = _expand_brace_lists(s)
@@ -1853,6 +2092,13 @@ def _resolve_exec_piece(seg: list[_Piece]) -> _Piece | None:
     return None
 
 
+_EVASION_IFS = "builtin: $IFS used to split words (obfuscation)"
+_EVASION_ANSI_C = "builtin: $'...' string that decodes to several words (obfuscation)"
+_EVASION_BASE64 = "builtin: base64-decoded text piped into a shell"
+_EVASION_BRACE = "builtin: brace list as the command name (obfuscation)"
+_EVASION_PROC_SUBST = "builtin: process substitution run by a shell"
+
+
 def evasion_construct_risk(command: str) -> bool:
     """True if the command uses a shell OBFUSCATION construct that should require
     approval even when the normalized payload still cannot be read: ``$IFS``
@@ -1860,19 +2106,24 @@ def evasion_construct_risk(command: str) -> bool:
     substitution feeding a shell/eval, or a base64 decode piped into a shell.
     Narrow by design -- a brace ARGUMENT or a process substitution into a
     non-shell (``diff <(a) <(b)``) is routine and not flagged."""
+    return evasion_construct(command) is not None
+
+
+def evasion_construct(command: str) -> str | None:
+    """The obfuscation construct evasion_construct_risk() found, named for a person, or None."""
     if not command:
-        return False
+        return None
     s = command[:_MAX_NORMALIZE_INPUT] if len(command) > _MAX_NORMALIZE_INPUT else command
     if re.search(r"\$\{IFS\}|\$IFS\b", s):
-        return True
+        return _EVASION_IFS
     if _ansi_c_hides_word_boundary(s):
-        return True
+        return _EVASION_ANSI_C
     if re.search(r"\bbase64\b[\s\S]*\|\s*(ba|z|da|k|a)?sh\b", s, re.IGNORECASE):
-        return True
+        return _EVASION_BASE64
 
     pieces, unterminated = _tokenize(s)
     if unterminated:
-        return False
+        return None
     segments: list[list[_Piece]] = []
     seg: list[_Piece] = []
     for p in pieces:
@@ -1888,14 +2139,14 @@ def evasion_construct_risk(command: str) -> bool:
         if exec_piece is None:
             continue
         if exec_piece.text and _BRACE_CMD.match(exec_piece.text):
-            return True
+            return _EVASION_BRACE
         name = _exec_name(exec_piece.text)
         if name in _SHELL_EXECS or name in _EVAL_EXECS:
             for p in segment:
                 if p.op is None and p.text == "" and p.substs:
                     if s[p.start:p.start + 2] in ("<(", ">("):
-                        return True
-    return False
+                        return _EVASION_PROC_SUBST
+    return None
 
 
 def _match_variants(command: str) -> list[str]:
@@ -1903,15 +2154,15 @@ def _match_variants(command: str) -> list[str]:
     command and -- when normalization changed it -- the spelling-normalized one."""
     raw = sanitize_command_for_matching(command).strip()
     variants = [raw] if raw else []
-    normalized = normalize_for_matching(command)
-    # rm's flags are canonicalized again AFTER sanitizing, because only the
-    # sanitizer resolves an escaped command word: `r\m --recur --forc /` reads
-    # `rm ...` only once the backslash is gone (sable-e7ju).
-    norm_san = _canonicalize_rm_flags(
-        sanitize_command_for_matching(normalized) if normalized != command else raw
-    ).strip()
-    if norm_san and norm_san != raw:
-        variants.append(norm_san)
+    for normalized in normalized_views(command):
+        # rm's flags are canonicalized again AFTER sanitizing, because only the
+        # sanitizer resolves an escaped command word: `r\m --recur --forc /`
+        # reads `rm ...` only once the backslash is gone (sable-e7ju).
+        norm_san = _canonicalize_rm_flags(
+            sanitize_command_for_matching(normalized) if normalized != command else raw
+        ).strip()
+        if norm_san and norm_san not in variants:
+            variants.append(norm_san)
     # The normalized view is truncated past _MAX_NORMALIZE_INPUT, which would
     # drop a flag padded out past the bound (`rm / <20k chars> -rf`);
     # canonicalize the whole raw view too (sable-e7ju).
@@ -1959,6 +2210,21 @@ def assess_command_risk(command: str) -> str:
         if any(re.search(p, v, re.IGNORECASE) for v in variants):
             return "medium"
     return "low"
+
+
+def match_high_reason(command: str) -> str | None:
+    """Why assess_command_risk() rated a command high, named for a person, or
+    None. Mirrors its checks in order; call it only once a command rates high."""
+    if shell_program_from_stream(command):
+        return "builtin: shell reads its program from a pipe, file or stdin"
+    evasion = evasion_construct(command)
+    if evasion:
+        return evasion
+    variants = _critical_variants(_match_variants(command))
+    for p in HIGH_PATTERNS:
+        if any(re.search(p, v, re.IGNORECASE) for v in variants):
+            return p
+    return None
 
 
 def match_critical_pattern(command: str) -> str | None:

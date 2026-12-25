@@ -44,7 +44,7 @@ class TestHandleScopeError:
         handle_scope_error(resp)
         err = capsys.readouterr().err
         assert "read access" in err
-        assert "https://rfrr.co/account" in err
+        assert "https://rafter.so/account" in err
         assert "Read & Scan" in err
 
     def test_returns_true_for_generic_403(self, capsys):
@@ -120,7 +120,7 @@ class TestRemoteScan403:
         assert exc_info.value.exit_code == EXIT_INSUFFICIENT_SCOPE
         err = capsys.readouterr().err
         assert "read access" in err
-        assert "https://rfrr.co/account" in err
+        assert "https://rafter.so/account" in err
 
     @patch("rafter_cli.commands.backend.api_post")
     @patch("rafter_cli.commands.backend.detect_repo", return_value=("org/repo", "main", "github", "https://github.com/org/repo"))

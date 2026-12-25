@@ -2,7 +2,7 @@
 
 Run [Rafter](https://rafter.so) security scans on your GitHub repositories. Finds vulnerabilities, secrets, and misconfigurations in your code.
 
-> **Looking for local-only scanning?** The [root action](../action.yml) (`Raftersecurity/rafter-cli@v0`) runs secret scanning locally with no API key required.
+> **Looking for local-only scanning?** The [root action](../action.yml) (`Raftersecurity/rafter-cli@v1`) runs secret scanning locally with no API key required.
 
 ## Features
 
@@ -23,6 +23,7 @@ on:
 
 permissions:
   contents: read
+  actions: read           # Required for SARIF upload in private repositories
   security-events: write  # Required for SARIF upload
   pull-requests: write    # Required for PR comments
 
@@ -43,6 +44,7 @@ jobs:
 | `api-key` | Your Rafter API key (required) | — |
 | `scan-mode` | `fast` or `plus` | `fast` |
 | `severity-threshold` | Fail if findings at this level or above: `critical`, `high`, `medium`, `low`, `none`. Default `none` so first installs don't break builds — set to `high` once the baseline is triaged. | `none` |
+| `allow-partial` | What to do when `severity-threshold` is set and a scan did not finish completely. `false` fails the check, `true` accepts the scan. Unset: the check still passes, with an error annotation; a coming release will fail it. | unset |
 | `comment-on-pr` | Post results as PR comment | `true` |
 | `upload-sarif` | Upload SARIF to GitHub Code Scanning | `true` |
 | `timeout-minutes` | Max wait time for scan completion | `10` |
@@ -53,12 +55,13 @@ jobs:
 | Output | Description |
 |--------|-------------|
 | `scan-id` | The Rafter scan ID |
+| `partial` | `true` when some scanners did not finish, so findings may be missing. Empty otherwise |
 | `findings-count` | Total findings. Empty, never `0`, when the report could not be read (see `status`) |
 | `critical-count` | Critical severity findings |
 | `high-count` | High severity findings |
 | `medium-count` | Medium severity findings |
 | `low-count` | Low severity findings |
-| `status` | `completed`, `failed`, `timeout`, `unreadable` (the scan may have finished but its report could not be read or parsed), or `unreachable` (the API could not be contacted). Count outputs are only written when `completed` |
+| `status` | `completed`, `skipped`, `failed`, `timeout`, `unreadable` (the scan may have finished but its report could not be read or parsed), or `unreachable` (the API could not be contacted). Count outputs are only written when `completed` |
 
 ## Examples
 
@@ -105,9 +108,17 @@ The default install is report-only — findings show up in PR comments and the S
 
 ## Setup
 
-1. Get your API key from [rafter.so/dashboard/settings](https://rafter.so/dashboard/settings)
+1. Get your API key from [rafter.so/account](https://rafter.so/account)
 2. Add it as a repository secret named `RAFTER_API_KEY`
 3. Add the workflow file to `.github/workflows/`
+
+## Fork and Dependabot pull requests
+
+GitHub gives these runs no secrets, and Rafter cannot read a fork's branches. With `severity-threshold: none` (the default) the action passes with a `NOT SCANNED` warning and `status: skipped`. With a threshold set it fails, so a fork is not a way past the check. To skip the job instead:
+
+```yaml
+if: github.actor != 'dependabot[bot]' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+```
 
 ## Permissions
 

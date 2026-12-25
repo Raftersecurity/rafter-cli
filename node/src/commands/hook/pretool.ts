@@ -107,7 +107,7 @@ function formatBlockedMessage(command: string, evaluation: CommandEvaluation): s
       `        must make this change outside an agent session.`
     );
   }
-  const rule = evaluation.matchedPattern ?? "policy violation";
+  const rule = evaluation.matchedPattern ?? evaluation.reason ?? "policy violation";
   const label = RISK_LABELS[evaluation.riskLevel] ?? evaluation.riskLevel.toUpperCase();
   const desc = RISK_DESCRIPTIONS[evaluation.riskLevel] ?? "";
   return `\u2717 Rafter blocked: ${cmdDisplay}\n  Rule: ${rule}\n  Risk: ${label}\u2014${desc}`;
@@ -115,7 +115,7 @@ function formatBlockedMessage(command: string, evaluation: CommandEvaluation): s
 
 export function formatApprovalMessage(command: string, evaluation: CommandEvaluation): string {
   const cmdDisplay = command.length > 60 ? command.slice(0, 60) + "..." : command;
-  const rule = evaluation.matchedPattern ?? "policy match";
+  const rule = evaluation.matchedPattern ?? evaluation.reason ?? "policy match";
   const label = RISK_LABELS[evaluation.riskLevel] ?? evaluation.riskLevel.toUpperCase();
   const desc = RISK_DESCRIPTIONS[evaluation.riskLevel] ?? "";
   // The command is echoed into a suggested shell invocation, so it must be

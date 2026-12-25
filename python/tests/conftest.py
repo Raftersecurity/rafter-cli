@@ -69,8 +69,10 @@ def _isolated_rafter_env():
     # Every RAFTER_* variable is an operator setting (API key, GitHub token,
     # webhook, disable switches) — none of them may leak from the machine
     # running the suite into a test that assumes a clean slate.
+    # The same goes for the CI provider's variables, which the CLI reads to
+    # decide what to scan: a test sets the ones it needs.
     for key in list(os.environ):
-        if key.startswith("RAFTER_"):
+        if key.startswith(("RAFTER_", "GITHUB_", "CI_", "CIRCLE", "BITBUCKET_")) or key == "GITLAB_CI":
             del os.environ[key]
 
     # Re-apply the redirect. A pre-set RAFTER_API_URL (e.g. a proof run

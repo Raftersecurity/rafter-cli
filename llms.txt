@@ -136,14 +136,14 @@ Compatible with any MCP client. Cursor / Windsurf / Continue / Gemini / Aider in
 
 ## Privacy
 
-Local mode: nothing leaves your machine. No telemetry, no phone-home. Remote scans send code to the Rafter backend solely for analysis; code is deleted immediately after. Secrets are never logged or returned in cleartext.
+Local mode: nothing leaves your machine. No telemetry, no phone-home. Secrets are never logged or returned in cleartext. Remote scans: the Rafter backend clones the repo. The clone is deleted when the scan ends; the report keeps code snippets.
 
 ## Documentation
 
 - [Quickstart](https://docs.rafter.so/quickstart) — first scan in under a minute
 - [Agent setup](https://docs.rafter.so/guides/agent-security/getting-started) — one-command per-platform install
 - [Policy reference](https://docs.rafter.so/policy) — full `.rafter.yml` schema
-- [CLI reference](https://docs.rafter.so/cli) — every command, every flag
+- [CLI reference](https://docs.rafter.so/guides/quick-reference) — every command, every flag
 - [MCP reference](https://docs.rafter.so/mcp) — tools, resources, schemas
 - [Handbook](https://rafter.so/handbook) — what the scanner looks for and why
 - [Pricing](https://rafter.so/pricing) — local is free; remote tiers listed here

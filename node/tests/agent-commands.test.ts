@@ -169,11 +169,11 @@ describe("agent config", () => {
 
   it("config set creates intermediate keys", () => {
     runCli("agent init", home);
-    const set = runCli('agent config set custom.nested.key "hello"', home);
+    const set = runCli('agent config set agent.notifications.webhook "https://hooks.example.com"', home);
     expect(set.exitCode).toBe(0);
 
-    const get = runCli("agent config get custom.nested.key", home);
-    expect(get.stdout.trim()).toBe("hello");
+    const get = runCli("agent config get agent.notifications.webhook", home);
+    expect(get.stdout.trim()).toBe("https://hooks.example.com");
   });
 });
 

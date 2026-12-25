@@ -76,7 +76,7 @@ describe("ci init — platform detection", () => {
     const r = rafter("ci init", { cwd: tmpDir });
     expect(r.exitCode).toBe(0);
     expect(r.stdout).toContain("circleci");
-    expect(fs.existsSync(path.join(tmpDir, ".circleci/rafter-security.yml"))).toBe(true);
+    expect(fs.existsSync(path.join(tmpDir, ".circleci/config.yml"))).toBe(true);
   });
 
   it("exits 1 when no platform detected and none specified", () => {
@@ -128,7 +128,7 @@ describe("ci init — --with-remote (sable-o7vh)", () => {
     const r = rafter("ci init --platform gitlab --with-remote", { cwd: tmpDir });
     expect(r.exitCode).toBe(0);
     const doc = yaml.load(
-      fs.readFileSync(path.join(tmpDir, ".gitlab-ci-rafter.yml"), "utf-8"),
+      fs.readFileSync(path.join(tmpDir, ".gitlab-ci.yml"), "utf-8"),
     ) as any;
     expect(doc["security-audit"]).toBeDefined();
     expect(doc["security-audit"].needs).toEqual(["secret-scan"]);
@@ -138,7 +138,7 @@ describe("ci init — --with-remote (sable-o7vh)", () => {
     const r = rafter("ci init --platform circleci --with-remote", { cwd: tmpDir });
     expect(r.exitCode).toBe(0);
     const doc = yaml.load(
-      fs.readFileSync(path.join(tmpDir, ".circleci/rafter-security.yml"), "utf-8"),
+      fs.readFileSync(path.join(tmpDir, ".circleci/config.yml"), "utf-8"),
     ) as any;
     expect(doc.jobs["security-audit"]).toBeDefined();
   });
@@ -168,7 +168,7 @@ describe("ci init — generated workflow YAML validation", () => {
       expect(doc.name).toBe("Rafter Security");
       expect(doc.on).toBeDefined();
       expect(doc.on.push.branches).toContain("main");
-      expect(doc.on.pull_request.branches).toContain("main");
+      expect(doc.on).toHaveProperty("pull_request");
       expect(doc.permissions).toEqual({ contents: "read" });
       expect(doc.jobs["secret-scan"]).toBeDefined();
       expect(doc.jobs["secret-scan"]["runs-on"]).toBe("ubuntu-latest");
@@ -178,10 +178,11 @@ describe("ci init — generated workflow YAML validation", () => {
       rafter("ci init --platform github", { cwd: tmpDir });
       const doc = readAndParse(path.join(tmpDir, ".github/workflows/rafter-security.yml"));
       const steps = doc.jobs["secret-scan"].steps;
-      expect(steps).toHaveLength(3);
-      expect(steps[0].uses).toBe("actions/checkout@v4");
-      expect(steps[1].run).toBe("npm install -g @rafter-security/cli");
-      expect(steps[2].run).toBe("rafter secrets . --quiet");
+      expect(steps).toHaveLength(4);
+      expect(steps[0].uses).toBe("actions/checkout@v5");
+      expect(steps[1].uses).toBe("actions/setup-node@v5");
+      expect(steps[2].run).toBe("npm install -g @rafter-security/cli");
+      expect(steps[3].run).toBe("rafter secrets . --quiet");
     });
 
     it("--with-backend adds security-audit job with correct dependency", () => {
@@ -206,17 +207,16 @@ describe("ci init — generated workflow YAML validation", () => {
   describe("GitLab CI", () => {
     it("generates valid YAML with required structure", () => {
       rafter("ci init --platform gitlab", { cwd: tmpDir });
-      const doc = readAndParse(path.join(tmpDir, ".gitlab-ci-rafter.yml"));
-      expect(doc.stages).toContain("security");
+      const doc = readAndParse(path.join(tmpDir, ".gitlab-ci.yml"));
+      expect(doc["secret-scan"].stage).toBe("test");
       expect(doc["secret-scan"]).toBeDefined();
-      expect(doc["secret-scan"].stage).toBe("security");
-      expect(doc["secret-scan"].image).toBe("node:20");
+      expect(doc["secret-scan"].image).toBe("node:22");
       expect(doc["security-audit"]).toBeUndefined();
     });
 
     it("secret-scan has script and rules", () => {
       rafter("ci init --platform gitlab", { cwd: tmpDir });
-      const doc = readAndParse(path.join(tmpDir, ".gitlab-ci-rafter.yml"));
+      const doc = readAndParse(path.join(tmpDir, ".gitlab-ci.yml"));
       const job = doc["secret-scan"];
       expect(job.script).toBeInstanceOf(Array);
       expect(job.script).toContain("rafter secrets . --quiet");
@@ -226,20 +226,21 @@ describe("ci init — generated workflow YAML validation", () => {
 
     it("--with-backend adds security-audit with needs", () => {
       rafter("ci init --platform gitlab --with-backend", { cwd: tmpDir });
-      const doc = readAndParse(path.join(tmpDir, ".gitlab-ci-rafter.yml"));
+      const doc = readAndParse(path.join(tmpDir, ".gitlab-ci.yml"));
       expect(doc["security-audit"]).toBeDefined();
       expect(doc["security-audit"].needs).toEqual(["secret-scan"]);
-      expect(doc["security-audit"].variables.RAFTER_API_KEY).toBeDefined();
+      // A self-referencing variable would send the literal "$RAFTER_API_KEY" when unset.
+      expect(doc["security-audit"].variables).toBeUndefined();
     });
   });
 
   describe("CircleCI", () => {
     it("generates valid YAML with required structure", () => {
       rafter("ci init --platform circleci", { cwd: tmpDir });
-      const doc = readAndParse(path.join(tmpDir, ".circleci/rafter-security.yml"));
+      const doc = readAndParse(path.join(tmpDir, ".circleci/config.yml"));
       expect(doc.version).toBe(2.1);
       expect(doc.jobs["secret-scan"]).toBeDefined();
-      expect(doc.jobs["secret-scan"].docker[0].image).toBe("cimg/node:20.0");
+      expect(doc.jobs["secret-scan"].docker[0].image).toBe("cimg/node:lts");
       expect(doc.workflows).toBeDefined();
       expect(doc.workflows.security.jobs).toContain("secret-scan");
       expect(doc.jobs["security-audit"]).toBeUndefined();
@@ -247,7 +248,7 @@ describe("ci init — generated workflow YAML validation", () => {
 
     it("secret-scan steps include checkout and commands", () => {
       rafter("ci init --platform circleci", { cwd: tmpDir });
-      const doc = readAndParse(path.join(tmpDir, ".circleci/rafter-security.yml"));
+      const doc = readAndParse(path.join(tmpDir, ".circleci/config.yml"));
       const steps = doc.jobs["secret-scan"].steps;
       expect(steps[0]).toBe("checkout");
       expect(steps[1].run.command).toContain("@rafter-security/cli");
@@ -256,7 +257,7 @@ describe("ci init — generated workflow YAML validation", () => {
 
     it("--with-backend adds security-audit with requires in workflow", () => {
       rafter("ci init --platform circleci --with-backend", { cwd: tmpDir });
-      const doc = readAndParse(path.join(tmpDir, ".circleci/rafter-security.yml"));
+      const doc = readAndParse(path.join(tmpDir, ".circleci/config.yml"));
       expect(doc.jobs["security-audit"]).toBeDefined();
       const workflowJobs = doc.workflows.security.jobs;
       const auditEntry = workflowJobs.find((j: any) => typeof j === "object" && j["security-audit"]);
@@ -291,5 +292,52 @@ describe("ci init — edge cases", () => {
     const r = rafter(["ci", "init", "--platform", "github", "--output", deep], { cwd: tmpDir });
     expect(r.exitCode).toBe(0);
     expect(fs.existsSync(deep)).toBe(true);
+  });
+});
+
+describe("ci init — a first run works as generated", () => {
+  const read = (f: string) => fs.readFileSync(path.join(tmpDir, f), "utf-8");
+
+  it("writes the file GitLab reads when there is none", () => {
+    expect(rafter("ci init --platform gitlab", { cwd: tmpDir }).exitCode).toBe(0);
+    expect((yaml.load(read(".gitlab-ci.yml")) as any)["secret-scan"].stage).toBe("test");
+  });
+
+  it("leaves someone's GitLab pipeline alone and says the new file is not active", () => {
+    fs.writeFileSync(path.join(tmpDir, ".gitlab-ci.yml"), "stages: [build]\n");
+    const r = rafter("ci init --platform gitlab", { cwd: tmpDir });
+    expect(read(".gitlab-ci.yml")).toBe("stages: [build]\n");
+    expect(fs.existsSync(path.join(tmpDir, ".gitlab-ci-rafter.yml"))).toBe(true);
+    const run = execFileSync("sh", ["-c", `node ${CLI} ci init --platform gitlab 2>&1`], { cwd: tmpDir, encoding: "utf-8" });
+    expect(run).toContain("Not active yet");
+    expect(run).toContain("- local: .gitlab-ci-rafter.yml");
+    expect(r.exitCode).toBe(0);
+  });
+
+  it("writes config.yml for CircleCI, installing with sudo on a supported Node", () => {
+    expect(rafter("ci init --platform circleci", { cwd: tmpDir }).exitCode).toBe(0);
+    const job = (yaml.load(read(".circleci/config.yml")) as any).jobs["secret-scan"];
+    expect(job.docker[0].image).toBe("cimg/node:lts");
+    expect(job.steps[1].run.command).toBe("sudo npm install -g @rafter-security/cli");
+  });
+
+  it("runs on master too, on Node 22, and skips the remote audit for fork pull requests", () => {
+    rafter("ci init --platform github --with-remote", { cwd: tmpDir });
+    const doc = yaml.load(read(".github/workflows/rafter-security.yml")) as any;
+    expect(doc.on.push.branches).toEqual(["main", "master"]);
+    expect(doc.jobs["secret-scan"].steps[1].with["node-version"]).toBe(22);
+    expect(doc.jobs["security-audit"].if).toContain("head.repo.full_name == github.repository");
+  });
+
+  it("detects the platform from origin in a repo with no CI files", () => {
+    execFileSync("git", ["init", "-q"], { cwd: tmpDir });
+    execFileSync("git", ["remote", "add", "origin", "git@github.com:o/r.git"], { cwd: tmpDir });
+    expect(rafter("ci init", { cwd: tmpDir }).stdout).toContain("github");
+  });
+
+  it("gives the remote audit longer than a silent ten minutes", () => {
+    rafter("ci init --platform circleci --with-remote", { cwd: tmpDir });
+    const step = (yaml.load(read(".circleci/config.yml")) as any).jobs["security-audit"].steps[2].run;
+    expect(step.no_output_timeout).toBe("45m");
   });
 });

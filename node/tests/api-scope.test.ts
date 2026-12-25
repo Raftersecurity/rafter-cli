@@ -98,7 +98,7 @@ describe("handle403", () => {
     const output = stderrSpy.mock.calls.map((c) => c[0]).join("\n");
     expect(output).toContain("read access");
     expect(output).toContain("Read & Scan");
-    expect(output).toContain("https://rfrr.co/account");
+    expect(output).toContain("https://rafter.so/account");
   });
 
   it("returns EXIT_INSUFFICIENT_SCOPE for scope in string body", () => {

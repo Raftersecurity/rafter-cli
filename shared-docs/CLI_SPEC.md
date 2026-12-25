@@ -17,7 +17,7 @@ The CLI follows UNIX principles:
 - **Exit codes** are a **stable contract** — documented semantics across versions
 - **Deterministic** — same inputs produce the same findings for a given CLI version
 - **Side effects are explicit** — config and audit logs write to `~/.rafter/`; some commands (e.g. `ci init`, `policy export`) accept `--output` to write files
-- **No exfiltration** — no code leaves your machine unless you explicitly use the remote API, and is deleted immediately after analysis completes
+- **No exfiltration** — no code leaves your machine unless you explicitly use the remote API. For a remote scan, the clone is deleted when the scan ends and the report keeps code snippets
 
 ## Exit Codes
 
@@ -649,7 +649,7 @@ Risk tiers: critical (blocked), high (approval required), medium (approval on mo
 **Approval model.** A command that requires approval is approved only by a person at an interactive terminal: the prompt is offered only when stdin is a TTY, and otherwise the command is denied with exit `1` and a message saying so. A piped `yes` is not an approval and no flag stands in for one, because anything an agent can pass, the agent can pass on its own. The machine owner widens policy in `~/.rafter/config.json` (`commandPolicy`), not per call. Both runtimes.
 
 **Rafter's own configuration is protected (rf-vnxs).** These are classified critical, so no policy, mode or allowlist can approve them, and the hook's deny message names rf-vnxs:
-- `rafter … config set` on a key under `agent.hooks`, `agent.commandPolicy` or `agent.riskLevel`, and `rafter agent disable`, at any argv position (so `bash -c "rafter …"` counts).
+- `rafter … config set` on `agent` itself or a key under `agent.hooks`, `agent.commandPolicy` or `agent.riskLevel` (camelCase or snake_case), and `rafter agent disable`, at any argv position (so `bash -c "rafter …"` counts).
 - A Write/Edit/apply_patch whose target is inside the rafter dir (`~/.rafter`).
 - A shell statement that names the rafter dir and is not read-only (sable-36oe). A statement *names* the dir when any word, quoted or not, has `.rafter` as a whole path component, compared case-insensitively: `~/.rafter`, `$HOME/.rafter`, `/home/u/.rafter`, `./.rafter`, `'.rafter'` inside `python -c` code or a heredoc body, an unquoted glob that can expand to it (`~/.raf*`), or a brace list that does (`~/.{rafter,x}`). `.rafter.yml` and `.rafterignore` do not name it. The argv0 of a statement is exempt, so running `~/.rafter/bin/betterleaks version` is allowed; its arguments still count. The command is split on `;`, `&&`, `||`, `|`, `&` and newlines, including inside command substitutions, and each statement that names the dir must itself be read-only; statements that do not name it are not constrained, so `cat ~/.rafter/config.json && npm test` is allowed. A statement is read-only when it has no output redirect (other than to `/dev/null` or an fd dup such as `2>&1`) and its argv0 is a bare name or a system bin path (`/bin`, `/usr/bin`, `/usr/local/bin`, `/opt/homebrew/bin`, and their `sbin`) in this list: `cat`, `more`, `head`, `tail`, `ls`, `stat`, `file` (not `-C`), `wc`, `grep`, `egrep`, `fgrep`, `rg` (not `--pre`), `jq`, `diff`, `cmp`, `md5sum`, `sha1sum`, `sha224sum`, `sha256sum`, `sha384sum`, `sha512sum`, `shasum`, `b2sum`, `cksum`, `find` (not `-delete`, `-exec`, `-execdir`, `-ok`, `-okdir`, `-fprint`, `-fprint0`, `-fprintf`, `-fls`), `test`, `[`, `realpath`, `readlink`, `du`, and `cd`/`pushd`/`popd` to a target outside the dir. `sed` and `less` are deliberately absent (sed's `w`/`e` commands write and execute without `-i`; `less -o` writes a file). A `cd` into the dir is itself protected, because the agent's shell keeps its cwd between calls; that is what keeps `cd ~/.rafter && echo x > config.json` blocked. A write that never names the dir (`echo x > config.json`) is not caught. Both runtimes.
 
@@ -1031,6 +1031,8 @@ Manage agent configuration (dot-notation paths).
 - `rafter agent config get <key>` — read value
 - `rafter agent config set <key> <value>` — write value
 
+Keys may be spelled in camelCase or snake_case, and `scan.<key>` (the `.rafter.yml` form) means `agent.scan.<key>`. `set` exits 2 and writes nothing when no such key exists or the value has the wrong type; `get` exits 1 for a key that is not set.
+
 Config keys: `agent.riskLevel`, `agent.skills.autoUpdate`, `agent.skills.installOnInit`, `agent.skills.backupBeforeUpdate`, `agent.commandPolicy.mode`, `agent.commandPolicy.blockedPatterns`, `agent.commandPolicy.requireApproval`, `agent.outputFiltering.redactSecrets`, `agent.audit.logAllActions`, `agent.audit.retentionDays`, `agent.audit.logLevel`, `agent.notifications.webhook`, `agent.notifications.minRiskLevel`, `backend.apiKey` (Python: `backend.api_key`).
 
 **Credential handling.** The global config (`~/.rafter/config.json`) is written with `0600` perms (owner-only; the directory is `0700`), and an existing looser-perm file is tightened on the next write. Values under credential-named keys (matching `api_?key`/`token`/`secret`/`password`/`credential`) are **masked** (`abcd****`) anywhere the config is rendered — `config show`, `config get`, the `config set` confirmation echo, and the MCP `get_config` tool + `rafter://config` / `rafter://policy` resources — so a stored key is never printed in cleartext or handed to an MCP client. The value is still stored verbatim on disk (it is a bearer token); the protection is file perms + display redaction.
@@ -1192,7 +1194,24 @@ Generate CI/CD pipeline configuration for secret scanning.
 - `--with-remote` — include remote security audit job (requires `RAFTER_API_KEY`)
 - `--with-backend` — deprecated alias for `--with-remote`
 
-Auto-detection: checks for `.github/`, `.gitlab-ci.yml`, `.circleci/` in cwd.
+Auto-detection: checks for `.github/`, `.gitlab-ci.yml`, `.circleci/` in cwd, then whether `origin` is on github.com or gitlab.com.
+
+Where the file goes: GitLab reads `.gitlab-ci.yml` and CircleCI reads `.circleci/config.yml`, so the config is written there when the file is absent or was generated by `ci init`. A pipeline someone else wrote is never touched: the config goes to `.gitlab-ci-rafter.yml` or `.circleci/rafter-security.yml` and stderr says it is not active yet and how to wire it in.
+
+### Remote scans from CI
+
+When `--repo` and `--branch` are not both given, `rafter run` reads the CI provider's variables before asking git:
+
+| Provider | Repository | Branch |
+|----------|------------|--------|
+| GitHub, Gitea, Forgejo Actions | `GITHUB_REPOSITORY` on the host in `GITHUB_SERVER_URL` | `GITHUB_HEAD_REF`, else `GITHUB_REF_NAME` |
+| GitLab CI | `CI_MERGE_REQUEST_SOURCE_PROJECT_PATH`, else `CI_PROJECT_PATH` | `CI_MERGE_REQUEST_SOURCE_BRANCH_NAME`, `CI_COMMIT_BRANCH`, `CI_COMMIT_TAG` |
+| Bitbucket Pipelines | `BITBUCKET_REPO_FULL_NAME` | `BITBUCKET_BRANCH`, `BITBUCKET_TAG` |
+| CircleCI | from `origin` | `CIRCLE_BRANCH`, `CIRCLE_TAG` |
+
+`--repo` names another repository to scan, and so does `CI_REPOSITORY` everywhere but on GitHub, Gitea and Forgejo Actions. The branch still comes from the job, so pass `--branch` too when it differs there.
+
+The remote scan clones from github.com, gitlab.com, bitbucket.org, gitea.com, codeberg.org and `*.gitea.io` only. A CI job on any other host, or a pull request from a fork on GitHub or CircleCI, exits `1` without submitting a scan of the job's own repository. Neither stops a scan of another repository. A response that carries no completed scan (an unknown status, or a page that is not the API's) also exits `1`.
 
 ### GitHub Action (`action.yml`)
 

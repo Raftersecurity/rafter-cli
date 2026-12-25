@@ -54,6 +54,14 @@ jobs:
       - name: Run action.yml defaults / drift check
         run: bash github-action/tests/test-action-yml-defaults.sh
 
+  test-action-outcomes:
+    name: "Outcomes: unscannable, failed and partial runs say so"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run the action's steps against a local stand-in API
+        run: python3 github-action/tests/test-action-outcomes.py
+
   # sable-l10k — a paying customer's run died on a single transient 500 during
   # polling ("Failed to fetch report from storage: Object not found"). The
   # report is not durable the instant a scan flips to completed, so that 500 is
