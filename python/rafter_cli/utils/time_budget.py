@@ -19,8 +19,8 @@ def can_interrupt() -> bool:
 
 @contextlib.contextmanager
 def at_most(seconds: float):
-    """Stop the block after ``seconds``, but not in the middle of a search
-    made of many short matches: Python looks for signals only inside a long one."""
+    """Stop the block after ``seconds``, whatever it is doing: Python's regular
+    expressions look for signals while they match."""
     if not can_interrupt() or threading.current_thread() is not threading.main_thread():
         yield
         return
