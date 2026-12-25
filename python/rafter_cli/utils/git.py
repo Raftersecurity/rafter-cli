@@ -3,12 +3,13 @@ from __future__ import annotations
 
 import re
 import subprocess
+import sys
 from urllib.parse import urlsplit
 
 
 def _run(cmd: list[str], cwd: str | None = None) -> str:
     return subprocess.check_output(
-        cmd, text=True, stderr=subprocess.DEVNULL, cwd=cwd
+        cmd, text=True, encoding=sys.getfilesystemencoding(), errors="surrogateescape", stderr=subprocess.DEVNULL, cwd=cwd
     ).strip()
 
 
@@ -49,7 +50,7 @@ def remote_branch_sha(branch: str, cwd: str | None = None) -> str | None | bool:
             ["git", "ls-remote", "--exit-code", "--heads", "origin", f"refs/heads/{branch}"],
             cwd=cwd,
             capture_output=True,
-            text=True,
+            text=True, encoding="utf-8", errors="replace",
             timeout=15,
             env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
         )

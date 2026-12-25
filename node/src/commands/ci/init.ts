@@ -3,6 +3,7 @@ import fs from "fs";
 import path from "path";
 import { git } from "../../utils/git.js";
 import { fmt, isAgentMode } from "../../utils/formatter.js";
+import { writeUserFile } from "../../utils/user-file.js";
 
 type CIPlatform = "github" | "gitlab" | "circleci";
 
@@ -43,7 +44,7 @@ export function createCiInitCommand(): Command {
         fs.mkdirSync(outputDir, { recursive: true });
       }
 
-      fs.writeFileSync(outputPath, content, "utf-8");
+      writeUserFile(outputPath, content);
 
       console.log(fmt.success(`Generated ${platform} CI config at ${outputPath}`));
       if (mainPath && path.resolve(outputPath) !== path.resolve(mainPath)) {

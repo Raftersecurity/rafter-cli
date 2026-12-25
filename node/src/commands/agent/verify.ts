@@ -10,6 +10,7 @@ import os from "os";
 import yaml from "js-yaml";
 import { fmt } from "../../utils/formatter.js";
 import { installStaleness, reconcileLines, stalenessLine } from "./update.js";
+import { stripBom } from "../../utils/config-file.js";
 
 /**
  * Run a configured PreToolUse hook command EXACTLY as Claude Code would — through
@@ -125,7 +126,7 @@ function checkConfig(): CheckResult {
 
   try {
     const content = fs.readFileSync(configPath, "utf-8");
-    JSON.parse(content);
+    JSON.parse(stripBom(content));
     return { name, passed: true, detail: configPath };
   } catch (e) {
     return { name, passed: false, detail: `Invalid JSON: ${configPath} — ${e}` };
@@ -148,7 +149,7 @@ function checkClaudeCode(): CheckResult {
   }
 
   try {
-    const settings = JSON.parse(fs.readFileSync(settingsPath, "utf-8"));
+    const settings = JSON.parse(stripBom(fs.readFileSync(settingsPath, "utf-8")));
     // Substring match — Python install writes an absolute path
     // (/home/foo/bin/rafter hook pretool), Node writes the bare command.
     const hooks = settings?.hooks?.PreToolUse || [];
@@ -276,7 +277,7 @@ function checkGemini(): CheckResult {
   }
 
   try {
-    const settings = JSON.parse(fs.readFileSync(settingsPath, "utf-8"));
+    const settings = JSON.parse(stripBom(fs.readFileSync(settingsPath, "utf-8")));
     const hasRafterMcp = settings?.mcpServers?.rafter != null;
     if (!hasRafterMcp) {
       return { name, passed: false, optional: true, detail: "Rafter MCP server not configured — run 'rafter agent init --with-gemini'" };
@@ -302,7 +303,7 @@ function checkCursor(): CheckResult {
   }
 
   try {
-    const config = JSON.parse(fs.readFileSync(mcpPath, "utf-8"));
+    const config = JSON.parse(stripBom(fs.readFileSync(mcpPath, "utf-8")));
     const hasRafterMcp = config?.mcpServers?.rafter != null;
     if (!hasRafterMcp) {
       return { name, passed: false, optional: true, detail: "Rafter MCP server not configured — run 'rafter agent init --with-cursor'" };
@@ -328,7 +329,7 @@ function checkWindsurf(): CheckResult {
   }
 
   try {
-    const config = JSON.parse(fs.readFileSync(mcpPath, "utf-8"));
+    const config = JSON.parse(stripBom(fs.readFileSync(mcpPath, "utf-8")));
     const hasRafterMcp = config?.mcpServers?.rafter != null;
     if (!hasRafterMcp) {
       return { name, passed: false, optional: true, detail: "Rafter MCP server not configured — run 'rafter agent init --with-windsurf'" };
@@ -354,7 +355,7 @@ function checkContinueDev(): CheckResult {
   }
 
   try {
-    const cfg = JSON.parse(fs.readFileSync(configPath, "utf-8"));
+    const cfg = JSON.parse(stripBom(fs.readFileSync(configPath, "utf-8")));
     const servers = cfg?.mcpServers;
     let hasRafter = false;
     if (Array.isArray(servers)) hasRafter = servers.some((s: any) => s?.name === "rafter");
@@ -471,7 +472,7 @@ function checkOpenCode(): CheckResult {
   }
 
   try {
-    const loaded = JSON.parse(fs.readFileSync(configPath, "utf-8"));
+    const loaded = JSON.parse(stripBom(fs.readFileSync(configPath, "utf-8")));
     const servers = (loaded && typeof loaded === "object" && !Array.isArray(loaded))
       ? (loaded as Record<string, any>).mcp
       : undefined;
@@ -528,7 +529,7 @@ function probeClaudeCode(): CheckResult {
   // the only faithful probe.)
   let configuredCmd = "rafter hook pretool";
   try {
-    const settings = JSON.parse(fs.readFileSync(settingsPath, "utf-8"));
+    const settings = JSON.parse(stripBom(fs.readFileSync(settingsPath, "utf-8")));
     for (const entry of settings?.hooks?.PreToolUse || []) {
       for (const h of entry.hooks || []) {
         const cmd = String(h?.command ?? "");

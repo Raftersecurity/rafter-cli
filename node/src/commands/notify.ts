@@ -3,6 +3,7 @@ import { API, resolveKey, EXIT_GENERAL_ERROR, EXIT_SCAN_NOT_FOUND, apiClient, ap
 import { validateWebhookUrl } from "../core/audit-logger.js";
 import { ConfigManager } from "../core/config-manager.js";
 import { fmt, isAgentMode } from "../utils/formatter.js";
+import { stripBom } from "../utils/config-file.js";
 
 interface Vulnerability {
   severity?: string;
@@ -302,7 +303,7 @@ export function createNotifyCommand(): Command {
         }
         const raw = Buffer.concat(chunks).toString("utf-8");
         try {
-          scanData = JSON.parse(raw);
+          scanData = JSON.parse(stripBom(raw));
         } catch {
           console.error("Error: stdin is not valid JSON");
           process.exit(EXIT_GENERAL_ERROR);

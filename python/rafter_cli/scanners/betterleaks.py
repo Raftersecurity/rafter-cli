@@ -172,7 +172,7 @@ class BetterleaksScanner:
         try:
             result = subprocess.run(
                 [self._path, "version"],
-                capture_output=True, text=True, timeout=5,
+                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5,
             )
             ok = result.returncode == 0
             return BetterleaksCheckResult(
@@ -194,7 +194,7 @@ class BetterleaksScanner:
         if binary_path:
             try:
                 result = subprocess.run(
-                    ["file", binary_path], capture_output=True, text=True, timeout=5
+                    ["file", binary_path], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5
                 )
                 lines.append(f"  file: {result.stdout.strip()}")
             except Exception:
@@ -202,7 +202,7 @@ class BetterleaksScanner:
 
         try:
             result = subprocess.run(
-                ["uname", "-a"], capture_output=True, text=True, timeout=5
+                ["uname", "-a"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5
             )
             lines.append(f"  uname: {result.stdout.strip()}")
         except Exception:
@@ -213,7 +213,7 @@ class BetterleaksScanner:
         if platform.system() == "Linux":
             try:
                 result = subprocess.run(
-                    "ldd --version 2>&1 || true", shell=True, capture_output=True, text=True, timeout=5
+                    "ldd --version 2>&1 || true", shell=True, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5
                 )
                 ldd_out = result.stdout + result.stderr
                 if "musl" in ldd_out:
@@ -343,7 +343,7 @@ class BetterleaksScanner:
         engine and mark the run degraded. Mirrors `parseResults` in
         node/src/scanners/betterleaks.ts — keep the two in sync.
         """
-        with open(report_path) as f:
+        with open(report_path, encoding="utf-8", errors="replace") as f:
             content = f.read().strip()
         if not content:
             raise RuntimeError("Betterleaks scan failed (empty report)")

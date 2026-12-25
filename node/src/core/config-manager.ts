@@ -5,6 +5,7 @@ import { getDefaultConfig, getConfigPath, getRafterDir, CONFIG_VERSION } from ".
 import { hasTopLevelPlusApproval, readConfigFile, setInConfigFile } from "./config-keys.js";
 import { loadPolicy, findPolicyFile } from "./policy-loader.js";
 import { readingFile, warnOnce } from "./warn-once.js";
+import { LeftAlone, writeUserFile } from "../utils/user-file.js";
 
 // Config keys whose *leaf name* names a bearer credential. Values under these
 // keys must be masked before the config is shown to a human or handed to an MCP
@@ -99,14 +100,8 @@ export class ConfigManager {
       fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     }
 
-    // Write config 0600 — it may hold a backend API key. writeFileSync's `mode`
-    // only applies when the file is *created*, so chmod existing files too.
-    fs.writeFileSync(this.configPath, text, { encoding: "utf-8", mode: 0o600 });
-    try {
-      fs.chmodSync(this.configPath, 0o600);
-    } catch {
-      // Best effort — chmod is a no-op/throws on some platforms (e.g. Windows).
-    }
+    // It may hold a backend API key: owner-only before any content is in it.
+    writeUserFile(this.configPath, text, { copy: false, mode: 0o600 });
   }
 
   /**
@@ -173,7 +168,7 @@ export class ConfigManager {
   /** What the file holds, as it is; the default config when there is no file. */
   private readForChange(): Record<string, any> {
     if (this.isMissing()) return getDefaultConfig();
-    const refuse = (why: string) => new ConfigFileError(`${this.configPath} ${why}. Fix the file first; nothing was written to it.`);
+    const refuse = (why: string) => new ConfigFileError(`${this.configPath} ${why}. Fix the file first; nothing was written to it, and it is unchanged.`);
     let text: string;
     try {
       text = new TextDecoder("utf-8", { fatal: true }).decode(fs.readFileSync(this.configPath));

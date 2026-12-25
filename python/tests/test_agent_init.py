@@ -10,6 +10,7 @@ import pytest
 import yaml
 from typer.testing import CliRunner
 
+from rafter_cli.utils.config_file import UnusableConfig
 from rafter_cli.commands.agent import (
     _install_claude_code_hooks,
     _install_claude_code_mcp,
@@ -65,30 +66,28 @@ class TestInstallHermesMcp:
 
         assert first == second, "second install should be a no-op"
 
-    def test_recovers_from_unreadable_yaml(self, tmp_path, monkeypatch):
+    def test_leaves_unreadable_yaml(self, tmp_path, monkeypatch):
         monkeypatch.setattr(Path, "home", lambda: tmp_path)
         hermes_dir = tmp_path / ".hermes"
         hermes_dir.mkdir()
-        # Deliberately broken YAML — installer must not raise; should
-        # warn and write a fresh config containing the rafter entry.
-        (hermes_dir / "config.yaml").write_text("mcp_servers: [this is not\n  a valid: mapping")
+        broken = "mcp_servers: [this is not\n  a valid: mapping"
+        (hermes_dir / "config.yaml").write_text(broken)
 
-        assert _install_hermes_mcp(tmp_path)
-        config = yaml.safe_load((hermes_dir / "config.yaml").read_text())
-        assert "rafter" in config["mcp_servers"]
+        with pytest.raises(UnusableConfig):
+            _install_hermes_mcp(tmp_path)
+        assert (hermes_dir / "config.yaml").read_text() == broken
 
-    def test_replaces_array_shape_mcp_servers(self, tmp_path, monkeypatch):
-        """If a user wrote `mcp_servers:` as a list (wrong shape), the
-        installer must coerce it to a dict rather than blow up."""
+    def test_leaves_array_shape_mcp_servers(self, tmp_path, monkeypatch):
+        """`mcp_servers:` as a list is a shape rafter does not know."""
         monkeypatch.setattr(Path, "home", lambda: tmp_path)
         hermes_dir = tmp_path / ".hermes"
         hermes_dir.mkdir()
-        (hermes_dir / "config.yaml").write_text(yaml.safe_dump({"mcp_servers": ["junk"]}))
+        written = yaml.safe_dump({"mcp_servers": ["junk"]})
+        (hermes_dir / "config.yaml").write_text(written)
 
-        assert _install_hermes_mcp(tmp_path)
-        config = yaml.safe_load((hermes_dir / "config.yaml").read_text())
-        assert isinstance(config["mcp_servers"], dict)
-        assert config["mcp_servers"]["rafter"]["command"] == "rafter"
+        with pytest.raises(UnusableConfig):
+            _install_hermes_mcp(tmp_path)
+        assert (hermes_dir / "config.yaml").read_text() == written
 
 
 class TestHermesDetection:
@@ -187,44 +186,36 @@ class TestInstallOpenCodeMcp:
 
         assert first == second, "second install should be a no-op"
 
-    def test_recovers_from_unreadable_json(self, tmp_path, monkeypatch):
+    def test_leaves_unreadable_json(self, tmp_path, monkeypatch):
         monkeypatch.setattr(Path, "home", lambda: tmp_path)
         opencode_dir = tmp_path / ".config" / "opencode"
         opencode_dir.mkdir(parents=True)
-        # Deliberately broken JSON — installer must not raise; should warn and
-        # write a fresh config containing the rafter entry.
         (opencode_dir / "opencode.json").write_text("{ this is not valid json")
 
-        assert _install_opencode_mcp(tmp_path)
-        config = json.loads((opencode_dir / "opencode.json").read_text())
-        assert config["mcp"]["rafter"]["type"] == "local"
+        with pytest.raises(UnusableConfig):
+            _install_opencode_mcp(tmp_path)
+        assert (opencode_dir / "opencode.json").read_text() == "{ this is not valid json"
 
-    def test_replaces_array_shape_mcp(self, tmp_path, monkeypatch):
-        """If a user wrote `mcp:` as a list (wrong shape), the installer must
-        coerce it to a dict rather than blow up."""
+    def test_leaves_array_shape_mcp(self, tmp_path, monkeypatch):
+        """`mcp:` as a list is a shape rafter does not know."""
         monkeypatch.setattr(Path, "home", lambda: tmp_path)
         opencode_dir = tmp_path / ".config" / "opencode"
         opencode_dir.mkdir(parents=True)
         (opencode_dir / "opencode.json").write_text(json.dumps({"mcp": ["junk"]}))
 
-        assert _install_opencode_mcp(tmp_path)
-        config = json.loads((opencode_dir / "opencode.json").read_text())
-        assert isinstance(config["mcp"], dict)
-        assert config["mcp"]["rafter"]["command"] == ["rafter", "mcp", "serve"]
+        with pytest.raises(UnusableConfig):
+            _install_opencode_mcp(tmp_path)
+        assert json.loads((opencode_dir / "opencode.json").read_text()) == {"mcp": ["junk"]}
 
-    def test_recovers_from_non_object_toplevel(self, tmp_path, monkeypatch):
-        """Valid JSON whose top level is a list/primitive must be replaced with a
-        fresh object, not crash on .get() (rafter review parity fix)."""
+    def test_leaves_non_object_toplevel(self, tmp_path, monkeypatch):
         monkeypatch.setattr(Path, "home", lambda: tmp_path)
         opencode_dir = tmp_path / ".config" / "opencode"
         opencode_dir.mkdir(parents=True)
         (opencode_dir / "opencode.json").write_text(json.dumps([1, 2, 3]))
 
-        assert _install_opencode_mcp(tmp_path)
-        config = json.loads((opencode_dir / "opencode.json").read_text())
-        assert isinstance(config, dict)
-        assert config["mcp"]["rafter"]["type"] == "local"
-        assert config["$schema"] == "https://opencode.ai/config.json"
+        with pytest.raises(UnusableConfig):
+            _install_opencode_mcp(tmp_path)
+        assert json.loads((opencode_dir / "opencode.json").read_text()) == [1, 2, 3]
 
 
 class TestOpenCodeDetection:
@@ -280,8 +271,8 @@ class TestOpenCodeDetection:
             agent_components.reset_registry_cache()
 
     def test_opencode_mcp_component_handles_non_object_config(self, tmp_path, monkeypatch):
-        """is_installed()/install() must not crash on a valid-but-non-object
-        top-level config (rafter review parity fix)."""
+        """is_installed() answers no for a valid-but-non-object top level, and
+        install() leaves it."""
         from rafter_cli.commands import agent_components
         monkeypatch.setattr(Path, "home", lambda: tmp_path)
         opencode_dir = tmp_path / ".config" / "opencode"
@@ -292,11 +283,9 @@ class TestOpenCodeDetection:
             spec = agent_components.resolve_component("opencode.mcp")
             assert spec is not None
             assert not spec.is_installed()  # must not raise on a list top-level
-            spec.install()
-            assert spec.is_installed()
-            config = json.loads((opencode_dir / "opencode.json").read_text())
-            assert isinstance(config, dict)
-            assert config["mcp"]["rafter"]["type"] == "local"
+            with pytest.raises(UnusableConfig):
+                spec.install()
+            assert json.loads((opencode_dir / "opencode.json").read_text()) == [1, 2, 3]
         finally:
             agent_components.reset_registry_cache()
 
@@ -1159,12 +1148,12 @@ class TestInstallClaudeCodeMcp:
         assert "other" in config["mcpServers"]
         assert "rafter" in config["mcpServers"]
 
-    def test_recovers_from_unreadable_mcp_json(self, tmp_path):
+    def test_leaves_unreadable_mcp_json(self, tmp_path):
         (tmp_path / ".mcp.json").write_text("{ not json")
-        _install_claude_code_mcp(tmp_path)
+        with pytest.raises(UnusableConfig):
+            _install_claude_code_mcp(tmp_path)
 
-        config = json.loads((tmp_path / ".mcp.json").read_text())
-        assert config["mcpServers"]["rafter"]["command"] == "rafter"
+        assert (tmp_path / ".mcp.json").read_text() == "{ not json"
 
 
 # ── Continue.dev hooks pruned (rf-cia phase b) ─────────────────────────

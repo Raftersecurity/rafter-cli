@@ -321,7 +321,7 @@ def usage_status(env: dict | None = None) -> tuple[bool, str]:
     if dnt not in ("", "0", "false"):
         return False, "env:DO_NOT_TRACK"
     try:
-        cfg = json.loads(get_config_path().read_text(encoding="utf-8"))
+        cfg = json.loads(get_config_path().read_text(encoding="utf-8-sig", errors="replace"))
         v = ((cfg.get("agent") or {}).get("usage") or {}).get("enabled")
         if v is False:
             return False, "config"

@@ -411,7 +411,7 @@ def notify(
         scan_data = _fetch_scan(scan_id, key)
     elif not sys.stdin.isatty():
         # Read from stdin
-        raw = sys.stdin.read()
+        raw = sys.stdin.buffer.read().decode("utf-8-sig", "replace")
         try:
             scan_data = json.loads(raw)
         except json.JSONDecodeError:

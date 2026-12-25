@@ -52,7 +52,7 @@ def parse_range(cwd: str | None, range_: str, excludes: list[str] | None = None)
     def resolve(rev: str, type_: str) -> str | None:
         r = subprocess.run(
             ["git", _NO_REPLACE, "rev-parse", "--verify", "-q", "--end-of-options", f"{rev}^{{{type_}}}"],
-            cwd=cwd, capture_output=True, text=True,
+            cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace",
         )
         return r.stdout.strip() if r.returncode == 0 else None
 

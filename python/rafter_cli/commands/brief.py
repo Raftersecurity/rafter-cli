@@ -283,13 +283,13 @@ rafter brief commands    # know what commands are available
 
 def _load_skill(name: str) -> str:
     """Load a skill file and strip YAML frontmatter."""
-    raw = (RESOURCES_DIR / name / "SKILL.md").read_text()
+    raw = (RESOURCES_DIR / name / "SKILL.md").read_text(encoding="utf-8")
     return re.sub(r"^---[\s\S]*?---\n*", "", raw).strip()
 
 
 def _load_skill_doc(skill: str, doc: str) -> str:
     """Load a sub-doc from <skill>/docs/<doc>.md."""
-    return (RESOURCES_DIR / skill / "docs" / f"{doc}.md").read_text().strip()
+    return (RESOURCES_DIR / skill / "docs" / f"{doc}.md").read_text(encoding="utf-8").strip()
 
 
 RAFTER_SUBDOCS: list[tuple[str, str]] = [

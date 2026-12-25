@@ -691,7 +691,7 @@ def _scan_patch(kind: str, read_patch, cwd: str, git_opts: list[str], messages=N
     try:
         rev = subprocess.run(
             ["git", *git_opts, "rev-parse", "--show-toplevel"],
-            capture_output=True, text=True, cwd=cwd,
+            capture_output=True, text=True, encoding=sys.getfilesystemencoding(), errors="surrogateescape", cwd=cwd,
         )
     except OSError:
         return empty

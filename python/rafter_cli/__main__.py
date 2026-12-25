@@ -28,6 +28,7 @@ from .commands.skill import skill_app
 from .commands.counters import counters_app
 from .core import usage_counters
 from .utils.formatter import set_agent_mode
+from .utils.user_file import LeftAlone
 
 app = typer.Typer(
     name="rafter",
@@ -85,7 +86,7 @@ def completion(
     env_map = {"bash": "bash", "zsh": "zsh", "fish": "fish"}
     result = subprocess.run(
         [sys.executable, "-m", "rafter_cli", "--show-completion", env_map[shell]],
-        capture_output=True, text=True,
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
     )
     if result.returncode != 0:
         # Fallback: use _RAFTER_COMPLETE env var approach
@@ -94,7 +95,7 @@ def completion(
         env[f"_RAFTER_COMPLETE"] = f"{shell}_source"
         result = subprocess.run(
             [sys.executable, "-m", "rafter_cli"],
-            capture_output=True, text=True, env=env,
+            capture_output=True, text=True, encoding="utf-8", errors="replace", env=env,
         )
     typer.echo(result.stdout, nl=False)
 
@@ -197,7 +198,12 @@ def run() -> None:
     _never_fail_to_print()
     command = typer.main.get_command(app)
     _allow_agent_flag_at_any_depth(command)
-    usage_counters.run_app(command)
+    try:
+        usage_counters.run_app(command)
+    except LeftAlone as e:
+        # A file left alone is an answer, not a crash: one line, no traceback.
+        print(e, file=sys.stderr)
+        sys.exit(1)
 
 
 if __name__ == "__main__":

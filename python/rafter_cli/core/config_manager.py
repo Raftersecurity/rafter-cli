@@ -7,6 +7,7 @@ import re as _re
 from dataclasses import asdict, fields as _fields, replace
 from pathlib import Path
 
+from ..utils.user_file import LeftAlone, write_user_file
 from .config_keys import has_top_level_plus_approval, read_config_file, set_in_config_file
 from .config_schema import (
     CONFIG_VERSION,
@@ -108,13 +109,8 @@ class ConfigManager:
             self._path.parent.chmod(0o700)  # dir may hold credentials/audit log
         except OSError:
             pass
-        self._path.write_text(text)
-        # Config may hold a backend API key — keep it owner-only. write_text does
-        # not set mode, and an existing file keeps its old perms, so chmod here.
-        try:
-            self._path.chmod(0o600)
-        except OSError:
-            pass  # best effort (e.g. Windows)
+        # It may hold a backend API key: owner-only before any content is in it.
+        write_user_file(self._path, text, copy=False, mode=0o600)
 
     def _read_for_change(self) -> dict:
         """What the file holds, as it is; the default config when there is no file."""
@@ -122,7 +118,7 @@ class ConfigManager:
             return self._to_dict(get_default_config())
 
         def refuse(why: str) -> ConfigFileError:
-            return ConfigFileError(f"{self._path} {why}. Fix the file first; nothing was written to it.")
+            return ConfigFileError(f"{self._path} {why}. Fix the file first; nothing was written to it, and it is unchanged.")
 
         try:
             text = self._path.read_bytes().decode("utf-8-sig")
@@ -176,8 +172,9 @@ class ConfigManager:
         set_in_config_file(raw, key_path if isinstance(key_path, list) else key_path.split("."), value)
         try:
             self._write(raw)
-        except OSError as exc:
-            raise ConfigFileError(f"{self._path} cannot be written ({errno.errorcode.get(exc.errno, exc.errno)}).") from None
+        except (OSError, LeftAlone) as exc:
+            code = getattr(exc, "errno", None)
+            raise ConfigFileError(f"{self._path} cannot be written ({errno.errorcode.get(code, code or exc)}).") from None
 
     def record(self, key_path: str | list[str], value) -> bool:
         """``set``, for a caller whose own work is done whether or not the
@@ -211,7 +208,8 @@ class ConfigManager:
                     "",
                     "Support for loading custom patterns from this directory is planned",
                     "for a future release.",
-                ]) + "\n"
+                ]) + "\n",
+                encoding="utf-8", newline="\n",
             )
 
         if self._is_missing():

@@ -33,7 +33,7 @@ def report_main(
             raise typer.Exit(code=2)
         json_data = resolved.read_text(encoding="utf-8")
     elif not sys.stdin.isatty():
-        json_data = sys.stdin.read()
+        json_data = sys.stdin.buffer.read().decode("utf-8-sig", "replace")
     else:
         typer.echo(
             "Error: No input provided. Pipe scan results or provide a file path.\n"

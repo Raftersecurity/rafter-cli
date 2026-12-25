@@ -1,0 +1,281 @@
+/** The one writer for files that are not rafter's alone: a copy first, then a rename. */
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { spawn, spawnSync } from "child_process";
+import fs from "fs";
+import os from "os";
+import path from "path";
+import yaml from "js-yaml";
+import { copiesDir, backupsRoot, keepCopy, LeftAlone, removeUserFile, setQuiet, writeUserFile } from "../src/utils/user-file.js";
+import { loadConfig } from "../src/utils/config-file.js";
+import { editYaml } from "../src/utils/yaml-edit.js";
+import { writeSuppression } from "../src/core/suppression-writer.js";
+
+const CLI = path.resolve(__dirname, "..", "dist", "index.js");
+const posix = process.platform !== "win32";
+let tmp: string;
+let home: string;
+let oldHome: string | undefined;
+let said: string[];
+
+beforeEach(() => {
+  tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "rafter-write-")));
+  home = path.join(tmp, "home");
+  fs.mkdirSync(home);
+  oldHome = process.env.HOME;
+  process.env.HOME = home;
+  said = [];
+  setQuiet(false);
+  vi.spyOn(console, "error").mockImplementation((line: string) => void said.push(line));
+});
+afterEach(() => {
+  vi.restoreAllMocks();
+  process.env.HOME = oldHome;
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+const file = (name: string, content: string) => {
+  const f = path.join(tmp, name);
+  fs.mkdirSync(path.dirname(f), { recursive: true });
+  fs.writeFileSync(f, content);
+  return f;
+};
+const read = (f: string) => fs.readFileSync(f, "utf-8");
+const copies = (f: string) => {
+  const dir = copiesDir(fs.realpathSync(f));
+  return fs.existsSync(dir) ? fs.readdirSync(dir).filter((n) => n !== "original-path").sort().map((n) => path.join(dir, n)) : [];
+};
+
+describe("writeUserFile", () => {
+  it("copies the old content before a change and says where", () => {
+    const f = file("settings.json", "old\r\n");
+    expect(writeUserFile(f, "new")).toBe(true);
+    const [copy] = copies(f);
+    expect([read(copy), read(f)]).toEqual(["old\r\n", "new"]);
+    expect(read(path.join(path.dirname(copy), "original-path")).trim()).toBe(f);
+    expect(said.join()).toContain(copy);
+    if (posix) {
+      expect([backupsRoot(), path.dirname(copy), copy].map((p) => fs.statSync(p).mode & 0o777)).toEqual([0o700, 0o700, 0o600]);
+    }
+  });
+
+  it("copies nothing when nothing changes, and says nothing when quiet", () => {
+    const f = file("f", "same");
+    expect(writeUserFile(f, "same")).toBe(false);
+    expect(copies(f)).toEqual([]);
+    setQuiet(true);
+    writeUserFile(f, "other");
+    expect(said).toEqual([]);
+  });
+
+  it("keeps the last ten copies and deletes nothing else", () => {
+    const f = file("f", "0");
+    writeUserFile(f, "1");
+    const notes = path.join(path.dirname(copies(f)[0]), "notes.txt");
+    fs.writeFileSync(notes, "mine");
+    for (let n = 2; n < 15; n++) writeUserFile(f, String(n));
+    expect(copies(f).filter((c) => c !== notes).map(read)).toEqual(Array.from({ length: 10 }, (_, i) => String(i + 4)));
+    expect(read(notes)).toBe("mine");
+  });
+
+  it("changes nothing when no copy can be kept", () => {
+    file("home/.rafter/backups", "in the way");
+    const f = file("f", "old");
+    expect(() => writeUserFile(f, "new")).toThrow(/no copy/);
+    expect(() => removeUserFile(f)).toThrow(/no copy/);
+    expect(read(f)).toBe("old");
+  });
+
+  it("leaves the old file when a write fails", () => {
+    const f = file("f", "old");
+    vi.spyOn(fs, "fsyncSync").mockImplementation(() => {
+      throw Object.assign(new Error("full"), { code: "ENOSPC" });
+    });
+    expect(() => writeUserFile(f, "new")).toThrow(/ENOSPC/);
+    expect(read(f)).toBe("old");
+    expect(fs.readdirSync(tmp).filter((n) => n.endsWith(".tmp"))).toEqual([]);
+  });
+
+  it.runIf(posix)("leaves a read-only file", () => {
+    const f = file("f", "old");
+    fs.chmodSync(f, 0o444);
+    expect(() => writeUserFile(f, "new")).toThrow(/read-only/);
+    expect(read(f)).toBe("old");
+  });
+
+  it.runIf(posix)("writes through a link and keeps the link and the mode", () => {
+    const target = file("home/dotfiles/settings.json", "old");
+    fs.chmodSync(target, 0o640);
+    const link = path.join(home, "settings.json");
+    fs.symlinkSync(target, link);
+    writeUserFile(link, "new");
+    expect([fs.lstatSync(link).isSymbolicLink(), read(target), fs.statSync(target).mode & 0o777]).toEqual([true, "new", 0o640]);
+  });
+
+  it.runIf(posix)("leaves a link that leads out of a project", () => {
+    const outside = file("home/.bashrc", "old");
+    fs.mkdirSync(path.join(tmp, "project", ".git"), { recursive: true });
+    const link = path.join(tmp, "project", "AGENTS.md");
+    fs.symlinkSync(outside, link);
+    expect(() => writeUserFile(link, "new")).toThrow(/outside/);
+    expect(read(outside)).toBe("old");
+  });
+});
+
+describe("editYaml", () => {
+  const hand = "# mine\nmodel: x  # why\nmcp_servers:\n  other:\n    command: o\n# end\n";
+  it.each([
+    [hand, { model: "x", mcp_servers: { other: { command: "o" }, rafter: { command: "rafter" } } }],
+    ["# c\nread:\n  - a.md  # a\nmodel: x\n", { read: ["a.md", "RAFTER.md"], model: "x" }],
+    ["# c\nread:\n  - a.md\n  - RAFTER.md\nmodel: x\n", { read: ["a.md"], model: "x" }],
+    ["# c\nmodel: x\r\n", { model: "x", read: ["RAFTER.md"] }],
+    ["# c\nignore:\n- paths:\n  - a\n", { ignore: [{ paths: ["a"] }, { paths: ["b"] }] }],
+  ])("loses no comment (%#)", (text, after) => {
+    const result = editYaml(text, after)!;
+    expect(yaml.load(result), result).toEqual(after);
+    const comments = (s: string) => s.split(/\r?\n/).filter((l) => l.includes("#"));
+    expect(comments(result)).toEqual(comments(text));
+  });
+
+  it("keeps comments by refusing what it cannot edit", () => {
+    expect(editYaml("# c\nread: [a.md]\n", { read: ["a.md", "b"] })).toBeNull();
+    expect(editYaml("read: [a.md]\n", { read: ["a.md", "b"] })).toBeNull();
+    expect(yaml.load(editYaml("read: [a.md]\n", { read: ["a.md", "b"] }, { mayDump: true })!)).toEqual({ read: ["a.md", "b"] });
+  });
+
+  it("is what suppress writes with, after a copy", () => {
+    const old = "# why we ignore\nignore:\n  - paths: [a]  # fixtures\nscan: {}\n";
+    const policy = file("p/.rafter.yml", old);
+    writeSuppression({ cwd: path.join(tmp, "p"), paths: ["b"] });
+    expect(read(policy)).toContain("# why we ignore");
+    expect(read(policy)).toContain("# fixtures");
+    expect((yaml.load(read(policy)) as any).ignore.map((r: any) => r.paths)).toEqual([["a"], ["b"]]);
+    expect(read(copies(policy)[0])).toBe(old);
+  });
+});
+
+describe("agent init", () => {
+  const init = (...args: string[]) =>
+    spawnSync(process.execPath, [CLI, "agent", "init", ...args], {
+      cwd: home, encoding: "utf-8", timeout: 60_000,
+      env: { ...process.env, HOME: home, USERPROFILE: home, RAFTER_DISABLE_AUTO_UPDATE: "1" },
+    });
+
+  it.each([
+    [".claude/settings.json", '{"hooks": []}', "claude-code"],
+    [".claude/settings.json", '{"hooks": {"PreToolUse": "x"}}', "claude-code"],
+    [".cursor/mcp.json", '{"mcpServers": ["x"]}', "cursor"],
+    [".gemini/settings.json", '{"mcpServers": "x"}', "gemini"],
+    [".claude/CLAUDE.md", "mine\n<!-- rafter:start -->\nmore of mine\n", "claude-code"],
+  ])("leaves an unknown shape (%s %s)", (name, content, flag) => {
+    const f = file(`home/${name}`, content);
+    const r = init(`--with-${flag}`);
+    expect(read(f), r.stderr).toBe(content);
+    expect(r.stdout + r.stderr).toContain("unchanged");
+  });
+
+  it.each([
+    [".rafter/config.json", Buffer.from("{ mine"), ["config", "set", "agent.riskLevel", "minimal"]],
+    [".rafter/baseline.json", Buffer.from("{ mine"), ["baseline", "add", "--file", "a.py", "--pattern", "x"]],
+    [".claude/settings.json", Buffer.from('{"mine": "r\xe8gle"}', "latin1"), ["init", "--with-claude-code"]],
+    [".aider.conf.yml", Buffer.from("# r\xe8gle\nmodel: x\n", "latin1"), ["init", "--with-aider"]],
+  ])("does not write over what does not parse (%s)", (name, content, args) => {
+    const f = path.join(home, name);
+    fs.mkdirSync(path.dirname(f), { recursive: true });
+    fs.writeFileSync(f, content);
+    const r = spawnSync(process.execPath, [CLI, "agent", ...args], {
+      cwd: home, encoding: "utf-8", timeout: 60_000,
+      env: { ...process.env, HOME: home, USERPROFILE: home, RAFTER_DISABLE_AUTO_UPDATE: "1" },
+    });
+    expect(fs.readFileSync(f).equals(content), r.stdout + r.stderr).toBe(true);
+    expect(r.stdout + r.stderr).toContain("unchanged");
+    expect(r.stderr).not.toMatch(/at .*\.js:\d/);
+  });
+
+  it("keeps the bytes of an instruction file that is not UTF-8", () => {
+    const old = Buffer.from("# r\xe8gles \xc3\xa0\n", "latin1");
+    const f = path.join(home, ".claude", "CLAUDE.md");
+    fs.mkdirSync(path.dirname(f), { recursive: true });
+    fs.writeFileSync(f, old);
+    init("--with-claude-code");
+    expect(fs.readFileSync(f).subarray(0, old.length).equals(old)).toBe(true);
+    expect(read(f)).toContain("rafter:start");
+  });
+
+  it("copies what it changes, once", () => {
+    const old = '{"mine": 1}';
+    const f = file("home/.claude/settings.json", old);
+    const first = init("--with-claude-code");
+    const [copy] = copies(f);
+    expect(read(copy)).toBe(old);
+    expect(first.stderr).toContain(copy);
+    init("--with-claude-code", "--quiet");
+    expect(copies(f)).toHaveLength(1);
+  });
+});
+
+const run = (...args: string[]) =>
+  spawnSync(process.execPath, [CLI, "agent", ...args], {
+    cwd: home, encoding: "utf-8", timeout: 60_000,
+    env: { ...process.env, HOME: home, USERPROFILE: home, RAFTER_DISABLE_AUTO_UPDATE: "1" },
+  });
+
+describe("the last of the review", () => {
+  it("leaves YAML with two equal keys", () => {
+    expect(() => loadConfig(file("c.yaml", "a: 1\na: 2\n"), "YAML")).toThrow(/duplicated/);
+  });
+
+  it.each([
+    ["read:  # files aider reads\n  - RAFTER.md\nmodel: x\n", { model: "x" }],
+    ["mcp_servers:  # mine\n  rafter:\n    command: rafter\n", {}],
+  ])("keeps a key line that has a comment (%#)", (text, after) => {
+    const result = editYaml(text, after)!;
+    expect(result).toContain(text.split("\n")[0]);
+    expect(result).not.toMatch(/- RAFTER|command:/);
+  });
+
+  it("refuses, not crashes, when no copy can be kept", () => {
+    file("home/.rafter/backups", "in the way");
+    expect(() => keepCopy(path.join(tmp, "f"), Buffer.from("x"))).toThrow(LeftAlone);
+  });
+
+  it("does not write the global hook when no copy can be kept", () => {
+    file("home/.gitconfig", "[core]\n\thooksPath = /elsewhere\n");
+    file("home/.rafter/backups", "in the way");
+    const r = run("install-hook", "--global");
+    expect([r.status, r.stderr.includes("no copy")], r.stderr).toEqual([1, true]);
+    expect(r.stderr).not.toMatch(/\n\s+at /);
+    expect(fs.existsSync(path.join(home, ".rafter", "git-hooks", "pre-commit"))).toBe(false);
+  });
+
+  it("exits 1 and prints the error when something else breaks", async () => {
+    const boom = "data:text/javascript,setTimeout(()=>{throw new Error('boom-7')},1500)";
+    const child = spawn(process.execPath, ["--import", boom, CLI, "mcp", "serve"], {
+      env: { ...process.env, HOME: home, RAFTER_DISABLE_AUTO_UPDATE: "1" },
+    });
+    let err = "";
+    child.stderr.on("data", (d) => (err += d));
+    const code = await new Promise((done) => child.on("close", done));
+    expect([code, err.includes("boom-7")], err).toEqual([1, true]);
+  }, 30_000);
+
+  const sudo = posix && process.getuid!() !== 0 && spawnSync("sudo", ["-n", "true"]).status === 0;
+  it.runIf(sudo)("keeps the owner of the files under sudo", () => {
+    const f = file("home/.claude/settings.json", '{"mine": 1}');
+    file("home/.rafter/config.json", "{}");
+    const env = [`HOME=${home}`, "RAFTER_DISABLE_AUTO_UPDATE=1"];
+    const r = spawnSync("sudo", ["-n", "env", ...env, process.execPath, CLI, "agent", "enable", "claude-code.hooks"], {
+      cwd: home, encoding: "utf-8",
+    });
+    // The sudo run also leaves root's usage counters here, which cleanup could not remove.
+    const kept = [f, path.join(home, ".rafter", "config.json"), backupsRoot(), ...copies(f)].map((p) => [p, fs.statSync(p).uid]);
+    spawnSync("sudo", ["-n", "chown", "-R", String(process.getuid!()), path.join(home, ".rafter", "usage")]);
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+    const [copy] = copies(f);
+    expect(copy).toBeDefined();
+    for (const [p, uid] of kept) expect(uid, String(p)).toBe(process.getuid!());
+    expect(fs.statSync(path.dirname(copy)).uid).toBe(process.getuid!());
+    fs.writeFileSync(f, '{"mine": 2}');
+    expect(run("enable", "claude-code.hooks").status).toBe(0);
+    expect(copies(f)).toHaveLength(2);
+  });
+});

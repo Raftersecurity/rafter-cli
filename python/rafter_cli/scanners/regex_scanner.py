@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -59,7 +60,7 @@ class RegexScanner:
     def scan_file(self, file_path: str) -> ScanResult:
         # Suppression is applied at the scan command boundary (engine-agnostic).
         try:
-            content = Path(file_path).read_text(errors="ignore")
+            content = Path(file_path).read_text(encoding="utf-8", errors="replace")
         except PermissionError:
             # A file we could not read is not a clean scan — surface it
             # distinctly (sable-ilbx) so "no findings" cannot mean "could not
@@ -164,7 +165,7 @@ def _filter_gitignored(files: list[str], scan_root: str) -> list[str]:
         probe = subprocess.run(
             ["git", "-C", scan_root, "rev-parse", "--show-toplevel"],
             capture_output=True,
-            text=True,
+            text=True, encoding=sys.getfilesystemencoding(), errors="surrogateescape",
             timeout=5,
         )
     except (FileNotFoundError, subprocess.TimeoutExpired):
@@ -177,7 +178,7 @@ def _filter_gitignored(files: list[str], scan_root: str) -> list[str]:
 
     # Batch every candidate through one `git check-ignore --stdin` call.
     # Null-delimited I/O preserves paths containing newlines / spaces.
-    stdin = ("\0".join(files) + "\0").encode("utf-8")
+    stdin = os.fsencode("\0".join(files) + "\0")
     try:
         result = subprocess.run(
             ["git", "-C", work_tree, "check-ignore", "--stdin", "--no-index", "-z"],
@@ -191,7 +192,7 @@ def _filter_gitignored(files: list[str], scan_root: str) -> list[str]:
     # Anything else => abandon the filter rather than break the scan.
     if result.returncode not in (0, 1):
         return files
-    ignored = {p.decode("utf-8") for p in result.stdout.split(b"\0") if p}
+    ignored = {os.fsdecode(p) for p in result.stdout.split(b"\0") if p}
     if not ignored:
         return files
     return [f for f in files if f not in ignored]

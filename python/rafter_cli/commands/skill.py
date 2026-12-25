@@ -22,6 +22,7 @@ from typing import Any, Callable
 import typer
 
 from ..core.config_manager import ConfigManager
+from ..utils.user_file import keep_copy, note, remove_user_file, write_user_file
 from ..core.pattern_engine import PatternEngine
 from ..scanners.secret_patterns import DEFAULT_SECRET_PATTERNS
 from ..utils.formatter import fmt
@@ -136,6 +137,15 @@ def _is_rafter_authored_skill_dir(skill_dir: Path) -> bool:
 RETIRED_SKILL_NAMES: tuple[str, ...] = ()
 
 
+def _keep_edits(skill_dir: Path) -> None:
+    """Copy what was edited in a skill directory before it is deleted."""
+    from .install_files import is_rafters
+
+    for path in sorted(skill_dir.rglob("*")):
+        if path.is_file() and not path.is_symlink() and not is_rafters(path):
+            note(f"Removing {path}; a copy is {keep_copy(path, path.read_bytes())}")
+
+
 def remove_retired_skills(
     skills_base_dir: Path,
     retired_names: tuple[str, ...] | None = None,
@@ -170,6 +180,7 @@ def remove_retired_skills(
         if skill_dir.is_symlink():
             skill_dir.unlink()
         else:
+            _keep_edits(skill_dir)
             shutil.rmtree(skill_dir)
         removed.append(name)
     return removed
@@ -267,14 +278,17 @@ def _resolve_explicit_dest(dest: str, skill_name: str) -> Path:
 
 
 def _write_skill(skill: SkillMeta, dest_path: Path) -> None:
-    dest_path.parent.mkdir(parents=True, exist_ok=True)
-    dest_path.write_text(skill.source_text, encoding="utf-8")
+    from .install_files import is_rafters
+
+    write_user_file(dest_path, skill.source_text, copy=not is_rafters(dest_path))
 
 
 def _delete_skill(dest_path: Path) -> bool:
     if not dest_path.exists():
         return False
-    dest_path.unlink()
+    from .install_files import is_rafters
+
+    remove_user_file(dest_path, copy=not is_rafters(dest_path))
     try:
         parent = dest_path.parent
         if parent.exists() and not any(parent.iterdir()):
@@ -574,7 +588,7 @@ def _clone_shallow(url: str) -> Path:
         result = subprocess.run(
             ["git", "clone", "--depth", "1", "--quiet", url, str(tmp)],
             capture_output=True,
-            text=True,
+            text=True, encoding="utf-8", errors="replace",
             timeout=60,
         )
     except (FileNotFoundError, subprocess.TimeoutExpired) as err:

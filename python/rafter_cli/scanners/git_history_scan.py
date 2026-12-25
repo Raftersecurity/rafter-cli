@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import sys
 import tempfile
 
 from ..utils.git_diff import DIFF_PREFIXES, AddedDiffLine, AddedLineParser
@@ -20,7 +21,7 @@ def git_repo_root(dir_path: str) -> str:
     try:
         r = subprocess.run(
             ["git", "rev-parse", "--show-toplevel"],
-            cwd=dir_path, capture_output=True, text=True,
+            cwd=dir_path, capture_output=True, text=True, encoding=sys.getfilesystemencoding(), errors="surrogateescape",
         )
     except OSError as exc:
         raise RuntimeError(f"--history: git is not available: {exc}") from exc

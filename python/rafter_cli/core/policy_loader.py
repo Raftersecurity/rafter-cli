@@ -6,6 +6,7 @@ import re
 from pathlib import Path
 
 from ..utils.git import get_git_root
+from ..utils.rule_text import read_rule_text
 from .policy_keys import camel_aliases, unknown_key_warnings
 from .warn_once import reading_file, warn_once
 
@@ -82,9 +83,8 @@ def load_policy(base_dir: str | Path | None = None) -> dict | None:
     try:
         import yaml
 
-        content = path.read_bytes()
-        reading_file(path, content)
-        raw = yaml.safe_load(content.decode("utf-8"))
+        reading_file(path, path.read_bytes())
+        raw = yaml.safe_load(read_rule_text(path))
         if not raw or not isinstance(raw, dict):
             return None
         if _unknown_keys_reported:

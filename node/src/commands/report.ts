@@ -2,6 +2,7 @@ import { Command } from "commander";
 import fs from "fs";
 import path from "path";
 import { createRequire } from "module";
+import { stripBom } from "../utils/config-file.js";
 
 const _require = createRequire(import.meta.url);
 const { version: CLI_VERSION } = _require("../../package.json");
@@ -48,7 +49,7 @@ export function createReportCommand(): Command {
 
       let results: ReportResult[];
       try {
-        const parsed = JSON.parse(jsonData);
+        const parsed = JSON.parse(stripBom(jsonData));
         // `rafter secrets --json` wraps its results in an object.
         results = Array.isArray(parsed) ? parsed : parsed?.results;
         if (!Array.isArray(results)) {

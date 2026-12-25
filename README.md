@@ -556,12 +556,15 @@ Exit codes are part of Rafter's output contract — CI pipelines and orchestrato
 ```
 ~/.rafter/
 ├── config.json        # Configuration
+├── backups/           # Copies of your files from before rafter changed them
 ├── audit.jsonl        # Security event log (JSON lines)
 ├── bin/betterleaks    # Betterleaks binary
 ├── patterns/          # Custom patterns (reserved)
 ├── usage/             # Local usage counters, 7 days (rafter counters show)
 └── git-hooks/         # Global pre-commit hook (if --global)
 ```
+
+Before rafter changes or deletes a file of yours (an agent's config or instruction file, a git hook, `.rafter.yml`), it copies it to `~/.rafter/backups/`, keeping the last 10 per file. To go back, find the directory whose `original-path` names your file (`grep -r . ~/.rafter/backups/*/original-path`) and copy the version you want over it. A file rafter cannot read or does not understand is left as it is. See [shared-docs/CLI_SPEC.md](shared-docs/CLI_SPEC.md).
 
 ## Development
 

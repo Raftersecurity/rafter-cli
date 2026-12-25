@@ -171,7 +171,7 @@ class BinaryManager:
             result = subprocess.run(
                 [str(path), "version"],
                 capture_output=True,
-                text=True,
+                text=True, encoding="utf-8", errors="replace",
                 timeout=5,
             )
             ok = result.returncode == 0
@@ -187,7 +187,7 @@ class BinaryManager:
         # file(1) output
         if shutil.which("file"):
             try:
-                r = subprocess.run(["file", str(path)], capture_output=True, text=True, timeout=5)
+                r = subprocess.run(["file", str(path)], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5)
                 lines.append(f"  file: {r.stdout.strip()}")
             except Exception:
                 lines.append("  file: (unavailable)")
@@ -196,7 +196,7 @@ class BinaryManager:
 
         # uname
         try:
-            r = subprocess.run(["uname", "-a"], capture_output=True, text=True, timeout=5)
+            r = subprocess.run(["uname", "-a"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5)
             lines.append(f"  uname: {r.stdout.strip()}")
         except Exception:
             lines.append("  uname: (unavailable)")
@@ -210,7 +210,7 @@ class BinaryManager:
                     "ldd --version 2>&1 || true",
                     shell=True,
                     capture_output=True,
-                    text=True,
+                    text=True, encoding="utf-8", errors="replace",
                     timeout=5,
                 )
                 out = r.stdout + r.stderr
@@ -356,7 +356,7 @@ class BinaryManager:
             checksums_path = self.bin_dir / "checksums.txt"
             try:
                 self._download_file(checksums_url, checksums_path, lambda _: None)
-                checksums_content = checksums_path.read_text()
+                checksums_content = checksums_path.read_text(encoding="utf-8", errors="replace")
                 expected_hash = self._parse_checksum_file(checksums_content, archive_filename)
             finally:
                 if checksums_path.exists():

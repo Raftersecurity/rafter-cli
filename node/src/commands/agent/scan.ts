@@ -27,6 +27,7 @@ import { fmt } from "../../utils/formatter.js";
 import { createRequire } from "module";
 import { minimatch } from "minimatch";
 import { countScan } from "../../core/usage-counters.js";
+import { stripBom } from "../../utils/config-file.js";
 
 const _require = createRequire(import.meta.url);
 const { version: CLI_VERSION } = _require("../../../package.json");
@@ -66,7 +67,7 @@ function loadBaselineEntries(): BaselineEntry[] {
   const baselinePath = baselineFile();
   if (!fs.existsSync(baselinePath)) return [];
   try {
-    const data = JSON.parse(fs.readFileSync(baselinePath, "utf-8"));
+    const data = JSON.parse(stripBom(fs.readFileSync(baselinePath, "utf-8")));
     return (data.entries as BaselineEntry[]) || [];
   } catch {
     return [];
