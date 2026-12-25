@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Rating a very long command takes time in proportion to its length. Some long commands took time that grew with the square of their length, so the hook could run out of time and refuse a harmless command. Both Node and Python.
+
 ## [0.13.2] - Unreleased
 
 ### Changed

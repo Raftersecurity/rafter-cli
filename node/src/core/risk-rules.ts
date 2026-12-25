@@ -106,6 +106,15 @@ const COMMAND_WRAPPERS =
   "sudo|doas|env|command|time|exec|nohup|nice|ionice|timeout|stdbuf|strace|watch|xargs|sh|bash|zsh|dash|ash|ksh";
 
 /**
+ * The disk-tool pattern looks for a command start before the tool, and that
+ * search grows with the square of the line on long runs of short statements.
+ * It can only match where a disk tool is named, so it first checks that once,
+ * from the start of the text, and a long line without one is rejected in
+ * linear time.
+ */
+const DISK_TOOL_NAMED = String.raw`^(?=[\s\S]*(?:mkfs|fdisk|parted))[\s\S]*?`;
+
+/**
  * Start of a command: the beginning of the line, just after a shell operator or
  * a `then`/`do`/`else` keyword, or just after one of the wrappers above.
  * Leading VAR=value assignments and an absolute path (`/sbin/mkfs.ext4`) are
@@ -136,7 +145,7 @@ const CRITICAL_PATTERN_SOURCES: string[] = [
   `:\\s*\\(\\s*\\)\\s*\\{\\s*:\\s*\\|\\s*:\\s*&\\s*\\}\\s*;\\s*:`,   // fork bomb
   `\\bdd\\b[^|;&]{0,300}\\bof=/dev/(?:sd|nvme|vd|xvd|hd|mmcblk|disk|md\\d|dm-|mapper/)`,
   `>\\s*/dev/(?:sd|nvme|vd|xvd|hd|mmcblk|disk|md\\d|dm-|mapper/)`,
-  `${COMMAND_POSITION}${DISK_TOOLS}${PATH_END}`,
+  `${DISK_TOOL_NAMED}${COMMAND_POSITION}${DISK_TOOLS}${PATH_END}`,
   ...REVERSE_SHELL_PATTERN_SOURCES,
 ];
 
@@ -1481,7 +1490,7 @@ const GREP_PATTERN_PREFIX =
   /^[ \t]*(?:(?:time|!|if|while|until|then|do|else|git|LC_ALL=C)[ \t]+)*[ef]?grep(?:[ \t]+-[A-Za-z0-9_-]+(?:[ \t]+[0-9]+)?)*[ \t]+$/;
 /** Ways a command can hand a finished command's arguments to a later one, or redefine grep. */
 const REPLAYS_ARGS =
-  /\$\{?_(?![A-Za-z0-9_])|(?<![A-Za-z0-9_])BASH_|(?<![A-Za-z0-9_])(?:eval|alias|trap|source|function|set|fc|history|hash|enable)(?![A-Za-z0-9_])|(?<![A-Za-z0-9_])PATH=|(?:^|[;&|\n({!]|(?<![A-Za-z0-9_])(?:if|while|until|then|do|else|time|command|builtin)(?=[ \t]))[ \t]*["']?\.["']?[ \t]|[ \t]["']?\.["']?[ \t]+(?![ \t]|[0-9]*[<>;&|)\n]|-[A-Za-z]|$)|[A-Za-z0-9_-]+[ \t]*\(\)[ \t\n]*[{(]/;
+  /\$\{?_(?![A-Za-z0-9_])|(?<![A-Za-z0-9_])BASH_|(?<![A-Za-z0-9_])(?:eval|alias|trap|source|function|set|fc|history|hash|enable)(?![A-Za-z0-9_])|(?<![A-Za-z0-9_])PATH=|(?:^|[;&|\n({!]|(?<![A-Za-z0-9_])(?:if|while|until|then|do|else|time|command|builtin)(?=[ \t]))[ \t]*["']?\.["']?[ \t]|[ \t]["']?\.["']?[ \t]+(?![ \t]|[0-9]*[<>;&|)\n]|-[A-Za-z]|$)|(?<![A-Za-z0-9_-])[A-Za-z0-9_-]+[ \t]*\(\)[ \t\n]*[{(]/;
 const MAX_GREP_PREFIX = 200;
 
 /**

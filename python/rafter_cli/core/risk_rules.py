@@ -40,6 +40,13 @@ _COMMAND_POSITION = (
     r"|\b(?:then|do|else)\s+)(?:\w+=\S*[^\S\n]+)*(?:[\w.-]*/)*"
 )
 
+# The disk-tool pattern looks for a command start before the tool, and that
+# search grows with the square of the line on long runs of short statements.
+# It can only match where a disk tool is named, so it first checks that once,
+# from the start of the text, and a long line without one is rejected in
+# linear time.
+_DISK_TOOL_NAMED = r"^(?=[\s\S]*(?:mkfs|fdisk|parted))[\s\S]*?"
+
 # Partition/filesystem tools that destroy a disk. `mkfs.<fs>` covers the
 # ext4/xfs/btrfs spellings; `s?fdisk` covers both fdisk and sfdisk.
 _DISK_TOOLS = r"(?:mkfs(?:\.[a-z0-9]+)?|s?fdisk|parted)"
@@ -109,7 +116,7 @@ CRITICAL_PATTERNS: list[str] = [
     r":\s*\(\s*\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;\s*:",
     r"\bdd\b[^|;&]{0,300}\bof=/dev/(?:sd|nvme|vd|xvd|hd|mmcblk|disk|md\d|dm-|mapper/)",
     r">\s*/dev/(?:sd|nvme|vd|xvd|hd|mmcblk|disk|md\d|dm-|mapper/)",
-    rf"{_COMMAND_POSITION}{_DISK_TOOLS}{_PATH_END}",
+    rf"{_DISK_TOOL_NAMED}{_COMMAND_POSITION}{_DISK_TOOLS}{_PATH_END}",
     *_REVERSE_SHELL_PATTERNS,
 ]
 
@@ -1543,7 +1550,7 @@ _REPLAYS_ARGS = re.compile(
     r"\$\{?_(?![A-Za-z0-9_])|(?<![A-Za-z0-9_])BASH_"
     r"|(?<![A-Za-z0-9_])(?:eval|alias|trap|source|function|set|fc|history|hash|enable)(?![A-Za-z0-9_])|(?<![A-Za-z0-9_])PATH="
     r"""|(?:^|[;&|\n({!]|(?<![A-Za-z0-9_])(?:if|while|until|then|do|else|time|command|builtin)(?=[ \t]))[ \t]*["']?\.["']?[ \t]|[ \t]["']?\.["']?[ \t]+(?![ \t]|[0-9]*[<>;&|)\n]|-[A-Za-z]|$)"""
-    r"|[A-Za-z0-9_-]+[ \t]*\(\)[ \t\n]*[{(]"
+    r"|(?<![A-Za-z0-9_-])[A-Za-z0-9_-]+[ \t]*\(\)[ \t\n]*[{(]"
 )
 _MAX_GREP_PREFIX = 200
 
