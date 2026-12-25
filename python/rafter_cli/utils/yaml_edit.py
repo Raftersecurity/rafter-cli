@@ -15,6 +15,23 @@ _LOST_BY_DUMPING = re.compile(r"(^|\s)(#|&[^\s])", re.MULTILINE)
 _TAB_INDENT = re.compile(r"^ *\t", re.MULTILINE)
 
 
+class _UniqueKeys(yaml.SafeLoader):
+    """PyYAML keeps the last of two equal keys; js-yaml refuses them, and so here."""
+
+    def construct_mapping(self, node, deep=False):
+        seen = set()
+        for key, _ in node.value:
+            if isinstance(key, yaml.ScalarNode) and key.tag != "tag:yaml.org,2002:merge":
+                if (key.tag, key.value) in seen:
+                    raise yaml.constructor.ConstructorError(None, None, f"duplicated key {key.value!r}", key.start_mark)
+                seen.add((key.tag, key.value))
+        return super().construct_mapping(node, deep)
+
+
+def load_yaml(text: str) -> Any:
+    return yaml.load(text, Loader=_UniqueKeys)  # a SafeLoader
+
+
 def dump(value: Any) -> str:
     return yaml.safe_dump(value, sort_keys=False, default_flow_style=False, allow_unicode=True)
 
@@ -61,8 +78,8 @@ def _without_child(lines: list[str], span: tuple[int, int], child: str) -> list[
         ) is not None
         if not skipping:
             out.append(line)
-    if len(out) == span[0] + 1:
-        out.pop()  # the block is empty, so its key goes too
+    if len(out) == span[0] + 1 and "#" not in out[-1]:
+        out.pop()  # the block is empty, so its key goes too, unless it says something
     return out + lines[span[1] :]
 
 
@@ -129,7 +146,7 @@ def edit_yaml(text: str, after: dict, *, may_dump: bool = False) -> str | None:
     bom = "\ufeff" if text.startswith("\ufeff") else ""
     body = text[len(bom) :]
     try:
-        before = yaml.safe_load(body) or {}
+        before = load_yaml(body) or {}
     except yaml.YAMLError:
         return None
     if before == after:
@@ -139,7 +156,9 @@ def edit_yaml(text: str, after: dict, *, may_dump: bool = False) -> str | None:
     if not _TAB_INDENT.search(body):
         for candidate in _candidates(body, before, after):
             try:
-                if (yaml.safe_load(candidate) or {}) == after:
+                got = load_yaml(candidate) or {}
+                # A key kept for its comment stays, with nothing under it.
+                if {k: v for k, v in got.items() if not (v is None and k in before and k not in after)} == after:
                     return bom + candidate
             except yaml.YAMLError:
                 continue

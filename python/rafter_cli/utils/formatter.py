@@ -1,9 +1,11 @@
 """Output formatter with agent/human modes."""
 from __future__ import annotations
 
+import re
 import sys
 
 from rich.console import Console
+from rich.text import Text
 
 _agent_mode: bool = False
 _stderr_console = Console(stderr=True)
@@ -24,6 +26,14 @@ def print_stderr(msg: str) -> None:
         print(msg, file=sys.stderr)
     else:
         _stderr_console.print(msg)
+
+
+def print_formatted(message: str, *, file=None) -> None:
+    """Print one ``fmt`` line in its color. What it says is never read as
+    markup, so a file name keeps its [brackets], and it is not wrapped."""
+    console = Console(file=file or sys.stdout, soft_wrap=True, highlight=False, emoji=False)
+    styled = re.fullmatch(r"\[(red|yellow|green|cyan)\](.*)\[/\1\]", message, re.DOTALL)
+    console.print(Text(styled[2], style=styled[1]) if styled else Text(message))
 
 
 class fmt:

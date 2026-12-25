@@ -42,8 +42,9 @@ from ..scanners.secret_patterns import DEFAULT_SECRET_PATTERNS
 from ..scanners.union import union_scan_results
 from ..utils.config_file import load_config, read_config_text, unusable, write_json, write_yaml
 from ..utils.user_file import LeftAlone, keep_copy, note, set_quiet, write_user_file
+from ..utils.yaml_edit import load_yaml
 from ..core.config_schema import get_config_path
-from ..utils.formatter import fmt, is_agent_mode, print_stderr
+from ..utils.formatter import fmt, is_agent_mode, print_stderr, print_formatted
 from ..utils.skill_manager import SkillManager
 from ..utils.binary_manager import BinaryManager, BETTERLEAKS_VERSION
 from .skill import KNOWN_SKILL_NAMES
@@ -153,8 +154,8 @@ def _init_alert(quiet: bool, *objects: Any) -> None:
     Never suppressed. Under --quiet it goes to stderr so stdout stays empty;
     otherwise it keeps its existing stdout destination.
     """
-    # print, not rprint: rich would wrap a path and read "[...]" as markup.
-    print(*objects, file=sys.stderr if quiet else sys.stdout)
+    for message in objects:
+        print_formatted(message, file=sys.stderr if quiet else sys.stdout)
 
 
 def _resolve_rafter_path() -> str:
@@ -1020,7 +1021,7 @@ def _install_aider_read(root: Path, quiet: bool = False) -> bool:
     parsed: dict[str, Any] = {}
     if raw.strip():
         try:
-            loaded = yaml.safe_load(raw)
+            loaded = load_yaml(raw)
             if isinstance(loaded, dict):
                 parsed = loaded
             elif loaded is not None:
@@ -3120,7 +3121,7 @@ def install_hook(
         else:
             _install_local_hook(hook_name, quiet=quiet)
     except LeftAlone as e:
-        print(fmt.error(str(e)), file=sys.stderr)
+        print_formatted(fmt.error(str(e)), file=sys.stderr)
         raise typer.Exit(code=1)
 
 
@@ -3195,7 +3196,7 @@ def _warn_if_hooks_path_elsewhere(hooks_dir: Path, hook_name: str) -> None:
     # Runs the hook just installed, so it works without rafter on PATH, and does
     # nothing for people who share the file but have not installed the hook.
     command = f'h="$(git rev-parse --git-common-dir)/hooks/{hook_name}"; [ ! -x "$h" ] || "$h" "$@"'
-    print(
+    print_formatted(
         fmt.warning(f"git runs this repository's hooks from {active} (core.hooksPath), so this hook will not run"),
         file=sys.stderr,
     )
@@ -3301,11 +3302,11 @@ def _install_global_hook(hook_name: str = "pre-commit", quiet: bool = False) -> 
     global_hooks_dir = home / ".rafter" / "git-hooks"
     hook_path = global_hooks_dir / hook_name
 
+    _keep_git_setting("core.hooksPath", str(global_hooks_dir))  # first: it may refuse
     global_hooks_dir.mkdir(parents=True, exist_ok=True)
 
     _write_hook(hook_path, _render_hook(_get_hook_template(hook_name), _stored_paths()))
 
-    _keep_git_setting("core.hooksPath", str(global_hooks_dir))
     try:
         subprocess.run(
             ["git", "config", "--global", "core.hooksPath", str(global_hooks_dir)],
@@ -4881,7 +4882,7 @@ def components_enable(
             _components_record_state(spec.id, True)
             rprint(fmt.success(f"Enabled {spec.id} → {spec.path}"))
         except Exception as err:
-            print(fmt.error(f"Failed to enable {spec.id}: {err}"), file=sys.stderr)
+            print_formatted(fmt.error(f"Failed to enable {spec.id}: {err}"), file=sys.stderr)
             exit_code = 1
 
     session.save()
@@ -4920,7 +4921,7 @@ def components_disable(
             else:
                 rprint(fmt.info(f"{spec.id} was not installed — no changes"))
         except Exception as err:
-            print(fmt.error(f"Failed to disable {spec.id}: {err}"), file=sys.stderr)
+            print_formatted(fmt.error(f"Failed to disable {spec.id}: {err}"), file=sys.stderr)
             exit_code = 1
 
     if exit_code:

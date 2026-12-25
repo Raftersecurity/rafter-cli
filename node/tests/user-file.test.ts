@@ -1,11 +1,12 @@
 /** The one writer for files that are not rafter's alone: a copy first, then a rename. */
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { spawnSync } from "child_process";
+import { spawn, spawnSync } from "child_process";
 import fs from "fs";
 import os from "os";
 import path from "path";
 import yaml from "js-yaml";
-import { copiesDir, backupsRoot, removeUserFile, setQuiet, writeUserFile } from "../src/utils/user-file.js";
+import { copiesDir, backupsRoot, keepCopy, LeftAlone, removeUserFile, setQuiet, writeUserFile } from "../src/utils/user-file.js";
+import { loadConfig } from "../src/utils/config-file.js";
 import { editYaml } from "../src/utils/yaml-edit.js";
 import { writeSuppression } from "../src/core/suppression-writer.js";
 
@@ -209,5 +210,69 @@ describe("agent init", () => {
     expect(first.stderr).toContain(copy);
     init("--with-claude-code", "--quiet");
     expect(copies(f)).toHaveLength(1);
+  });
+});
+
+const run = (...args: string[]) =>
+  spawnSync(process.execPath, [CLI, "agent", ...args], {
+    cwd: home, encoding: "utf-8", timeout: 60_000,
+    env: { ...process.env, HOME: home, USERPROFILE: home, RAFTER_DISABLE_AUTO_UPDATE: "1" },
+  });
+
+describe("the last of the review", () => {
+  it("leaves YAML with two equal keys", () => {
+    expect(() => loadConfig(file("c.yaml", "a: 1\na: 2\n"), "YAML")).toThrow(/duplicated/);
+  });
+
+  it.each([
+    ["read:  # files aider reads\n  - RAFTER.md\nmodel: x\n", { model: "x" }],
+    ["mcp_servers:  # mine\n  rafter:\n    command: rafter\n", {}],
+  ])("keeps a key line that has a comment (%#)", (text, after) => {
+    const result = editYaml(text, after)!;
+    expect(result).toContain(text.split("\n")[0]);
+    expect(result).not.toMatch(/- RAFTER|command:/);
+  });
+
+  it("refuses, not crashes, when no copy can be kept", () => {
+    file("home/.rafter/backups", "in the way");
+    expect(() => keepCopy(path.join(tmp, "f"), Buffer.from("x"))).toThrow(LeftAlone);
+  });
+
+  it("does not write the global hook when no copy can be kept", () => {
+    file("home/.gitconfig", "[core]\n\thooksPath = /elsewhere\n");
+    file("home/.rafter/backups", "in the way");
+    const r = run("install-hook", "--global");
+    expect([r.status, r.stderr.includes("no copy")], r.stderr).toEqual([1, true]);
+    expect(r.stderr).not.toMatch(/\n\s+at /);
+    expect(fs.existsSync(path.join(home, ".rafter", "git-hooks", "pre-commit"))).toBe(false);
+  });
+
+  it("exits 1 and prints the error when something else breaks", async () => {
+    const boom = "data:text/javascript,setTimeout(()=>{throw new Error('boom-7')},1500)";
+    const child = spawn(process.execPath, ["--import", boom, CLI, "mcp", "serve"], {
+      env: { ...process.env, HOME: home, RAFTER_DISABLE_AUTO_UPDATE: "1" },
+    });
+    let err = "";
+    child.stderr.on("data", (d) => (err += d));
+    const code = await new Promise((done) => child.on("close", done));
+    expect([code, err.includes("boom-7")], err).toEqual([1, true]);
+  }, 30_000);
+
+  const sudo = posix && process.getuid!() !== 0 && spawnSync("sudo", ["-n", "true"]).status === 0;
+  it.runIf(sudo)("keeps the owner of the files under sudo", () => {
+    const f = file("home/.claude/settings.json", '{"mine": 1}');
+    file("home/.rafter/config.json", "{}");
+    const env = [`HOME=${home}`, "RAFTER_DISABLE_AUTO_UPDATE=1"];
+    const r = spawnSync("sudo", ["-n", "env", ...env, process.execPath, CLI, "agent", "enable", "claude-code.hooks"], {
+      cwd: home, encoding: "utf-8",
+    });
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+    const [copy] = copies(f);
+    for (const p of [f, path.join(home, ".rafter", "config.json"), backupsRoot(), path.dirname(copy), copy]) {
+      expect(fs.statSync(p).uid, p).toBe(process.getuid!());
+    }
+    fs.writeFileSync(f, '{"mine": 2}');
+    expect(run("enable", "claude-code.hooks").status).toBe(0);
+    expect(copies(f)).toHaveLength(2);
   });
 });

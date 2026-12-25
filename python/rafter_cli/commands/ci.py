@@ -11,7 +11,7 @@ import typer
 from rich import print as rprint
 
 from ..utils.user_file import LeftAlone, write_user_file
-from ..utils.formatter import fmt
+from ..utils.formatter import fmt, print_formatted
 from ..utils.git import _run
 
 ci_app = typer.Typer(name="ci", help="CI/CD integration commands", no_args_is_help=True)
@@ -248,7 +248,7 @@ def ci_init(
     try:
         write_user_file(out_path, content)
     except LeftAlone as e:
-        print(fmt.error(str(e)), file=sys.stderr)
+        print_formatted(fmt.error(str(e)), file=sys.stderr)
         raise typer.Exit(code=1)
 
     rprint(fmt.success(f"Generated {plat} CI config at {out_path}"))

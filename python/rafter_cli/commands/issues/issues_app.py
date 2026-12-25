@@ -17,7 +17,7 @@ import typer
 from rich.markup import escape
 
 from ...utils.api import api_url, api_get, EXIT_GENERAL_ERROR, resolve_key
-from ...utils.formatter import fmt, print_stderr
+from ...utils.formatter import fmt, print_stderr, print_formatted
 from ...utils.git import detect_repo
 from .dedup import find_duplicates
 from .github_client import create_issue, list_open_issues
@@ -218,7 +218,7 @@ def from_text(
             labels=parsed["labels"],
         )
     except Exception as e:
-        print(fmt.error(f"Failed to create issue: {e}"), file=sys.stderr)
+        print_formatted(fmt.error(f"Failed to create issue: {e}"), file=sys.stderr)
         raise typer.Exit(code=EXIT_GENERAL_ERROR)
 
     if not quiet:

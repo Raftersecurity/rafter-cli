@@ -158,9 +158,9 @@ checkForUpdate(VERSION).then((notice) => {
 installUsageCounters(program);
 
 // A file left alone is an answer, not a crash: one line, no stack.
+// Anything else is printed as Node prints it, and exits 1 too.
 const refuse = (e: unknown) => {
-  if (!(e instanceof LeftAlone)) throw e;
-  console.error(e.message);
+  console.error(e instanceof LeftAlone ? e.message : e);
   process.exit(1);
 };
 process.on("uncaughtException", refuse);

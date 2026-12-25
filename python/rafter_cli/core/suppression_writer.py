@@ -10,7 +10,7 @@ from pathlib import Path
 
 from ..utils.git import get_git_root
 from ..utils.user_file import write_user_file
-from ..utils.yaml_edit import edit_yaml
+from ..utils.yaml_edit import edit_yaml, load_yaml
 from .policy_loader import find_policy_file
 
 
@@ -60,7 +60,7 @@ def write_suppression(
     if target and Path(target).exists():
         # Strict: rewriting a file that was misread would damage its rules.
         try:
-            parsed = yaml.safe_load(Path(target).read_text(encoding="utf-8-sig"))
+            parsed = load_yaml(Path(target).read_text(encoding="utf-8-sig"))
         except UnicodeDecodeError:
             raise ValueError(f"Left {target} unchanged: it is not UTF-8. Save it as UTF-8 and try again.") from None
         except yaml.YAMLError as e:

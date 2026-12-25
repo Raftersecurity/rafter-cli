@@ -55,7 +55,8 @@ function withoutChild(lines: string[], span: Span, child: string): string[] {
     skipping = depthOf(line) === indent.length && entry.test(text);
     if (!skipping) out.push(line);
   }
-  if (out.length === span[0] + 1) out.pop(); // the block is empty, so its key goes too
+  // The block is empty, so its key goes too, unless it says something.
+  if (out.length === span[0] + 1 && !out[out.length - 1].includes("#")) out.pop();
   return [...out, ...lines.slice(span[1])];
 }
 
@@ -137,7 +138,11 @@ export function editYaml(text: string, after: Data, opts: { mayDump?: boolean } 
   if (!TAB_INDENT.test(body)) {
     for (const candidate of candidates(body, before, after)) {
       try {
-        if (isDeepStrictEqual(yaml.load(candidate) ?? {}, after)) return bom + candidate;
+        // A key kept for its comment stays, with nothing under it.
+        const got = Object.entries((yaml.load(candidate) ?? {}) as Data).filter(
+          ([k, v]) => !(v === null && k in before && !(k in after)),
+        );
+        if (isDeepStrictEqual(Object.fromEntries(got), after)) return bom + candidate;
       } catch {
         // not YAML: try the next
       }

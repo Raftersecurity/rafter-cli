@@ -8,7 +8,7 @@ from typing import Any
 import yaml
 
 from .user_file import LeftAlone, write_user_file
-from .yaml_edit import by_hand, edit_yaml
+from .yaml_edit import by_hand, edit_yaml, load_yaml
 
 #: The events rafter adds hooks to; each holds a list of objects.
 _HOOK_EVENTS = (
@@ -34,7 +34,7 @@ def load_config(path: Path, kind: str = "JSON", *, server_list: bool = False) ->
     if not text.strip():
         return {}
     try:
-        data = json.loads(text) if kind == "JSON" else yaml.safe_load(text)
+        data = json.loads(text) if kind == "JSON" else load_yaml(text)
     except (ValueError, RecursionError, yaml.YAMLError) as e:
         raise unusable(path, f"it is not valid {kind} ({' '.join(str(e).split())})") from None
     if data is None:
@@ -61,9 +61,9 @@ def _check_shape(path: Path, data: dict, server_list: bool, kind: str) -> None:
     YAML a key with nothing under it is an empty block to add to."""
 
     def part(holder: dict, key: str, kinds: tuple, name: str) -> Any:
-        if kind == "YAML" and key in holder and holder[key] is None:
-            del holder[key]
         value = holder.get(key)
+        if kind == "YAML" and value is None:
+            return None
         if key in holder and not isinstance(value, kinds):
             raise unusable(path, f'"{name}" is not a shape rafter can add to')
         return value

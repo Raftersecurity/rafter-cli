@@ -88,7 +88,7 @@ class ConfigManager:
             pass
         try:
             load_config(self._path)
-            write_user_file(self._path, json.dumps(self._to_dict(config), indent=2), copy=False)
+            write_user_file(self._path, json.dumps(self._to_dict(config), indent=2), copy=False, mode=0o600)
         except LeftAlone as e:
             # Defaults stand in for what could not be read; they must not replace it.
             print(f"rafter: {e}", file=sys.stderr)

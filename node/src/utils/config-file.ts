@@ -33,8 +33,8 @@ const isPlain = (v: unknown): v is Record<string, any> => !!v && typeof v === "o
 function checkShape(file: string, data: Record<string, any>, serverList: boolean, kind: "JSON" | "YAML"): void {
   const refuse = (name: string) => new UnusableConfig(file, `"${name}" is not a shape rafter can add to`);
   const part = (holder: Record<string, any>, key: string, fits: (v: unknown) => boolean, name: string): any => {
-    if (kind === "YAML" && key in holder && holder[key] === null) delete holder[key];
     const value = holder[key];
+    if (kind === "YAML" && value === null) return undefined;
     if (key in holder && !fits(value)) throw refuse(name);
     return value;
   };

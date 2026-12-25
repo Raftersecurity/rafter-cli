@@ -353,7 +353,7 @@ def _record_state(platform: str, name: str, enabled: bool, version: str | None) 
     if version is not None:
         entry["version"] = version
     platform_map[name] = entry
-    write_user_file(cfg_path, json.dumps(cfg, indent=2), copy=False)
+    write_user_file(cfg_path, json.dumps(cfg, indent=2), copy=False, mode=0o600)
 
 
 # ── Commands ──────────────────────────────────────────────────────────

@@ -26,6 +26,7 @@ from ..core.config_manager import ConfigManager
 from .skill import KNOWN_SKILL_NAMES
 from ..utils.config_file import load_config, read_config_text, unusable, write_json, write_yaml
 from ..utils.user_file import LeftAlone, remove_user_file, write_user_file
+from ..utils.yaml_edit import load_yaml
 from .install_files import (
     is_rafters,
     RULE_SKILLS,
@@ -1080,7 +1081,7 @@ def _aider_read() -> ComponentSpec:
         parsed: dict[str, Any] = {}
         if raw.strip():
             try:
-                loaded = yaml.safe_load(raw)
+                loaded = load_yaml(raw)
                 if isinstance(loaded, dict):
                     parsed = loaded
                 elif loaded is not None:

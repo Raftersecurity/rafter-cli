@@ -8,6 +8,7 @@ import yaml
 
 from rafter_cli.core.suppression_writer import write_suppression
 from rafter_cli.utils import user_file
+from rafter_cli.utils.config_file import load_config
 from rafter_cli.utils.user_file import LeftAlone, remove_user_file, write_user_file
 from rafter_cli.utils.yaml_edit import edit_yaml
 
@@ -219,3 +220,80 @@ def test_what_does_not_parse_is_not_written_over(home, name, content, args):
     r = subprocess.run([sys.executable, "-m", "rafter_cli", "agent", *args], capture_output=True, env=env, cwd=home)
     assert f.read_bytes() == content, r.stdout + r.stderr
     assert b"unchanged" in r.stdout + r.stderr and b"Traceback" not in r.stderr, r.stderr
+
+
+def test_yaml_with_two_equal_keys_is_left(tmp_path):
+    f = tmp_path / "c.yaml"
+    f.write_text("a: 1\na: 2\n", encoding="utf-8")
+    with pytest.raises(LeftAlone, match="duplicated key"):
+        load_config(f, "YAML")
+
+
+@pytest.mark.parametrize(
+    "text, after",
+    [
+        ("read:  # files aider reads\n  - RAFTER.md\nmodel: x\n", {"model": "x"}),
+        ("mcp_servers:  # mine\n  rafter:\n    command: rafter\n", {}),
+    ],
+)
+def test_a_key_line_with_a_comment_stays(text, after):
+    result = edit_yaml(text, after)
+    assert result is not None and yaml.safe_load(result).keys() >= after.keys()
+    assert text.splitlines()[0] in result and "rafter" not in result.lower().replace("mcp_servers", "")
+
+
+def test_a_copy_that_cannot_be_kept_is_a_refusal(tmp_path, home):
+    (home / ".rafter").mkdir()
+    (home / ".rafter" / "backups").write_text("in the way", encoding="utf-8")
+    with pytest.raises(LeftAlone, match="no copy"):
+        user_file.keep_copy(tmp_path / "f", b"x")
+
+
+def test_global_hook_is_not_written_when_no_copy_can_be_kept(home):
+    (home / ".gitconfig").write_text("[core]\n\thooksPath = /elsewhere\n", encoding="utf-8")
+    (home / ".rafter").mkdir()
+    (home / ".rafter" / "backups").write_text("in the way", encoding="utf-8")
+    r = _agent(home, "install-hook", "--global")
+    assert r.returncode == 1 and b"no copy" in r.stderr and b"Traceback" not in r.stderr, r.stderr
+    assert not (home / ".rafter" / "git-hooks" / "pre-commit").exists()
+
+
+@posix
+def test_the_config_file_is_private_before_it_holds_anything(tmp_path, monkeypatch):
+    seen = []
+    monkeypatch.setattr(os, "fsync", lambda fd: seen.append(os.fstat(fd).st_mode & 0o777))
+    write_user_file(tmp_path / "config.json", "{}", mode=0o600)
+    (tmp_path / "config.json").chmod(0o644)
+    write_user_file(tmp_path / "config.json", "{ }", mode=0o600)
+    assert seen[0] == 0o600 and seen[-1] == 0o600 and (tmp_path / "config.json").stat().st_mode & 0o777 == 0o600
+
+
+def _sudo() -> bool:
+    return sys.platform != "win32" and os.geteuid() != 0 and subprocess.run(
+        ["sudo", "-n", "true"], capture_output=True
+    ).returncode == 0
+
+
+def test_under_sudo_the_files_keep_their_owner(home):
+    if sys.platform == "win32" or not _sudo():
+        pytest.skip("needs sudo without a password")
+    f = home / ".claude" / "settings.json"
+    f.parent.mkdir()
+    f.write_text('{"mine": 1}', encoding="utf-8")
+    (home / ".rafter").mkdir()
+    (home / ".rafter" / "config.json").write_text("{}", encoding="utf-8")
+    env = [f"HOME={home}", "RAFTER_DISABLE_AUTO_UPDATE=1", f"PYTHONPATH={os.environ.get('PYTHONPATH', '')}"]
+    command = [sys.executable, "-m", "rafter_cli", "agent", "enable", "claude-code.hooks"]
+    r = subprocess.run(["sudo", "-n", "env", *env, *command], capture_output=True, cwd=home)
+    assert r.returncode == 0, r.stdout + r.stderr
+    [copy] = copies(f)
+    for path in (f, home / ".rafter" / "config.json", user_file.backups_root(), copy.parent, copy, copy.parent / "original-path"):
+        assert path.stat().st_uid == os.getuid(), path
+    f.write_text('{"mine": 2}', encoding="utf-8")
+    r = _agent(home, "enable", "claude-code.hooks")
+    assert r.returncode == 0 and len(copies(f)) == 2, r.stdout + r.stderr
+
+
+def _agent(home, *args):
+    env = {**os.environ, "HOME": str(home), "USERPROFILE": str(home), "RAFTER_DISABLE_AUTO_UPDATE": "1"}
+    return subprocess.run([sys.executable, "-m", "rafter_cli", "agent", *args], capture_output=True, env=env, cwd=home)

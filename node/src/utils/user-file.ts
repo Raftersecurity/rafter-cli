@@ -61,10 +61,23 @@ function resolveLinks(file: string, depth = 0): string {
   }
 }
 
+const asRoot = () => process.geteuid?.() === 0;
+
+/**
+ * Under sudo, what rafter keeps in the home directory stays its owner's, so
+ * that a later run without sudo can still keep copies.
+ */
+function giveToHomeOwner(file: string): void {
+  if (!asRoot()) return;
+  const owner = fs.statSync(os.homedir());
+  fs.lchownSync(file, owner.uid, owner.gid);
+}
+
 function privateDir(dir: string): void {
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   if (fs.lstatSync(dir).isSymbolicLink()) throw new Error(`${dir} is a symbolic link`);
   fs.chmodSync(dir, 0o700);
+  giveToHomeOwner(dir);
 }
 
 let lastStamp = 0;
@@ -76,20 +89,31 @@ function timestamp(): string {
   return `${seconds}.${String(lastStamp % 1_000_000).padStart(6, "0")}Z`;
 }
 
-/** Copy `content`, as it is at `file`. Throws when it cannot. */
+/** Copy `content`, as it is at `file`. */
 export function keepCopy(file: string, content: Buffer): string {
+  try {
+    return copyToBackups(file, content);
+  } catch (e) {
+    throw new LeftAlone(`Left ${file} unchanged: no copy of it could be kept in ${backupsRoot()} (${why(e)}).`);
+  }
+}
+
+function copyToBackups(file: string, content: Buffer): string {
   const original = resolveLinks(file);
   const dir = copiesDir(original);
+  privateDir(path.dirname(backupsRoot()));
   privateDir(backupsRoot());
   privateDir(dir);
   const index = path.join(dir, "original-path");
   if (!fs.existsSync(index) || !fs.lstatSync(index).isSymbolicLink()) {
     fs.writeFileSync(index, `${original}\n`, { mode: 0o600 });
     fs.chmodSync(index, 0o600);
+    giveToHomeOwner(index);
   }
   const copy = path.join(dir, `${timestamp()}-${randomBytes(3).toString("hex")}`);
   try {
     fs.writeFileSync(copy, content, { flag: "wx", mode: 0o600 });
+    giveToHomeOwner(copy);
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code !== "EEXIST") fs.rmSync(copy, { force: true });
     throw e;
@@ -144,19 +168,12 @@ function readOld(file: string, target: string): Buffer | null {
   }
 }
 
-function copyFirst(file: string, target: string, content: Buffer): string {
-  try {
-    return keepCopy(target, content);
-  } catch (e) {
-    throw new LeftAlone(`Left ${file} unchanged: no copy of it could be kept in ${backupsRoot()} (${why(e)}).`);
-  }
-}
-
 /**
  * Put `content` at `file`. False when it already holds it.
  *
  * `copy: false` is for content rafter wrote itself. A new file gets the usual
- * mode (or `mode`); an existing one keeps its own.
+ * mode and an existing one keeps its own, unless `mode` says otherwise; the mode
+ * is set before any content is written.
  */
 export function writeUserFile(file: string, content: string | Buffer, opts: { copy?: boolean; mode?: number } = {}): boolean {
   const data = typeof content === "string" ? Buffer.from(content, "utf-8") : content;
@@ -164,16 +181,18 @@ export function writeUserFile(file: string, content: string | Buffer, opts: { co
   const old = readOld(file, target);
   if (old !== null && old.equals(data)) return false;
   let mode = opts.mode;
-  if (old !== null) {
-    mode = fs.statSync(target).mode & 0o7777;
-    if (!(mode & 0o222)) throw new LeftAlone(`Left ${file} unchanged: it is read-only.`);
+  const before = old === null ? null : fs.statSync(target);
+  if (before) {
+    if (!(before.mode & 0o222)) throw new LeftAlone(`Left ${file} unchanged: it is read-only.`);
+    mode ??= before.mode & 0o7777;
   }
-  const saved = old !== null && opts.copy !== false ? copyFirst(file, target, old) : null;
+  const saved = old !== null && opts.copy !== false ? keepCopy(file, old) : null;
   const tmp = path.join(path.dirname(target), `.${path.basename(target)}.${randomBytes(6).toString("hex")}.tmp`);
   try {
     fs.mkdirSync(path.dirname(target), { recursive: true });
     const fd = fs.openSync(tmp, "wx");
     try {
+      if (before && asRoot()) fs.fchownSync(fd, before.uid, before.gid);
       if (mode !== undefined) fs.fchmodSync(fd, mode);
       fs.writeFileSync(fd, data);
       fs.fsyncSync(fd);
@@ -200,8 +219,7 @@ export function removeUserFile(file: string, opts: { copy?: boolean } = {}): voi
   }
   let saved: string | null = null;
   if (opts.copy !== false && (stat.isFile() || (stat.isSymbolicLink() && fs.existsSync(file)))) {
-    const target = targetOf(file);
-    saved = copyFirst(file, target, readOld(file, target) ?? Buffer.alloc(0));
+    saved = keepCopy(file, readOld(file, targetOf(file)) ?? Buffer.alloc(0));
   }
   try {
     fs.unlinkSync(file);

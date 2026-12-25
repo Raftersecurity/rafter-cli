@@ -230,6 +230,7 @@ async function installGlobalHook(hookName: string, templateName: string, quiet: 
   const globalHooksDir = path.join(homeDir, ".rafter", "git-hooks");
   const hookPath = path.join(globalHooksDir, hookName);
 
+  keepGitSetting("core.hooksPath", globalHooksDir); // first: it may refuse
   if (!fs.existsSync(globalHooksDir)) {
     fs.mkdirSync(globalHooksDir, { recursive: true });
   }
@@ -238,7 +239,6 @@ async function installGlobalHook(hookName: string, templateName: string, quiet: 
   writeUserFile(hookPath, renderHook(template, storedPaths()));
   fs.chmodSync(hookPath, 0o755);
 
-  keepGitSetting("core.hooksPath", globalHooksDir);
   try {
     execFileSync("git", ["config", "--global", "core.hooksPath", globalHooksDir], { stdio: "pipe" });
     if (quiet) {

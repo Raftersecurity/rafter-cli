@@ -48,11 +48,24 @@ def copies_dir(original: str) -> Path:
     return backups_root() / f"{flat}-{digest}"
 
 
+def _as_root() -> bool:
+    return hasattr(os, "geteuid") and os.geteuid() == 0
+
+
+def _give_to_home_owner(path: Path) -> None:
+    """Under sudo, what rafter keeps in the home directory stays its owner's,
+    so that a later run without sudo can still keep copies."""
+    if _as_root():
+        owner = os.stat(Path.home())
+        os.chown(path, owner.st_uid, owner.st_gid, follow_symlinks=False)
+
+
 def _private_dir(directory: Path) -> None:
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     if directory.is_symlink():
         raise OSError(f"{directory} is a symbolic link")
     os.chmod(directory, 0o700)
+    _give_to_home_owner(directory)
 
 
 def _stamp() -> str:
@@ -65,20 +78,32 @@ def _stamp() -> str:
 
 
 def keep_copy(path: str | os.PathLike, content: bytes) -> Path:
-    """Copy ``content``, as it is at ``path``. Raises OSError when it cannot."""
+    """Copy ``content``, as it is at ``path``."""
+    try:
+        return _keep_copy(path, content)
+    except OSError as e:
+        raise LeftAlone(
+            f"Left {path} unchanged: no copy of it could be kept in {backups_root()} ({e.strerror or e})."
+        ) from None
+
+
+def _keep_copy(path: str | os.PathLike, content: bytes) -> Path:
     original = os.path.realpath(path)
     directory = copies_dir(original)
+    _private_dir(backups_root().parent)
     _private_dir(backups_root())
     _private_dir(directory)
     index = directory / "original-path"
     if not index.is_symlink():
         index.write_bytes(original.encode("utf-8", "surrogateescape") + b"\n")
         os.chmod(index, 0o600)
+        _give_to_home_owner(index)
     copy = directory / f"{_stamp()}-{secrets.token_hex(3)}"
     fd = os.open(copy, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
     try:
         with os.fdopen(fd, "wb") as f:
             f.write(content)
+        _give_to_home_owner(copy)
     except OSError:
         copy.unlink(missing_ok=True)
         raise
@@ -125,20 +150,12 @@ def _read(path: Path, target: Path) -> bytes | None:
         raise LeftAlone(f"Left {path} unchanged: it cannot be read ({e.strerror}).") from None
 
 
-def _copy_first(path: Path, target: Path, content: bytes) -> Path:
-    try:
-        return keep_copy(target, content)
-    except OSError as e:
-        raise LeftAlone(
-            f"Left {path} unchanged: no copy of it could be kept in {backups_root()} ({e.strerror or e})."
-        ) from None
-
-
-def write_user_file(path: str | os.PathLike, content: str | bytes, *, copy: bool = True) -> bool:
+def write_user_file(path: str | os.PathLike, content: str | bytes, *, copy: bool = True, mode: int | None = None) -> bool:
     """Put ``content`` at ``path``. False when it already holds it.
 
     ``copy=False`` is for content rafter wrote itself. A new file gets the usual
-    mode; an existing one keeps its own.
+    mode and an existing one keeps its own, unless ``mode`` says otherwise; the
+    mode is set before any content is written.
     """
     path = Path(path)
     data = content.encode("utf-8", "surrogateescape") if isinstance(content, str) else content
@@ -146,16 +163,20 @@ def write_user_file(path: str | os.PathLike, content: str | bytes, *, copy: bool
     old = _read(path, target)
     if old == data:
         return False
-    mode = None
+    before = None
     if old is not None:
-        mode = stat.S_IMODE(target.stat().st_mode)
-        if not mode & 0o222:
+        before = target.stat()
+        if not before.st_mode & 0o222:
             raise LeftAlone(f"Left {path} unchanged: it is read-only.")
-    saved = _copy_first(path, target, old) if old is not None and copy else None
+        if mode is None:
+            mode = stat.S_IMODE(before.st_mode)
+    saved = keep_copy(path, old) if old is not None and copy else None
     tmp = target.parent / f".{target.name}.{secrets.token_hex(6)}.tmp"
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
         with open(tmp, "xb") as f:
+            if before is not None and _as_root():
+                os.chown(tmp, before.st_uid, before.st_gid)
             if mode is not None:
                 os.chmod(tmp, mode)
             f.write(data)
@@ -178,8 +199,7 @@ def remove_user_file(path: str | os.PathLike, *, copy: bool = True) -> None:
         return
     saved = None
     if copy and path.is_file():
-        target = _target(path)
-        saved = _copy_first(path, target, _read(path, target) or b"")
+        saved = keep_copy(path, _read(path, _target(path)) or b"")
     try:
         path.unlink()
     except OSError as e:
