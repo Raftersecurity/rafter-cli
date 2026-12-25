@@ -1,7 +1,8 @@
 /**
  * The PreToolUse hook scans what the same command stages before it commits
- * (sable-k770). Every row was checked against git: `deny` is true exactly when
- * running the command commits the key.
+ * (sable-k770). Every row was checked against git: `deny` is true when running the
+ * command commits the key, and on the few rows marked `git_commits_it: false`,
+ * where the hook does not read the command closely enough to know better.
  */
 import { execFileSync, spawnSync } from "child_process";
 import crypto from "crypto";
@@ -66,6 +67,19 @@ it("says how to pass when it scanned more than the command may need", () => {
   expect(denied("f=tracked.txt; git add $f; git commit -m x")).toContain(how);
   expect(denied("git add -A && git commit -m x")).not.toContain(how);
   expect(denied("git add tracked.txt && git commit --allow-empty -m x")).not.toContain("deny");
+});
+
+it("scans the submodules a foreach runs in", () => {
+  const inner = fs.mkdtempSync(path.join(os.tmpdir(), "rafter-inner-"));
+  execFileSync("git", ["init", "-q"], { cwd: inner });
+  execFileSync("git", ["-c", "user.email=a@b.c", "-c", "user.name=x", "commit", "-q", "--allow-empty", "-m", "i"], { cwd: inner });
+  git("-c", "protocol.file.allow=always", "submodule", "add", "-q", inner, "mod");
+  git("commit", "-qm", "mod");
+  const command = "git submodule foreach 'git add -A && git commit -m x'";
+  expect(denied(command)).not.toContain("deny");
+  fs.writeFileSync(path.join(repo, "mod", "k.txt"), `k = ${KEY}\n`);
+  expect(denied(command)).toContain("k.txt");
+  fs.rmSync(inner, { recursive: true, force: true });
 });
 
 it("leaves the index and the object store alone", () => {

@@ -283,7 +283,7 @@ The agent hook (PreToolUse) cannot prompt, so it denies an approval-required com
 
 For git commands (`git commit`, `git push`), Rafter scans staged files for secrets before execution and blocks if any are found. On `git push` it also scans the commits that are not yet on a remote.
 
-When an agent's command could commit but the hook cannot fully read it, the hook scans every change the command could commit. In about 1% of real agent commands that ends in a refusal or a question: too much new data to scan in time, or a directory only the shell knows. To pass, stage and commit in one plain command of its own: `git add <files> && git commit -m <message>`. The hook does not see a commit made inside a script (`git add -A && ./commit.sh`); only the git hook does, so install it too: `rafter agent install-hook`.
+When an agent's command could commit but the hook cannot fully read it, the hook scans every change the command could commit. In about 1% of real agent commands that ends in a refusal or a question: too much new data to scan in time, or a directory only the shell knows. To pass, stage and commit in one plain command of its own: `git add <files> && git commit -m <message>`. The agent hook stops an agent that commits a key by accident; the git hook is the real gate. The agent hook does not see a commit made inside a script (`git add -A && ./commit.sh`), for example, so install the git hook too: `rafter agent install-hook`.
 
 ### Skills — Install, Audit, Manage
 

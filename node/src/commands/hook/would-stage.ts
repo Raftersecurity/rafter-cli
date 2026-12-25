@@ -7,13 +7,16 @@
  * files as far as something in the command could add them: none, the paths its
  * literal `git add` calls name, or all of them when a variable, an alias, xargs
  * or anything else unread could be a `git add`. The scan narrows further only
- * when the whole command is plain: literal `git add` and `git commit` calls with
- * options known here, and programs that neither write files nor run others. So a
- * spelling nobody thought of costs a scan and not a leak.
+ * for a plain command, and plain is small on purpose (readPlain, plainPlan): what
+ * the reader does not know makes the scan wider, never narrower.
  *
- * Two gaps are accepted, and the git pre-commit hook covers both: what the
- * command writes to a file itself is not on disk yet, and a script or make
- * target that runs `git add` inside is not seen.
+ * This stops an agent that commits a key by accident. One that tries to hide a
+ * key can always win against a check that reads command text; the git hook is the
+ * real gate.
+ *
+ * The git pre-commit hook covers what is accepted here: what the command writes
+ * to a file itself is not on disk yet, a script or make target that runs `git add`
+ * inside is not seen, and neither is what comes from a patch or another commit.
  *
  * Twin of python/rafter_cli/commands/hook_would_stage.py.
  */
@@ -23,7 +26,7 @@ import os from "os";
 import path from "path";
 import { gitDiffMaxBuffer } from "../../utils/git-diff.js";
 import { TimeBudget } from "../../utils/time-budget.js";
-import { GIT_CALL, gitOptionDir, shellDirAt } from "./pretool.js";
+import { GIT_CALL, gitOptionDir, physicalDir, shellDirAt } from "./pretool.js";
 
 /** Changes in the working tree that a command may commit. */
 export interface StageStep {
@@ -46,109 +49,57 @@ export interface CommitPlan {
   wide: boolean;
 }
 
-// ── Reading a command ────────────────────────────────────────────────
+// ── Reading a plain command ──────────────────────────────────────────
 
-interface Word {
-  /** Literal text, or null when it holds a variable. */
-  text: string | null;
-  /** An unquoted `*`, `?` or `[`: the shell expands it, without crossing `/`. */
-  glob: boolean;
-}
+/** Safe characters and simple quoted strings. Not `~`, which only the shell expands. */
+const WORD = /(?:[A-Za-z0-9_.\/@%+=:,-]+|'[^'\r]*'|"[^"$`\\\r]*")+/y;
+/** The one way to write a message as a heredoc. */
+const HEREDOC_MESSAGE = /"\$\(cat <<'(\w+)'(?=\n)/y;
+const NEXT = /[ \t]*(&&|;|\n|$)[ \t\n]*|[ \t]+/y;
 
 interface Segment {
-  words: Word[];
-  /** The operators before and after it. */
-  before: string;
+  words: string[];
+  /** The operator after it, "" at the end. */
   after: string;
 }
 
-const HEREDOC_MESSAGE = /^"\$\(\s*cat\s+<<-?\s*(['"])(\w+)\1[\s\S]*?\n[ \t]*\2[ \t]*\n?\s*\)"/;
-const HARMLESS_REDIRECT = /^(?:\d*(?:>>?|<)[ \t]*\/dev\/null|&>>?[ \t]*\/dev\/null|\d*>&\d)(?=[\s;&|]|$)/;
-
-/** The simple commands of `command`, or null when it is more than a list of them. */
+/**
+ * The commands of a list joined by `&&`, `;` or line ends, made of plain words.
+ * Null for anything else, and at the first character it does not know.
+ */
 function readPlain(command: string): Segment[] | null {
+  const s = command.trim();
   const segments: Segment[] = [];
-  let words: Word[] = [];
-  let before = "";
-  const heredocs: string[] = [];
-  const close = (after: string) => {
-    if (words.length > 0) segments.push({ words, before, after });
-    words = [];
-    before = after;
+  let words: string[] = [];
+  let at = 0;
+  const match = (pattern: RegExp) => {
+    pattern.lastIndex = at;
+    const m = pattern.exec(s);
+    if (m) at = pattern.lastIndex;
+    return m;
   };
-  let i = 0;
-  const s = command;
-  while (i < s.length) {
-    if (s[i] === " " || s[i] === "\t") { i++; continue; }
-    if (s.startsWith("\\\n", i)) { i += 2; continue; }
-    if (s[i] === "\n") {
-      close(";");
-      i++;
-      while (heredocs.length > 0) {
-        const end = new RegExp(`^[\\t]*${heredocs.shift()}$`, "m").exec(s.slice(i));
-        if (!end) return null;
-        i += end.index + end[0].length;
-      }
-      continue;
+  while (at < s.length) {
+    const word = match(WORD);
+    if (word) words.push(word[0].replace(/'([^']*)'|"([^"]*)"/g, (_all, a, b) => a ?? b));
+    else {
+      const heredoc = match(HEREDOC_MESSAGE);
+      if (!heredoc) return null;
+      // The shell ends it at the first line that is the delimiter.
+      const end = `\n${heredoc[1]}\n`;
+      const close = s.indexOf(end, at);
+      if (close === -1 || !s.startsWith(')"', close + end.length)) return null;
+      words.push(s.slice(at + 1, close));
+      at = close + end.length + 2;
     }
-    if (s[i] === "#") { while (i < s.length && s[i] !== "\n") i++; continue; }
-    const redirect = HARMLESS_REDIRECT.exec(s.slice(i, i + 40));
-    if (redirect) { i += redirect[0].length; continue; }
-    const heredoc = /^<<-?\s*(['"])(\w+)\1/.exec(s.slice(i, i + 80));
-    if (heredoc) { heredocs.push(heredoc[2]); i += heredoc[0].length; continue; }
-    const op = /^(?:&&|\|\||;|\|)(?![;&|])/.exec(s.slice(i, i + 3));
-    if (op) { close(op[0]); i += op[0].length; continue; }
-    if ("&()<>`".includes(s[i])) return null;
-
-    let text = "";
-    let known = true;
-    let glob = false;
-    while (i < s.length && !/[\s;&|()<>`]/.test(s[i])) {
-      const c = s[i];
-      if (c === "\\") {
-        if (s[i + 1] !== "\n") text += s[i + 1] ?? "";
-        i += 2;
-      } else if (c === "'") {
-        const end = s.indexOf("'", i + 1);
-        if (end === -1) return null;
-        text += s.slice(i + 1, end);
-        i = end + 1;
-      } else if (c === '"') {
-        const message = HEREDOC_MESSAGE.exec(s.slice(i));
-        if (message) { known = false; i += message[0].length; continue; }
-        let end = i + 1;
-        while (end < s.length && s[end] !== '"') {
-          if (s[end] === "`" || (s[end] === "$" && s[end + 1] === "(")) return null;
-          if (s[end] === "$" && /[\w{]/.test(s[end + 1] ?? "")) known = false;
-          end += s[end] === "\\" ? 2 : 1;
-        }
-        if (end >= s.length) return null;
-        text += s.slice(i + 1, end).replace(/\\([\\"$`])/g, "$1");
-        i = end + 1;
-      } else {
-        if (c === "$") {
-          if ("('\"".includes(s[i + 1] ?? " ")) return null;
-          known = false;
-        }
-        if (c === "{") known = false;
-        if (c === "*" || c === "?" || c === "[") glob = true;
-        text += c;
-        i++;
-      }
-    }
-    if (known && (text === "~" || text.startsWith("~/"))) text = os.homedir() + text.slice(1);
-    words.push({ text: known ? text : null, glob });
+    const next = match(NEXT);
+    if (!next) return null;
+    if (next[1] === undefined) continue;
+    segments.push({ words, after: next[1] });
+    words = [];
   }
-  if (heredocs.length > 0) return null;
-  close("");
-  return segments;
+  return words.length === 0 ? segments : null;
 }
 
-/** Programs that write no file and run no other program, whatever their arguments. */
-const READ_ONLY = new Set([
-  "echo", "printf", "true", "false", ":", "pwd", "ls", "cat", "head", "tail", "wc", "grep", "egrep", "fgrep",
-  "sleep", "test", "[", "exit", "basename", "dirname", "cut",
-]);
 /** git subcommands that change neither the index nor the working tree. */
 const GIT_READ_ONLY = new Set([
   "status", "log", "diff", "show", "rev-parse", "rev-list", "ls-files", "ls-tree", "ls-remote", "fetch", "push",
@@ -167,119 +118,81 @@ const GIT_OTHER = new Set([
   "submodule", "switch", "symbolic-ref", "tag", "update-index", "update-ref", "worktree", "format-patch", "hash-object",
 ]);
 
-const ADD_OPTIONS = new Set(["--all", "--no-ignore-removal", "--update", "--force", "--verbose", "--no-all", "--ignore-errors", "--renormalize"]);
-const COMMIT_FLAGS = new Set([
-  "--all", "--amend", "--no-edit", "--allow-empty", "--allow-empty-message", "--no-verify", "--verify", "--quiet", "--verbose",
-  "--signoff", "--no-signoff", "--no-gpg-sign", "--gpg-sign", "--reset-author", "--only", "--include", "--no-post-rewrite",
-  "--status", "--no-status", "--short", "--porcelain", "--long", "--edit",
-]);
-const COMMIT_VALUES = new Set([
-  "--message", "--file", "--author", "--date", "--template", "--cleanup", "--trailer", "--fixup", "--squash",
-  "--reuse-message", "--reedit-message",
-]);
+/** The options read, with how many words each takes after it. Any other makes a command not plain. */
+const OPTIONS: Record<string, Record<string, number>> = {
+  add: { "-A": 0, "--all": 0, "-u": 0, "--update": 0, "-f": 0, "--force": 0, "-v": 0, "--verbose": 0 },
+  commit: {
+    "-m": 1, "--message": 1, "-am": 1, "-qm": 1, "-qam": 1, "-aqm": 1, "-F": 1, "--file": 1, "--author": 1,
+    "-a": 0, "--all": 0, "-q": 0, "--quiet": 0, "-s": 0, "--signoff": 0, "-v": 0, "--verbose": 0, "-n": 0, "--no-verify": 0,
+    "--amend": 0, "--no-edit": 0, "--allow-empty": 0,
+  },
+  status: { "-s": 0, "--short": 0, "-b": 0, "--branch": 0, "-sb": 0, "--porcelain": 0 },
+  diff: { "--cached": 0, "--staged": 0, "--stat": 0, "--name-only": 0, "--name-status": 0 },
+  log: { "--oneline": 0, "--stat": 0, "-n": 1, "-1": 0, "-2": 0, "-3": 0, "-5": 0, "-10": 0 },
+};
+const WHOLE_TREE = ":/";
 
 type Taken = Pick<StageStep, "specs" | "untracked" | "force">;
 
-/** What a literal `git add` or `git commit` takes from the working tree; null when it cannot be told. */
-function taken(verb: string, words: Word[]): Taken | "nothing" | null {
-  const add = verb !== "commit";
+/** What a plain git call takes from the working tree, or null when an option is not known. */
+function taken(verb: string, args: string[]): Taken | "nothing" | null {
+  const known = OPTIONS[verb];
+  if (!known) return null;
+  const used = new Set<string>();
   const specs: string[] = [];
-  let all = false;
-  let update = false;
-  let force = false;
-  let dryRun = false;
   let options = true;
-  for (let i = 0; i < words.length; i++) {
-    const { text, glob } = words[i];
-    if (text === null) return null;
-    if (options && text === "--") { options = false; continue; }
-    if (options && text.startsWith("--")) {
-      const [name, value] = [text.split("=", 1)[0], text.includes("=")];
-      if (name === "--dry-run") dryRun = true;
-      else if (!add && COMMIT_VALUES.has(name)) { if (!value) i++; }
-      else if (!(add ? ADD_OPTIONS : COMMIT_FLAGS).has(name)) return null;
-      else if (name === "--all" || name === "--no-ignore-removal") all = true;
-      else if (name === "--update") update = true;
-      else if (name === "--force") force = true;
-      continue;
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (options && arg === "--") options = false;
+    else if (!arg.startsWith("-")) specs.push(arg);
+    else {
+      const name = arg.startsWith("--") ? arg.split("=", 1)[0] : arg;
+      const takes = options && Object.keys(known).includes(name) ? known[name] : undefined;
+      if (takes === undefined || (arg !== name && takes === 0)) return null;
+      if (takes === 1 && arg === name && ++i === args.length) return null;
+      used.add(name);
     }
-    if (options && text.length > 1 && text.startsWith("-")) {
-      for (let k = 1; k < text.length; k++) {
-        const flag = text[k];
-        if (add) {
-          if (flag === "A") all = true;
-          else if (flag === "u") update = true;
-          else if (flag === "f") force = true;
-          else if (flag === "n") dryRun = true;
-          else if (flag !== "v") return null;
-        } else if (flag === "a") all = true;
-        else if ("mFCct".includes(flag)) { if (k === text.length - 1) i++; break; }
-        else if (flag === "S" || flag === "u") break;
-        else if (!"qvsneoi".includes(flag)) return null;
-      }
-      continue;
-    }
-    specs.push(glob && !text.startsWith(":") ? `:(glob)${text}` : text);
   }
-  if (dryRun) return "nothing";
+  if (verb !== "add" && verb !== "commit") return "nothing";
+  const has = (...names: string[]) => names.some((n) => used.has(n));
+  const update = has("-u", "--update");
   if (specs.length === 0) {
-    if (!all && !update) return "nothing";
+    if (!update && !has("-A", "-a", "--all", "-am", "-qam", "-aqm")) return "nothing";
     specs.push(WHOLE_TREE);
   }
-  return { specs, untracked: add && !update, force: add && force };
+  return { specs, untracked: verb === "add" && !update, force: verb === "add" && has("-f", "--force") };
 }
-
-const WHOLE_TREE = ":/";
 
 /** The plan of a plain command, or null when it is not plain enough to narrow the scan. */
 function plainPlan(command: string, cwd: string): CommitPlan | null {
   const segments = readPlain(command);
-  if (!segments) return null;
-  const steps: Array<StageStep & { at: number }> = [];
-  const commits: Array<{ at: number; dir: string }> = [];
+  if (!segments || process.env.CDPATH) return null;
   let dir = cwd;
-  for (const [at, { words, before, after }] of segments.entries()) {
-    let k = 0;
-    while (k < words.length && /^\w+=/.test(words[k].text ?? "")) {
-      if (/^(?:GIT_\w*|PATH|HOME|IFS|BASH_ENV|ENV|LD_\w*|CDPATH)=/.test(words[k].text!)) return null;
-      k++;
-    }
-    if (k === words.length) continue;
-    const exec = words[k];
-    if (exec.text === null || exec.glob) return null;
-    const args = words.slice(k + 1);
-    if (exec.text === "cd") {
-      const to = args.length === 1 && !args[0].glob ? args[0].text : null;
-      if (!to || to.startsWith("-") || before === "||" || before === "|" || after === "|") return null;
-      dir = path.resolve(dir, to);
-      if (!isDirectory(dir)) return null;
-    } else if (exec.text === "git") {
-      let j = 0;
-      let here = dir;
-      while (args[j]?.text?.startsWith("-")) {
-        const option = args[j].text!;
-        if (option === "-C" && args[j + 1]?.text && !args[j + 1].glob) { here = path.resolve(here, args[j + 1].text!); j += 2; }
-        else if (option === "-c" && /^(?:user|author|committer|color|advice|core\.pager|commit\.gpgsign)\b/i.test(args[j + 1]?.text ?? "")) j += 2;
-        else if (option === "--no-pager" || option === "-P") j++;
-        else return null;
-      }
-      const verb = args[j]?.text;
-      if (verb === "add" || verb === "stage" || verb === "commit") {
-        const what = taken(verb, args.slice(j + 1));
-        if (!what || !isDirectory(here)) return null;
-        if (what !== "nothing") steps.push({ dir: here, gitOpts: [], ...what, at });
-        if (verb === "commit") commits.push({ at, dir: here });
-      } else if (!verb || !GIT_READ_ONLY.has(verb)) return null;
-    } else if (!READ_ONLY.has(exec.text)) return null;
+  if (segments[0]?.words[0] === "cd") {
+    const { words, after } = segments.shift()!;
+    if (words.length !== 2 || after !== "&&" || !/^(?:\.\.?)?\/|^\.\.?$/.test(words[1])) return null;
+    dir = path.resolve(cwd, words[1]);
+    if (!isDirectory(dir)) return null;
   }
-  const before = steps.filter((s) => commits.some((c) => c.at >= s.at && (c.dir === s.dir || topLevel(c.dir) === topLevel(s.dir))));
-  return { steps: before, staged: commits.map((c) => c.dir), unknownDir: false, wide: false };
+  const steps: StageStep[] = [];
+  let upToCommit = 0;
+  for (const { words: [program, verb, ...args] } of segments) {
+    const what = program === "git" && verb ? taken(verb, args) : null;
+    if (!what) return null;
+    if (what !== "nothing") steps.push({ dir, gitOpts: [], ...what });
+    if (verb === "commit") upToCommit = steps.length;
+  }
+  const commits = segments.some(({ words }) => words[1] === "commit");
+  return { steps: steps.slice(0, upToCommit), staged: commits ? [dir] : [], unknownDir: false, wide: false };
 }
 
 // ── The wide scan ────────────────────────────────────────────────────
 
-const GIT_WORD = /(?:^|[^\w./@:-])(?:[\w.~/-]+\/)?git(?![\w.:@=/-])((?:\s+-[cC]\s+\S+|\s+--?[\w-]+(?:=\S+)?)*)\s*([^\s;|&)]*)/g;
+const GIT_WORD = /(?:^|[^\w./@:-]|\s-O)(?:[\w.~/-]+\/)?git(?![\w.:@=/-])((?:\s+-[cC]\s+\S+|\s+--?[\w-]+(?:=\S+)?)*)\s*([^\s;|&)]*)/g;
 
+/** An alias the command sets itself: git does not know it yet. */
+const ALIAS_SET = /\balias\./i;
+const SUBMODULE_COMMANDS = /\bsubmodule\b.*\bforeach\b/s;
 /** A program whose name only the shell knows. */
 const UNKNOWN_PROGRAM = /(?:^|[\n;&|({!`]\s*|\b(?:then|do|else|sudo|env|exec|command|xargs)\s+)(?:["']?\$[\w{(]|`|eval\b)/;
 
@@ -296,9 +209,9 @@ const SEPARATOR_IN_VALUE = /\s-[cC]\s+[^\s"'`$]*(?:["'][^"']*[\n;&|]|["']?[^\s"'
 
 /** Could anything in `command` commit? `bare` is the command without its quotes. */
 function couldCommit(command: string, bare: string, cwd: string, depth = 0): boolean {
+  if (ALIAS_SET.test(bare)) return true;
   for (const m of bare.matchAll(GIT_WORD)) {
     const [options, verb] = [m[1], m[2]];
-    if (/\balias\./i.test(options)) return true;
     if (!verb) {
       if (/\b(?:xargs|parallel)\b/.test(bare)) return true;
       continue;
@@ -346,17 +259,35 @@ function namedDirs(command: string, cwd: string): { dirs: string[]; unknown: boo
     if (m[1] === "-" || m[1] === "--") continue;
     if (/^"?\$\(\s*git rev-parse --show-toplevel\s*\)"?$/.test(m[1])) continue;
     const to = literal(m[1]);
-    if (to === null) { unknown = true; continue; }
+    if (to === null || (process.env.CDPATH && !/^(?:\.\.?)?\/|^\.\.?$/.test(to))) { unknown = true; continue; }
     // A relative directory may start from any one named before it.
     for (const from of path.isAbsolute(to) ? [cwd] : [...dirs]) {
-      const dir = path.resolve(from, to);
+      const dir = m[0].includes("git") ? physicalDir(from, to) : path.resolve(from, to);
       if (!dirs.includes(dir) && isDirectory(dir)) dirs.push(dir);
     }
   }
   return { dirs, unknown };
 }
 
-const isDirectory = (dir: string) => { try { return fs.statSync(dir).isDirectory(); } catch { return false; } };
+/** A directory the shell can change to. */
+function isDirectory(dir: string): boolean {
+  try {
+    fs.accessSync(dir, fs.constants.X_OK);
+    return fs.statSync(dir).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+/** The submodules of `root`, which `git submodule foreach` runs its command in. Null when git cannot say. */
+function submodules(root: string): string[] | null {
+  try {
+    const out = execFileSync("git", ["submodule", "--quiet", "foreach", "--recursive", "pwd"], { cwd: root, encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"], timeout: 2000 });
+    return out.split("\n").filter(Boolean);
+  } catch {
+    return null;
+  }
+}
 
 function topLevel(dir: string): string | null {
   try {
@@ -373,8 +304,17 @@ export function commitPlan(command: string, cwd: string): CommitPlan {
   // Commas and brackets too: run(["git", "commit"]) in a script on the command line.
   const bare = command.replace(/\\\n/g, " ").replace(/["'\\]/g, "").replace(/[,[\]]/g, " ");
   if (!couldCommit(command, bare, cwd)) return { steps: [], staged: [], unknownDir: false, wide: false };
-  const { dirs, unknown } = namedDirs(command, cwd);
+  const named = namedDirs(command, cwd);
+  const dirs = named.dirs;
+  let unknown = named.unknown;
   const roots = [...new Set(dirs.map(topLevel).filter((d): d is string => d !== null))];
+  if (SUBMODULE_COMMANDS.test(bare)) {
+    for (const root of [...roots]) {
+      const inside = submodules(root);
+      if (inside) roots.push(...inside.filter((d) => !roots.includes(d)));
+      else unknown = true;
+    }
+  }
   const added = addedPaths(command, bare, cwd, dirs);
   // Ignored files too when something is added by force.
   const force = /(?<![\w-])(?:add|stage)\b[^;&|\n]*\s-(?:[A-Za-z]*f|-f)/.test(bare);
@@ -389,7 +329,12 @@ export function commitPlan(command: string, cwd: string): CommitPlan {
   };
 }
 
-const MAYBE_CD = /<<|\|\||\(\)|\b(?:if|case|for|while|until|function)\b/;
+const MAYBE_CD = /<<|\|\||\(\)|\b(?:if|case|for|while|until|function|pushd|popd)\b|\bcd\b[^\n;&|]*\|/;
+/** Whether a cd in `before` may not have run, or is text for a file. */
+function maybeCd(before: string): boolean {
+  const chained = before.search(/&&\s*cd\b/);
+  return MAYBE_CD.test(before) || (chained !== -1 && /[;\n]/.test(before.slice(chained + 2).trimStart()));
+}
 /** Verbs that put an untracked file into the index. */
 const GIT_ADDS = new Set(["add", "stage", "update-index", "gui", "citool"]);
 
@@ -399,20 +344,22 @@ const GIT_ADDS = new Set(["add", "stage", "update-index", "gui", "citool"]);
  */
 function addedPaths(command: string, bare: string, cwd: string, dirs: string[]): StageStep[] | null {
   const count = countAdds(command, bare, cwd);
-  if (count === null || UNKNOWN_PROGRAM.test(command) && /(?<![\w./-])(?:git|add)(?![\w./-])/.test(bare)) return null;
+  // A file moved or copied first is still under its old name.
+  if (count === null || /(?<![\w./-])(?:mv|cp)\s/.test(bare) || UNKNOWN_PROGRAM.test(command) && /(?<![\w./-])(?:git|add)(?![\w./-])/.test(bare)) return null;
   const steps: StageStep[] = [];
   let read = 0;
   for (const m of command.matchAll(new RegExp(`${GIT_CALL}(?:add|stage)(?![\\w-])`, "g"))) {
     const from = shellDirAt(command.slice(0, m.index), cwd);
     const where = from === null ? null : gitOptionDir(m[1], from);
-    const call = readPlain(`git add ${command.slice(m.index! + m[0].length).split(/[\n;&|)]/, 1)[0]}`);
+    const rest = command.slice(m.index! + m[0].length).split("\n", 1)[0].replace(/[ \t]\d?>(?:&\d|[ \t]*\/dev\/null)(?=[ \t;&|)]|$)/g, "");
+    const call = readPlain(`git add ${rest.split(/[;&|)]/, 1)[0]}`);
     const what = call?.length === 1 ? taken("add", call[0].words.slice(2)) : null;
     if (!where || !what || !isDirectory(where.dir)) return null;
     read++;
     if (what === "nothing") continue;
     steps.push({ ...where, ...what });
-    // The directory is a guess when a cd before it may not run, or is text for a file.
-    if (MAYBE_CD.test(command.slice(0, m.index))) {
+    // Then the directory is a guess.
+    if (maybeCd(command.slice(0, m.index! + 1))) {
       for (const dir of dirs) {
         const other = gitOptionDir(m[1], dir);
         if (other && isDirectory(other.dir) && other.dir !== where.dir) steps.push({ ...other, ...what });
@@ -424,10 +371,10 @@ function addedPaths(command: string, bare: string, cwd: string, dirs: string[]):
 
 /** How many calls in `bare` could add untracked files, or null when that cannot be told. */
 function countAdds(command: string, bare: string, cwd: string, depth = 0): number | null {
+  if (ALIAS_SET.test(bare) || SUBMODULE_COMMANDS.test(bare)) return null;
   let count = 0;
   for (const m of bare.matchAll(GIT_WORD)) {
     const [options, verb] = [m[1], m[2]];
-    if (/\balias\./i.test(options)) return null;
     if (!verb) { if (/\b(?:xargs|parallel)\b/.test(bare)) return null; continue; }
     if (/[$`*?{<(]/.test(verb)) return null;
     if (GIT_ADDS.has(verb)) count++;

@@ -513,7 +513,7 @@ def _git_option_dir(opts: str, d: str) -> tuple[str, list[str]] | None:
         if v is None:
             return None
         if name == "-C":
-            d = os.path.normpath(os.path.join(d, v))
+            d = os.path.realpath(os.path.join(d, v))
         else:
             git_opts.append(f"{name}={v}")
     return d, git_opts
@@ -840,7 +840,7 @@ def pretool(
         end = max(start + _scan_budget_ms() / 1000 + 0.3, time.monotonic() + 0.5)
         with at_most(end - time.monotonic()):
             raw = _read_stdin()
-            if can_interrupt() or not _may_take_long(raw):
+            if can_interrupt():
                 decision = decide_pretool(raw, format)
             else:
                 decision = _decide_in_child(raw, format, end)
@@ -860,10 +860,6 @@ def pretool(
         run_hook_auto_update()
     except Exception:
         pass  # the decision is written; exiting non-zero now would make the agent ignore it
-
-
-def _may_take_long(raw: str) -> bool:
-    return len(raw) > 10_000 or bool(re.search(r"git|commit", re.sub(r"[\"'\\]", "", raw)))
 
 
 def _decide_in_child(raw: str, fmt: str, end: float) -> dict:

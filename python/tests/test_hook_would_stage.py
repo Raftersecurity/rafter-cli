@@ -1,6 +1,8 @@
 """The PreToolUse hook scans what the same command stages before it commits
-(sable-k770). Every row was checked against git: ``deny`` is true exactly when
-running the command commits the key."""
+(sable-k770). Every row was checked against git: ``deny`` is true when
+running the command commits the key, and on the few rows marked
+``git_commits_it: false``, where the hook does not read the command closely
+enough to know better."""
 import hashlib
 import json
 import os
@@ -44,7 +46,7 @@ def _hook(repo, command, **env):
 
 
 @pytest.mark.parametrize("row", ROWS, ids=lambda r: f"{r['key']}: {r['cmd'][:50]}")
-def test_deny_exactly_when_git_would_commit_the_key(repo, row):
+def test_deny_when_git_would_commit_the_key(repo, row):
     with open(repo / row["key"], "a") as fh:
         fh.write(f"k = {KEY}\n")
     out = _hook(repo, row["cmd"])
@@ -71,6 +73,18 @@ def test_a_refusal_says_how_to_pass_when_more_was_scanned_than_needed(repo):
     assert how in _hook(repo, "f=tracked.txt; git add $f; git commit -m x")
     assert how not in _hook(repo, "git add -A && git commit -m x")
     assert "deny" not in _hook(repo, "git add tracked.txt && git commit --allow-empty -m x")
+
+
+def test_the_submodules_a_foreach_runs_in_are_scanned(repo, tmp_path_factory):
+    inner = tmp_path_factory.mktemp("inner")
+    _git(inner, "init", "-q")
+    _git(inner, "-c", "user.email=a@b.c", "-c", "user.name=x", "commit", "-q", "--allow-empty", "-m", "i")
+    _git(repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(inner), "mod")
+    _git(repo, "-c", "user.email=a@b.c", "-c", "user.name=x", "commit", "-qm", "mod")
+    command = "git submodule foreach 'git add -A && git commit -m x'"
+    assert "deny" not in _hook(repo, command)
+    (repo / "mod" / "k.txt").write_text(f"k = {KEY}\n")
+    assert "k.txt" in _hook(repo, command)
 
 
 def test_index_and_object_store_are_left_alone(repo):

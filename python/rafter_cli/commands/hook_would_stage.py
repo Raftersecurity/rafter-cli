@@ -6,13 +6,16 @@ every change to a tracked file scanned, besides what is staged, and untracked
 files as far as something in the command could add them: none, the paths its
 literal ``git add`` calls name, or all of them when a variable, an alias, xargs
 or anything else unread could be a ``git add``. The scan narrows further only
-when the whole command is plain: literal ``git add`` and ``git commit`` calls with
-options known here, and programs that neither write files nor run others. So a
-spelling nobody thought of costs a scan and not a leak.
+for a plain command, and plain is small on purpose (_read_plain, _plain_plan):
+what the reader does not know makes the scan wider, never narrower.
 
-Two gaps are accepted, and the git pre-commit hook covers both: what the
-command writes to a file itself is not on disk yet, and a script or make
-target that runs ``git add`` inside is not seen.
+This stops an agent that commits a key by accident. One that tries to hide a key
+can always win against a check that reads command text; the git hook is the real
+gate.
+
+The git pre-commit hook covers what is accepted here: what the command writes to
+a file itself is not on disk yet, a script or make target that runs ``git add``
+inside is not seen, and neither is what comes from a patch or another commit.
 
 Twin of node/src/commands/hook/would-stage.ts.
 """
@@ -29,128 +32,49 @@ from ..utils.time_budget import TimeBudget
 
 _WHOLE_TREE = ":/"
 
-# ── Reading a command ────────────────────────────────────────────────
+# ── Reading a plain command ──────────────────────────────────────────
 
-_HEREDOC_MESSAGE = re.compile(r"""^"\$\(\s*cat\s+<<-?\s*(['"])(\w+)\1[\s\S]*?\n[ \t]*\2[ \t]*\n?\s*\)\"""")
-_HARMLESS_REDIRECT = re.compile(
-    r"^(?:\d*(?:>>?|<)[ \t]*/dev/null|&>>?[ \t]*/dev/null|\d*>&\d)(?=[\s;&|]|$)", re.ASCII)
-_HEREDOC = re.compile(r"""^<<-?\s*(['"])(\w+)\1""")
-_OPERATOR = re.compile(r"^(?:&&|\|\||;|\|)(?![;&|])")
-_SPACE = " \t\n\r\f\v"
+# Safe characters and simple quoted strings. Not ``~``, which only the shell expands.
+_WORD = re.compile(r"""(?:[A-Za-z0-9_./@%+=:,-]+|'[^'\r]*'|"[^"$`\\\r]*")+""")
+# The one way to write a message as a heredoc.
+_HEREDOC_MESSAGE = re.compile(r"""\"\$\(cat <<'(\w+)'(?=\n)""", re.ASCII)
+_NEXT = re.compile(r"[ \t]*(&&|;|\n|\Z)[ \t\n]*|[ \t]+")
 
 
-def _read_plain(s: str) -> list[dict] | None:
-    """The simple commands of ``s`` as ``{"words", "before", "after"}``, or None when
-    it is more than a list of them. A word is ``(text, glob)``: ``text`` is None when
-    it holds a variable, ``glob`` marks an unquoted ``*``, ``?`` or ``[``."""
-    segments: list[dict] = []
-    words: list[tuple[str | None, bool]] = []
-    before = ""
-    heredocs: list[str] = []
-    n = len(s)
-    i = 0
-
-    def close(after: str) -> None:
-        nonlocal words, before
-        if words:
-            segments.append({"words": words, "before": before, "after": after})
-        words = []
-        before = after
-
-    while i < n:
-        if s[i] in " \t":
-            i += 1
-            continue
-        if s.startswith("\\\n", i):
-            i += 2
-            continue
-        if s[i] == "\n":
-            close(";")
-            i += 1
-            while heredocs:
-                end = re.search(rf"^[\t]*{heredocs.pop(0)}$", s[i:], re.MULTILINE)
-                if not end:
-                    return None
-                i += end.end()
-            continue
-        if s[i] == "#":
-            while i < n and s[i] != "\n":
-                i += 1
-            continue
-        redirect = _HARMLESS_REDIRECT.match(s[i:i + 40])
-        if redirect:
-            i += redirect.end()
-            continue
-        heredoc = _HEREDOC.match(s[i:i + 80])
-        if heredoc:
-            heredocs.append(heredoc[2])
-            i += heredoc.end()
-            continue
-        op = _OPERATOR.match(s[i:i + 3])
-        if op:
-            close(op[0])
-            i += op.end()
-            continue
-        if s[i] in "&()<>`":
+def _read_plain(command: str) -> list[tuple[list[str], str]] | None:
+    """The commands of a list joined by ``&&``, ``;`` or line ends, made of plain
+    words, each with the operator after it. None for anything else, and at the
+    first character it does not know."""
+    s = command.strip()
+    segments: list[tuple[list[str], str]] = []
+    words: list[str] = []
+    at = 0
+    while at < len(s):
+        word = _WORD.match(s, at)
+        if word:
+            words.append(re.sub(r"""'([^']*)'|"([^"]*)\"""", lambda m: m[1] if m[1] is not None else m[2], word[0]))
+            at = word.end()
+        else:
+            heredoc = _HEREDOC_MESSAGE.match(s, at)
+            if not heredoc:
+                return None
+            # The shell ends it at the first line that is the delimiter.
+            end = f"\n{heredoc[1]}\n"
+            close = s.find(end, heredoc.end())
+            if close == -1 or not s.startswith(')"', close + len(end)):
+                return None
+            words.append(s[heredoc.end() + 1:close])
+            at = close + len(end) + 2
+        following = _NEXT.match(s, at)
+        if not following:
             return None
-
-        text = ""
-        known = True
-        glob = False
-        while i < n and s[i] not in _SPACE and s[i] not in ";&|()<>`":
-            c = s[i]
-            if c == "\\":
-                if s[i + 1:i + 2] != "\n":
-                    text += s[i + 1:i + 2]
-                i += 2
-            elif c == "'":
-                end_at = s.find("'", i + 1)
-                if end_at == -1:
-                    return None
-                text += s[i + 1:end_at]
-                i = end_at + 1
-            elif c == '"':
-                message = _HEREDOC_MESSAGE.match(s[i:])
-                if message:
-                    known = False
-                    i += message.end()
-                    continue
-                j = i + 1
-                while j < n and s[j] != '"':
-                    if s[j] == "`" or s.startswith("$(", j):
-                        return None
-                    if s[j] == "$" and re.match(r"[\w{]", s[j + 1:j + 2], re.ASCII):
-                        known = False
-                    j += 2 if s[j] == "\\" else 1
-                if j >= n:
-                    return None
-                text += re.sub(r'\\([\\"$`])', r"\1", s[i + 1:j])
-                i = j + 1
-            else:
-                if c == "$":
-                    if s[i + 1:i + 2] in ("(", "'", '"'):
-                        return None
-                    known = False
-                if c == "{":
-                    known = False
-                if c in "*?[":
-                    glob = True
-                text += c
-                i += 1
-        if known and (text == "~" or text.startswith("~/")):
-            text = os.path.expanduser("~") + text[1:]
-        words.append((text if known else None, glob))
-    if heredocs:
-        return None
-    close("")
-    return segments
+        at = following.end()
+        if following[1] is not None:
+            segments.append((words, following[1]))
+            words = []
+    return None if words else segments
 
 
-# Programs that write no file and run no other program, whatever their arguments.
-_READ_ONLY = frozenset({
-    "echo", "printf", "true", "false", ":", "pwd", "ls", "cat", "head", "tail", "wc", "grep", "egrep", "fgrep",
-    "sleep", "test", "[", "exit", "basename", "dirname", "cut",
-})
 # git subcommands that change neither the index nor the working tree.
 _GIT_READ_ONLY = frozenset({
     "status", "log", "diff", "show", "rev-parse", "rev-list", "ls-files", "ls-tree", "ls-remote", "fetch", "push",
@@ -169,157 +93,96 @@ _GIT_OTHER = frozenset({
     "submodule", "switch", "symbolic-ref", "tag", "update-index", "update-ref", "worktree", "format-patch", "hash-object",
 })
 
-_ADD_OPTIONS = frozenset({"--all", "--no-ignore-removal", "--update", "--force", "--verbose", "--no-all", "--ignore-errors", "--renormalize"})
-_COMMIT_FLAGS = frozenset({
-    "--all", "--amend", "--no-edit", "--allow-empty", "--allow-empty-message", "--no-verify", "--verify", "--quiet", "--verbose",
-    "--signoff", "--no-signoff", "--no-gpg-sign", "--gpg-sign", "--reset-author", "--only", "--include", "--no-post-rewrite",
-    "--status", "--no-status", "--short", "--porcelain", "--long", "--edit",
-})
-_COMMIT_VALUES = frozenset({
-    "--message", "--file", "--author", "--date", "--template", "--cleanup", "--trailer", "--fixup", "--squash",
-    "--reuse-message", "--reedit-message",
-})
+# The options read, with how many words each takes after it. Any other makes a command not plain.
+_OPTIONS: dict[str, dict[str, int]] = {
+    "add": {"-A": 0, "--all": 0, "-u": 0, "--update": 0, "-f": 0, "--force": 0, "-v": 0, "--verbose": 0},
+    "commit": {
+        "-m": 1, "--message": 1, "-am": 1, "-qm": 1, "-qam": 1, "-aqm": 1, "-F": 1, "--file": 1, "--author": 1,
+        "-a": 0, "--all": 0, "-q": 0, "--quiet": 0, "-s": 0, "--signoff": 0, "-v": 0, "--verbose": 0, "-n": 0, "--no-verify": 0,
+        "--amend": 0, "--no-edit": 0, "--allow-empty": 0,
+    },
+    "status": {"-s": 0, "--short": 0, "-b": 0, "--branch": 0, "-sb": 0, "--porcelain": 0},
+    "diff": {"--cached": 0, "--staged": 0, "--stat": 0, "--name-only": 0, "--name-status": 0},
+    "log": {"--oneline": 0, "--stat": 0, "-n": 1, "-1": 0, "-2": 0, "-3": 0, "-5": 0, "-10": 0},
+}
 
 
-def _taken(verb: str, words: list[tuple[str | None, bool]]) -> dict | str | None:
-    """What a literal ``git add`` or ``git commit`` takes from the working tree,
-    ``"nothing"``, or None when it cannot be told."""
-    add = verb != "commit"
+def _taken(verb: str, args: list[str]) -> dict | str | None:
+    """What a plain git call takes from the working tree, ``"nothing"``, or None when
+    an option is not known."""
+    known = _OPTIONS.get(verb)
+    if known is None:
+        return None
+    used: set[str] = set()
     specs: list[str] = []
-    take_all = update = force = dry_run = False
     options = True
-    i = -1
-    while i + 1 < len(words):
+    i = 0
+    while i < len(args):
+        arg = args[i]
         i += 1
-        text, glob = words[i]
-        if text is None:
-            return None
-        if options and text == "--":
+        if options and arg == "--":
             options = False
-            continue
-        if options and text.startswith("--"):
-            name = text.split("=", 1)[0]
-            if name == "--dry-run":
-                dry_run = True
-            elif not add and name in _COMMIT_VALUES:
-                if "=" not in text:
-                    i += 1
-            elif name not in (_ADD_OPTIONS if add else _COMMIT_FLAGS):
+        elif not arg.startswith("-"):
+            specs.append(arg)
+        else:
+            name = arg.split("=", 1)[0] if arg.startswith("--") else arg
+            takes = known.get(name) if options else None
+            if takes is None or (arg != name and takes == 0):
                 return None
-            elif name in ("--all", "--no-ignore-removal"):
-                take_all = True
-            elif name == "--update":
-                update = True
-            elif name == "--force":
-                force = True
-            continue
-        if options and len(text) > 1 and text.startswith("-"):
-            for k in range(1, len(text)):
-                flag = text[k]
-                if add:
-                    if flag == "A":
-                        take_all = True
-                    elif flag == "u":
-                        update = True
-                    elif flag == "f":
-                        force = True
-                    elif flag == "n":
-                        dry_run = True
-                    elif flag != "v":
-                        return None
-                elif flag == "a":
-                    take_all = True
-                elif flag in "mFCct":
-                    if k == len(text) - 1:
-                        i += 1
-                    break
-                elif flag in "Su":
-                    break
-                elif flag not in "qvsneoi":
+            if takes == 1 and arg == name:
+                if i == len(args):
                     return None
-            continue
-        specs.append(f":(glob){text}" if glob and not text.startswith(":") else text)
-    if dry_run:
+                i += 1
+            used.add(name)
+    if verb not in ("add", "commit"):
         return "nothing"
+    update = bool(used & {"-u", "--update"})
     if not specs:
-        if not take_all and not update:
+        if not update and not used & {"-A", "-a", "--all", "-am", "-qam", "-aqm"}:
             return "nothing"
         specs.append(_WHOLE_TREE)
-    return {"specs": specs, "untracked": add and not update, "force": add and force}
+    return {"specs": specs, "untracked": verb == "add" and not update, "force": verb == "add" and bool(used & {"-f", "--force"})}
 
 
-_ASSIGNMENT = re.compile(r"^\w+=", re.ASCII)
-_SENSITIVE_ASSIGNMENT = re.compile(r"^(?:GIT_\w*|PATH|HOME|IFS|BASH_ENV|ENV|LD_\w*|CDPATH)=", re.ASCII)
-_HARMLESS_CONFIG = re.compile(r"^(?:user|author|committer|color|advice|core\.pager|commit\.gpgsign)\b", re.IGNORECASE)
+# A directory CDPATH has no say in.
+_EXPLICIT_DIR = re.compile(r"^(?:\.\.?)?/|^\.\.?\Z")
 
 
 def _plain_plan(command: str, cwd: str) -> dict | None:
     """The plan of a plain command, or None when it is not plain enough to narrow the scan."""
     segments = _read_plain(command)
-    if segments is None:
+    if segments is None or os.environ.get("CDPATH"):
         return None
-    steps: list[dict] = []
-    commits: list[tuple[int, str]] = []
     directory = cwd
-    for at, segment in enumerate(segments):
-        words = segment["words"]
-        k = 0
-        while k < len(words) and _ASSIGNMENT.match(words[k][0] or ""):
-            if _SENSITIVE_ASSIGNMENT.match(words[k][0]):
-                return None
-            k += 1
-        if k == len(words):
-            continue
-        program, glob = words[k]
-        if program is None or glob:
+    if segments and segments[0][0][0] == "cd":
+        words, after = segments.pop(0)
+        if len(words) != 2 or after != "&&" or not _EXPLICIT_DIR.match(words[1]):
             return None
-        args = words[k + 1:]
-        if program == "cd":
-            to = args[0][0] if len(args) == 1 and not args[0][1] else None
-            if not to or to.startswith("-") or segment["before"] in ("||", "|") or segment["after"] == "|":
-                return None
-            directory = os.path.abspath(os.path.join(directory, to))
-            if not os.path.isdir(directory):
-                return None
-        elif program == "git":
-            j = 0
-            here = directory
-            while j < len(args) and (args[j][0] or "").startswith("-"):
-                option = args[j][0]
-                value = args[j + 1] if j + 1 < len(args) else (None, False)
-                if option == "-C" and value[0] and not value[1]:
-                    here = os.path.abspath(os.path.join(here, value[0]))
-                    j += 2
-                elif option == "-c" and _HARMLESS_CONFIG.match(value[0] or ""):
-                    j += 2
-                elif option in ("--no-pager", "-P"):
-                    j += 1
-                else:
-                    return None
-            verb = args[j][0] if j < len(args) else None
-            if verb in ("add", "stage", "commit"):
-                what = _taken(verb, args[j + 1:])
-                if what is None or not os.path.isdir(here):
-                    return None
-                if what != "nothing":
-                    steps.append({"dir": here, "git_opts": [], **what, "at": at})
-                if verb == "commit":
-                    commits.append((at, here))
-            elif not verb or verb not in _GIT_READ_ONLY:
-                return None
-        elif program not in _READ_ONLY:
+        directory = os.path.abspath(os.path.join(cwd, words[1]))
+        if not _is_directory(directory):
             return None
-    kept = [
-        s for s in steps
-        if any(at >= s["at"] and (d == s["dir"] or _top_level(d) == _top_level(s["dir"])) for at, d in commits)
-    ]
-    return {"steps": kept, "staged": [d for _, d in commits], "unknown_dir": False, "wide": False}
+    steps: list[dict] = []
+    up_to_commit = 0
+    commits = False
+    for words, _ in segments:
+        what = _taken(words[1], words[2:]) if words[0] == "git" and len(words) > 1 else None
+        if what is None:
+            return None
+        if what != "nothing":
+            steps.append({"dir": directory, "git_opts": [], **what})
+        if words[1] == "commit":
+            commits = True
+            up_to_commit = len(steps)
+    return {"steps": steps[:up_to_commit], "staged": [directory] if commits else [], "unknown_dir": False, "wide": False}
 
 
 # ── The wide scan ────────────────────────────────────────────────────
 
 _GIT_WORD = re.compile(
-    r"(?:^|[^\w./@:-])(?:[\w.~/-]+/)?git(?![\w.:@=/-])((?:\s+-[cC]\s+\S+|\s+--?[\w-]+(?:=\S+)?)*)\s*([^\s;|&)]*)", re.ASCII)
+    r"(?:^|[^\w./@:-]|\s-O)(?:[\w.~/-]+/)?git(?![\w.:@=/-])((?:\s+-[cC]\s+\S+|\s+--?[\w-]+(?:=\S+)?)*)\s*([^\s;|&)]*)", re.ASCII)
+# An alias the command sets itself: git does not know it yet.
+_ALIAS_SET = re.compile(r"\balias\.", re.IGNORECASE)
+_SUBMODULE_COMMANDS = re.compile(r"\bsubmodule\b.*\bforeach\b", re.DOTALL)
 _UNKNOWN_PROGRAM = re.compile(
     r"""(?:^|[\n;&|({!`]\s*|\b(?:then|do|else|sudo|env|exec|command|xargs)\s+)(?:["']?\$[\w{(]|`|eval\b)""", re.ASCII)
 
@@ -339,10 +202,10 @@ def _words_of_call(command: str, bare: str, call: re.Match) -> list[str]:
 
 def _could_commit(command: str, bare: str, cwd: str, depth: int = 0) -> bool:
     """Could anything in ``command`` commit? ``bare`` is the command without its quotes."""
+    if _ALIAS_SET.search(bare):
+        return True
     for m in _GIT_WORD.finditer(bare):
         options, verb = m[1], m[2]
-        if re.search(r"\balias\.", options, re.IGNORECASE):
-            return True
         if not verb:
             if re.search(r"\b(?:xargs|parallel)\b", bare):
                 return True
@@ -401,15 +264,31 @@ def _named_dirs(command: str, cwd: str) -> tuple[list[str], bool]:
         if re.match(r'^"?\$\(\s*git rev-parse --show-toplevel\s*\)"?$', m[1]):
             continue
         to = literal(m[1])
-        if to is None:
+        if to is None or (os.environ.get("CDPATH") and not _EXPLICIT_DIR.match(to)):
             unknown = True
             continue
         # A relative directory may start from any one named before it.
         for start in [cwd] if os.path.isabs(to) else list(dirs):
-            d = os.path.abspath(os.path.join(start, to))
-            if d not in dirs and os.path.isdir(d):
+            # ``git -C`` follows symbolic links before "..", the shell's cd does not.
+            d = (os.path.realpath if "git" in m[0] else os.path.abspath)(os.path.join(start, to))
+            if d not in dirs and _is_directory(d):
                 dirs.append(d)
     return dirs, unknown
+
+
+def _is_directory(directory: str) -> bool:
+    """A directory the shell can change to."""
+    return os.path.isdir(directory) and os.access(directory, os.X_OK)
+
+
+def _submodules(root: str) -> list[str] | None:
+    """The submodules of ``root``, which ``git submodule foreach`` runs its command in.
+    None when git cannot say."""
+    try:
+        r = subprocess.run(["git", "submodule", "--quiet", "foreach", "--recursive", "pwd"], cwd=root, capture_output=True, timeout=2)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return [d for d in decode_patch(r.stdout).split("\n") if d] if r.returncode == 0 else None
 
 
 def _top_level(directory: str) -> str | None:
@@ -435,6 +314,13 @@ def commit_plan(command: str, cwd: str) -> dict:
         return {"steps": [], "staged": [], "unknown_dir": False, "wide": False}
     dirs, unknown = _named_dirs(command, cwd)
     roots = list(dict.fromkeys(t for t in map(_top_level, dirs) if t is not None))
+    if _SUBMODULE_COMMANDS.search(bare):
+        for root in list(roots):
+            inside = _submodules(root)
+            if inside is None:
+                unknown = True
+            else:
+                roots += [d for d in inside if d not in roots]
     added = _added_paths(command, bare, cwd, dirs)
     # Ignored files too when something is added by force.
     force = bool(re.search(r"(?<![\w-])(?:add|stage)\b[^;&|\n]*\s-(?:[A-Za-z]*f|-f)", bare, re.ASCII))
@@ -450,7 +336,16 @@ def commit_plan(command: str, cwd: str) -> dict:
     }
 
 
-_MAYBE_CD = re.compile(r"<<|\|\||\(\)|\b(?:if|case|for|while|until|function)\b")
+_MAYBE_CD = re.compile(
+    r"<<|\|\||\(\)|\b(?:if|case|for|while|until|function|pushd|popd)\b|\bcd\b[^\n;&|]*\|")
+
+
+def _maybe_cd(before: str) -> bool:
+    """Whether a cd in ``before`` may not have run, or is text for a file."""
+    chained = re.search(r"&&\s*cd\b", before)
+    return bool(_MAYBE_CD.search(before) or (chained and re.search(r"[;\n]", before[chained.start() + 2:].lstrip())))
+
+
 # Verbs that put an untracked file into the index.
 _GIT_ADDS = frozenset({"add", "stage", "update-index", "gui", "citool"})
 
@@ -461,7 +356,8 @@ def _added_paths(command: str, bare: str, cwd: str, dirs: list[str]) -> list[dic
     from .hook import _GIT_CALL, _git_option_dir, _shell_dir_at
 
     count = _count_adds(command, bare, cwd)
-    if count is None or (
+    # A file moved or copied first is still under its old name.
+    if count is None or re.search(r"(?<![\w./-])(?:mv|cp)\s", bare, re.ASCII) or (
         _UNKNOWN_PROGRAM.search(command) and re.search(r"(?<![\w./-])(?:git|add)(?![\w./-])", bare, re.ASCII)
     ):
         return None
@@ -470,30 +366,31 @@ def _added_paths(command: str, bare: str, cwd: str, dirs: list[str]) -> list[dic
     for m in re.finditer(_GIT_CALL + r"(?:add|stage)(?![\w-])", command):
         start = _shell_dir_at(command[:m.start()], cwd)
         where = None if start is None else _git_option_dir(m[1], start)
-        call = _read_plain("git add " + re.split(r"[\n;&|)]", command[m.end():], maxsplit=1)[0])
-        what = _taken("add", call[0]["words"][2:]) if call and len(call) == 1 else None
-        if where is None or what is None or not os.path.isdir(where[0]):
+        rest = re.sub(r"[ \t]\d?>(?:&\d|[ \t]*/dev/null)(?=[ \t;&|)]|\Z)", "", command[m.end():].split("\n", 1)[0])
+        call = _read_plain("git add " + re.split(r"[;&|)]", rest, maxsplit=1)[0])
+        what = _taken("add", call[0][0][2:]) if call and len(call) == 1 else None
+        if where is None or what is None or not _is_directory(where[0]):
             return None
         read += 1
         if what == "nothing":
             continue
         steps.append({"dir": where[0], "git_opts": where[1], **what})
-        # The directory is a guess when a cd before it may not run, or is text for a file.
-        if _MAYBE_CD.search(command[:m.start()]):
+        # Then the directory is a guess.
+        if _maybe_cd(command[:m.start() + 1]):
             for d in dirs:
                 other = _git_option_dir(m[1], d)
-                if other is not None and os.path.isdir(other[0]) and other[0] != where[0]:
+                if other is not None and _is_directory(other[0]) and other[0] != where[0]:
                     steps.append({"dir": other[0], "git_opts": other[1], **what})
     return steps if read >= count else None
 
 
 def _count_adds(command: str, bare: str, cwd: str, depth: int = 0) -> int | None:
     """How many calls in ``bare`` could add untracked files, or None when that cannot be told."""
+    if _ALIAS_SET.search(bare) or _SUBMODULE_COMMANDS.search(bare):
+        return None
     count = 0
     for m in _GIT_WORD.finditer(bare):
         options, verb = m[1], m[2]
-        if re.search(r"\balias\.", options, re.IGNORECASE):
-            return None
         if not verb:
             if re.search(r"\b(?:xargs|parallel)\b", bare):
                 return None

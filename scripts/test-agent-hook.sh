@@ -36,6 +36,7 @@ git config user.email ci@test.local; git config user.name CI
 echo base > base.txt; git add .; git commit -qm base
 
 ask 'echo hello'; check "a harmless command" "" "$WORK/input" "$@"
+ask 'echo a |& cat'; check "an operator that is rarely used" "" "$WORK/input" "$@"
 echo hello > new.txt
 ask 'git add -A && git commit -m x'; check "commit a clean file" "" "$WORK/input" "$@"
 echo "aws_key = $KEY" > new.txt

@@ -744,6 +744,15 @@ export function shellDirAt(prefix: string, cwd: string): string | null {
   return dirs[dirs.length - 1];
 }
 
+/** `git -C to` from `dir`: past a symbolic link, `..` is the parent of its target. */
+export function physicalDir(dir: string, to: string): string {
+  try {
+    return fs.realpathSync.native(path.isAbsolute(to) ? to : `${dir}/${to}`);
+  } catch {
+    return path.resolve(dir, to);
+  }
+}
+
 /** Apply git's `-C` options to `dir`, and keep `--git-dir`/`--work-tree`. */
 export function gitOptionDir(opts: string, dir: string): { dir: string; gitOpts: string[] } | null {
   const gitOpts: string[] = [];
@@ -757,7 +766,7 @@ export function gitOptionDir(opts: string, dir: string): { dir: string; gitOpts:
     if (value === undefined || !["-C", "--git-dir", "--work-tree"].includes(name)) continue;
     const v = shellWord(value);
     if (v === null) return null;
-    if (name === "-C") dir = path.resolve(dir, v);
+    if (name === "-C") dir = physicalDir(dir, v);
     else gitOpts.push(`${name}=${v}`);
   }
   return { dir, gitOpts };
