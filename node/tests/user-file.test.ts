@@ -266,11 +266,14 @@ describe("the last of the review", () => {
     const r = spawnSync("sudo", ["-n", "env", ...env, process.execPath, CLI, "agent", "enable", "claude-code.hooks"], {
       cwd: home, encoding: "utf-8",
     });
+    // The sudo run also leaves root's usage counters here, which cleanup could not remove.
+    const kept = [f, path.join(home, ".rafter", "config.json"), backupsRoot(), ...copies(f)].map((p) => [p, fs.statSync(p).uid]);
+    spawnSync("sudo", ["-n", "chown", "-R", String(process.getuid!()), path.join(home, ".rafter", "usage")]);
     expect(r.status, r.stdout + r.stderr).toBe(0);
     const [copy] = copies(f);
-    for (const p of [f, path.join(home, ".rafter", "config.json"), backupsRoot(), path.dirname(copy), copy]) {
-      expect(fs.statSync(p).uid, p).toBe(process.getuid!());
-    }
+    expect(copy).toBeDefined();
+    for (const [p, uid] of kept) expect(uid, String(p)).toBe(process.getuid!());
+    expect(fs.statSync(path.dirname(copy)).uid).toBe(process.getuid!());
     fs.writeFileSync(f, '{"mine": 2}');
     expect(run("enable", "claude-code.hooks").status).toBe(0);
     expect(copies(f)).toHaveLength(2);
