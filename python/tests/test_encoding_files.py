@@ -223,7 +223,10 @@ def test_config_with_a_mark_and_other_letters_is_read(rafter, home):
     assert r.returncode == 0 and b"aggressive" in r.stdout, r.stdout + r.stderr
 
 
-SCAN = [{"file": "données/é.py", "matches": [{"line": 1, "redacted": "AKIA****", "pattern": {"name": "Clé", "severity": "high"}}]}]
+SCAN = {
+    "repository_name": "données/é.py",
+    "results": [{"file": "données/é.py", "matches": [{"line": 1, "pattern": {"name": "Clé", "severity": "high"}}]}],
+}
 
 
 @pytest.mark.parametrize(

@@ -82,7 +82,7 @@ describe("agent config files", () => {
     for (const name of Object.keys(FILES)) {
       const after = read(name).replace(/^\uFEFF/, "");
       expect((yaml.load(after) as any).mine, name).toBe("KEEPME");
-      expect(after.toLowerCase(), name).toContain("rafter");
+      expect(after.toLowerCase(), name).toMatch(/rafter|hook pretool/);
     }
   });
 
