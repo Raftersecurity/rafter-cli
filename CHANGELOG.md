@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Before rafter changes or deletes a file of yours, it keeps a copy in `~/.rafter/backups/` (the last 10 per file) and says where. Both Node and Python.
+- Changes to your files are written to a temporary file and renamed into place, keeping the file's mode and any symlink to it. Comments in YAML files are kept. Both Node and Python.
+- A file that cannot be read, has an unexpected shape, is read-only, or is a symlink leading out of its project is left as it is and named. Both Node and Python.
 - Python: files, git output and the output of other tools are read and written as UTF-8, whatever the system's encoding.
 - Python: policy, ignore, pattern and JSON config files may start with a byte order mark. A policy, ignore or pattern file with a byte that is not UTF-8 is still applied, with a warning.
 - Python: `rafter agent init` keeps the line endings, byte order mark and other bytes of the instruction files it adds to, and writes the JSON and YAML configs with `\n` line endings, as Node does.

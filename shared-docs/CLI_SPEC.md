@@ -367,7 +367,21 @@ The top-level `cliVersion` is the CLI that last installed or updated the whole i
 
 Keys are paths relative to the root, with forward slashes; Node and Python read and write the same file.
 A missing or unreadable manifest is treated as empty (with one warning), so ownership falls back to `resources/shipped-hashes.json`, the sha256 of every bundled resource in every published release.
-Marker-block files (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `RAFTER.md`) and merged JSON/YAML configs are edited in place and keep user content as before; they are not listed in the manifest.
+Marker-block files (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `RAFTER.md`) and merged JSON/YAML configs keep the user's content; they are not listed in the manifest.
+
+### Changing files that are not rafter's
+
+This covers the files above, git hooks, CI workflows, `policy export --output` and `.rafter.yml` (`suppress_finding`).
+
+**Left alone.** A file is not changed, and is named in one `Left <file> unchanged: <why>` line, when it cannot be read or parsed, or is a config that is not UTF-8 (instruction files keep their bytes as they are); when a part rafter would change has an unexpected shape (`hooks` that is not an object, an event that is not a list, `mcpServers` that is not an object, one rafter marker without the other); when it is read-only; when no copy of it can be kept or it cannot be written; or when it is a symlink that leads out of the project it sits in. An absent or `null` part is filled in. `agent init` goes on with its other steps, does not report that integration as installed, and exits as for any failed integration (0). `agent enable`, `agent disable`, `agent install-hook`, `ci init` and `policy export` exit 1.
+
+**Written whole.** New content goes to a temporary file in the same directory and is renamed over the file, so an interrupted or failed write leaves the old one. The file keeps its mode; a symlink stays and its target is written. YAML is edited by its lines so that comments stay; a file with comments that cannot be edited that way is left alone.
+
+**Copied first.** Before a file's content changes, or it is deleted, the old content is copied to `~/.rafter/backups/<flattened path>-<hash>/<UTC time>-<random>` (directories mode 700, files mode 600). `original-path` in that directory holds the path the copies came from. The last 10 per file are kept. The run prints `Changed <file>; the previous copy is <copy>` to stderr, except under `--quiet`. Files rafter installed and you did not edit are not copied.
+
+**Going back.** There is no restore command. Find the directory for the file (`grep -r . ~/.rafter/backups/*/original-path`), then copy the version you want over it: `cp ~/.rafter/backups/<dir>/<time>-<random> <file>`.
+
+Not covered: two programs changing one file at the same moment. Each write is whole, and the last one wins; the copy taken before it is of the content rafter found.
 
 ### rafter agent list [OPTIONS]
 
