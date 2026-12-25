@@ -57,7 +57,7 @@ ignore:                           # suppress findings (top-level, NOT under scan
 audit:
   retentionDays: 30
   logLevel: info                  # debug | info | warn | error
-  logPath: ".rafter/audit.jsonl"  # repo-local audit log
+  logPath: ".rafter/audit.jsonl"  # ignored with a warning: only the global config sets it
 docs: [ ... ]                     # repo security docs (see CLI_SPEC)
 ```
 
@@ -76,6 +76,8 @@ protected suppression, everything else hidden, everything held, and every
 selector that matched nothing is written to `suppressed.json` beside the scan's
 `findings.json` (see CLI_SPEC, *Ignore rules*).
 
+The CLI ignores a key that is not in this set and says so on stderr (see CLI_SPEC, *Unknown keys*).
+
 > `.rafter.yml` does **not** contain `environments`, `components`, `outputFiltering`,
 > `skills`, `notifications`, or `hooks` — those are global-only (by design for `hooks`).
 
@@ -85,6 +87,18 @@ Everything in the policy file, plus: `backend.{apiKey,endpoint}`,
 `agent.environments.<platform>.enabled`, `agent.components`, `agent.skills.*`,
 `agent.outputFiltering.*`, `agent.notifications.*`, and **`agent.hooks.*`** (the
 hook off-switch). Global JSON uses `camelCase`.
+
+The file may hold any subset of these. A missing or `null` section or value gets its
+default. One of the wrong type gets its default and a warning on stderr:
+`Warning: config "agent.audit" must be an object — using default.` In
+`agent.scan.customPatterns` and `agent.scan.ignore`, only the unusable entries are skipped.
+
+Each key may be spelled in `camelCase` or `snake_case`, in exactly that letter case; when
+the file has both, an unusable one gives way to the other, and of two usable ones the
+`camelCase` value counts, except for a key that can loosen a protection: it loosens only as
+far as every copy allows. When a whole section is there twice, a key missing from one copy
+counts as its default there.
+Reading the file never changes it.
 
 ---
 

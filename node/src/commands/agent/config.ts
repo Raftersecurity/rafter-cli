@@ -1,5 +1,5 @@
 import { Command } from "commander";
-import { ConfigManager, redactConfigSecrets, isSecretConfigKey, maskSecretValue } from "../../core/config-manager.js";
+import { ConfigFileError, ConfigManager, redactConfigSecrets, isSecretConfigKey, maskSecretValue } from "../../core/config-manager.js";
 import { canonicalConfigKey, canonicalConfigValue, configSetError, isStringConfigKey } from "../../core/config-keys.js";
 import { fmt } from "../../utils/formatter.js";
 
@@ -67,7 +67,14 @@ export function createConfigCommand(): Command {
         process.exit(2);
       }
 
-      manager.set(storedKey, parsedValue);
+      try {
+        manager.set(storedKey, parsedValue);
+      } catch (e) {
+        if (!(e instanceof ConfigFileError)) throw e;
+        console.error(fmt.error(e.message));
+        process.exit(2);
+      }
+      manager.load(); // warns about what else in the file is not used
       const leaf = key.split(".").pop() ?? key;
       const echo = isSecretConfigKey(leaf) && typeof parsedValue === "string"
         ? JSON.stringify(maskSecretValue(parsedValue))

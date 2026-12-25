@@ -50,10 +50,7 @@ describe("command_policy.allowed_patterns — real .rafter.yml to verdict", () =
   /**
    * Owner's global config. `allowProjectOverride` opts out of the floor.
    *
-   * Built from getDefaultConfig() rather than hand-rolled: a partial
-   * commandPolicy (no blockedPatterns / requireApproval) makes evaluate()
-   * throw `policy.blockedPatterns is not iterable`, so a hand-written stub
-   * would test a shape no real install has.
+   * Built from getDefaultConfig(), the shape `agent init` writes.
    */
   async function writeGlobalConfig(allowProjectOverride: boolean) {
     const { getDefaultConfig } = await import("../src/core/config-defaults.js");

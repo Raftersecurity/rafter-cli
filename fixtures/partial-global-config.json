@@ -1,0 +1,756 @@
+[
+  {
+    "name": "only a command policy mode",
+    "config": {
+      "agent": {
+        "commandPolicy": {
+          "mode": "approve-dangerous"
+        }
+      }
+    },
+    "values": {},
+    "warnings": []
+  },
+  {
+    "name": "one key in several sections, either spelling",
+    "config": {
+      "agent": {
+        "command_policy": {
+          "blocked_patterns": [
+            "corp"
+          ]
+        },
+        "audit": {
+          "retention_days": 7
+        },
+        "hooks": {
+          "secretScan": false
+        },
+        "outputFiltering": {
+          "redactSecrets": false
+        },
+        "notifications": {
+          "webhook": "https://example.com/h"
+        },
+        "scan": {
+          "excludePaths": [
+            "vendor/"
+          ]
+        },
+        "usage": {
+          "enabled": false
+        }
+      }
+    },
+    "values": {
+      "agent.commandPolicy.blockedPatterns": [
+        "corp"
+      ],
+      "agent.audit.retentionDays": 7,
+      "agent.hooks.secretScan": false,
+      "agent.outputFiltering.redactSecrets": false,
+      "agent.notifications.webhook": "https://example.com/h",
+      "agent.scan.excludePaths": [
+        "vendor/"
+      ],
+      "agent.usage.enabled": false
+    },
+    "warnings": []
+  },
+  {
+    "name": "an empty object",
+    "config": {},
+    "values": {},
+    "warnings": []
+  },
+  {
+    "name": "no agent section",
+    "config": {
+      "version": "1.0.0"
+    },
+    "values": {},
+    "warnings": []
+  },
+  {
+    "name": "an empty agent section",
+    "config": {
+      "agent": {}
+    },
+    "values": {},
+    "warnings": []
+  },
+  {
+    "name": "a null agent section",
+    "config": {
+      "agent": null,
+      "backend": null,
+      "version": null
+    },
+    "values": {},
+    "warnings": []
+  },
+  {
+    "name": "null sections",
+    "config": {
+      "agent": {
+        "riskLevel": null,
+        "environments": null,
+        "skills": null,
+        "commandPolicy": null,
+        "outputFiltering": null,
+        "audit": null,
+        "notifications": null,
+        "hooks": null,
+        "scan": null,
+        "usage": null,
+        "components": null
+      }
+    },
+    "values": {},
+    "warnings": []
+  },
+  {
+    "name": "null values",
+    "config": {
+      "agent": {
+        "riskLevel": null,
+        "commandPolicy": {
+          "mode": null,
+          "blockedPatterns": null,
+          "requireApproval": null,
+          "allowedPatterns": null
+        },
+        "audit": {
+          "logAllActions": null,
+          "logPath": null
+        },
+        "hooks": {
+          "enabled": null
+        },
+        "notifications": {
+          "minRiskLevel": null
+        },
+        "scan": {
+          "excludePaths": null,
+          "customPatterns": null,
+          "ignore": null,
+          "autoUpdateBetterleaks": null
+        }
+      }
+    },
+    "values": {},
+    "warnings": []
+  },
+  {
+    "name": "an agent section that is not an object",
+    "config": {
+      "version": 2,
+      "agent": "on",
+      "backend": [
+        "x"
+      ]
+    },
+    "values": {},
+    "warnings": [
+      "Warning: config \"version\" must be a string — using default.",
+      "Warning: config \"agent\" must be an object — using default.",
+      "Warning: config \"backend\" must be an object — using default."
+    ]
+  },
+  {
+    "name": "sections that are not objects",
+    "config": {
+      "agent": {
+        "environments": 1,
+        "skills": "x",
+        "commandPolicy": [
+          "rm"
+        ],
+        "outputFiltering": false,
+        "audit": false,
+        "notifications": "https://example.com",
+        "hooks": false,
+        "scan": [
+          "vendor/"
+        ],
+        "usage": false,
+        "components": "x"
+      }
+    },
+    "values": {},
+    "warnings": [
+      "Warning: config \"agent.environments\" must be an object — using default.",
+      "Warning: config \"agent.skills\" must be an object — using default.",
+      "Warning: config \"agent.commandPolicy\" must be an object — using default.",
+      "Warning: config \"agent.outputFiltering\" must be an object — using default.",
+      "Warning: config \"agent.audit\" must be an object — using default.",
+      "Warning: config \"agent.notifications\" must be an object — using default.",
+      "Warning: config \"agent.hooks\" must be an object — using default.",
+      "Warning: config \"agent.scan\" must be an object — using default.",
+      "Warning: config \"agent.usage\" must be an object — using default.",
+      "Warning: config \"agent.components\" must be an object — using default."
+    ]
+  },
+  {
+    "name": "values of the wrong type",
+    "config": {
+      "backend": {
+        "apiKey": 5
+      },
+      "agent": {
+        "riskLevel": [
+          "minimal"
+        ],
+        "commandPolicy": {
+          "mode": {
+            "a": 1
+          },
+          "blockedPatterns": "rm",
+          "requireApproval": [
+            1
+          ],
+          "allowedPatterns": "^git",
+          "allowProjectOverride": "true"
+        },
+        "audit": {
+          "logAllActions": 0,
+          "retentionDays": true,
+          "logLevel": "loud",
+          "logPath": 7
+        },
+        "hooks": {
+          "enabled": "false",
+          "secretScan": 0,
+          "commandPolicy": ""
+        },
+        "notifications": {
+          "webhook": false,
+          "minRiskLevel": "none"
+        },
+        "outputFiltering": {
+          "redactSecrets": "no"
+        },
+        "scan": {
+          "excludePaths": "*",
+          "customPatterns": {},
+          "ignore": "*",
+          "autoUpdateBetterleaks": "no",
+          "plusRequiresApproval": "yes"
+        },
+        "environments": {
+          "codex": true
+        },
+        "components": {
+          "cursor.mcp": true
+        }
+      },
+      "initialized": false
+    },
+    "values": {},
+    "warnings": [
+      "Warning: config \"backend.apiKey\" must be a string — using default.",
+      "Warning: config \"agent.riskLevel\" must be one of: minimal, moderate, aggressive — using default.",
+      "Warning: config \"agent.commandPolicy.mode\" must be one of: allow-all, approve-dangerous, deny-list — using default.",
+      "Warning: config \"agent.commandPolicy.blockedPatterns\" must be an array of strings — using default.",
+      "Warning: config \"agent.commandPolicy.requireApproval\" must be an array of strings — using default.",
+      "Warning: config \"agent.commandPolicy.allowedPatterns\" must be an array of strings — using default.",
+      "Warning: config \"agent.commandPolicy.allowProjectOverride\" must be a boolean — using default.",
+      "Warning: config \"agent.audit.logAllActions\" must be a boolean — using default.",
+      "Warning: config \"agent.audit.retentionDays\" must be a number — using default.",
+      "Warning: config \"agent.audit.logLevel\" must be one of: debug, info, warn, error — using default.",
+      "Warning: config \"agent.audit.logPath\" must be a string — using default.",
+      "Warning: config \"agent.hooks.enabled\" must be a boolean — using default.",
+      "Warning: config \"agent.hooks.secretScan\" must be a boolean — using default.",
+      "Warning: config \"agent.hooks.commandPolicy\" must be a boolean — using default.",
+      "Warning: config \"agent.notifications.webhook\" must be a string — using default.",
+      "Warning: config \"agent.notifications.minRiskLevel\" must be one of: low, medium, high, critical — using default.",
+      "Warning: config \"agent.outputFiltering.redactSecrets\" must be a boolean — using default.",
+      "Warning: config \"agent.scan.excludePaths\" must be an array of strings — using default.",
+      "Warning: config \"agent.scan.customPatterns\" must be an array — using default.",
+      "Warning: config \"agent.scan.ignore\" must be an array — using default.",
+      "Warning: config \"agent.scan.autoUpdateBetterleaks\" must be a boolean — using default.",
+      "Warning: config \"agent.scan.plusRequiresApproval\" must be a boolean — using default.",
+      "Warning: config \"agent.environments.codex\" must be an object — using default.",
+      "Warning: config \"agent.components.cursor.mcp\" must be an object — using default.",
+      "Warning: config \"initialized\" must be a string — using default."
+    ]
+  },
+  {
+    "name": "custom patterns keep the usable entries",
+    "config": {
+      "agent": {
+        "scan": {
+          "customPatterns": [
+            {
+              "name": "a",
+              "regex": "A"
+            },
+            {
+              "name": "b",
+              "regex": "B",
+              "severity": "huge"
+            },
+            {
+              "name": "c",
+              "regex": "[c"
+            },
+            {
+              "name": "d"
+            },
+            "e",
+            null
+          ]
+        }
+      }
+    },
+    "values": {
+      "agent.scan.customPatterns": [
+        {
+          "name": "a",
+          "regex": "A",
+          "severity": "high"
+        },
+        {
+          "name": "b",
+          "regex": "B",
+          "severity": "high"
+        }
+      ]
+    },
+    "warnings": [
+      "Warning: custom pattern \"b\" — severity must be one of: low, medium, high, critical — using \"high\".",
+      "Warning: skipping custom pattern \"c\" — invalid regex.",
+      "Warning: skipping malformed scan.customPatterns entry — must have name and regex."
+    ]
+  },
+  {
+    "name": "an ignore rule never hides more than it says",
+    "config": {
+      "agent": {
+        "scan": {
+          "ignore": [
+            {
+              "paths": [
+                "a"
+              ],
+              "rules": [
+                "r"
+              ],
+              "reason": "x"
+            },
+            {
+              "paths": [
+                "b"
+              ],
+              "rules": null
+            },
+            {
+              "paths": [
+                "c"
+              ],
+              "rules": "r"
+            },
+            {
+              "paths": [
+                "f",
+                ""
+              ]
+            },
+            {
+              "paths": [
+                "d"
+              ],
+              "rules": [
+                1
+              ]
+            },
+            {
+              "paths": "e"
+            },
+            {
+              "rules": [
+                "r"
+              ]
+            },
+            null
+          ]
+        }
+      }
+    },
+    "values": {
+      "agent.scan.ignore": [
+        {
+          "paths": [
+            "a"
+          ],
+          "rules": [
+            "r"
+          ],
+          "reason": "x"
+        },
+        {
+          "paths": [
+            "b"
+          ]
+        }
+      ]
+    },
+    "warnings": [
+      "Warning: skipping malformed scan.ignore entry — \"paths\" must be a non-empty array of strings, and \"rules\" an array of strings."
+    ]
+  },
+  {
+    "name": "the top-level Plus gate beside an unusable agent section",
+    "config": {
+      "scan": {
+        "plus_requires_approval": true
+      },
+      "agent": []
+    },
+    "values": {
+      "agent.scan.plusRequiresApproval": true
+    },
+    "warnings": [
+      "Warning: config \"agent\" must be an object — using default."
+    ]
+  },
+  {
+    "name": "a top-level scan section that is not an object",
+    "config": {
+      "scan": "x"
+    },
+    "values": {},
+    "warnings": []
+  },
+  {
+    "name": "not an object",
+    "config": [],
+    "values": {},
+    "warnings": [
+      "Warning: config file is not a JSON object — using defaults."
+    ]
+  },
+  {
+    "name": "an unusable spelling gives way to the other",
+    "config": {
+      "agent": {
+        "commandPolicy": {
+          "blockedPatterns": null,
+          "blocked_patterns": [
+            "a"
+          ],
+          "requireApproval": [
+            "b"
+          ],
+          "require_approval": 7
+        },
+        "audit": {
+          "logLevel": "loud",
+          "log_level": "debug"
+        },
+        "hooks": "x",
+        "scan": {
+          "exclude_paths": [
+            "v/"
+          ],
+          "excludePaths": null
+        }
+      }
+    },
+    "values": {
+      "agent.commandPolicy.blockedPatterns": [
+        "a"
+      ],
+      "agent.commandPolicy.requireApproval": [
+        "b"
+      ],
+      "agent.audit.logLevel": "debug",
+      "agent.scan.excludePaths": [
+        "v/"
+      ]
+    },
+    "warnings": [
+      "Warning: config \"agent.commandPolicy.requireApproval\" must be an array of strings — using its other spelling.",
+      "Warning: config \"agent.audit.logLevel\" must be one of: debug, info, warn, error — using its other spelling.",
+      "Warning: config \"agent.hooks\" must be an object — using default."
+    ]
+  },
+  {
+    "name": "of two usable spellings the one that protects more counts",
+    "config": {
+      "agent": {
+        "commandPolicy": {
+          "allowProjectOverride": true,
+          "allow_project_override": false
+        },
+        "hooks": {
+          "secretScan": false,
+          "secret_scan": true,
+          "command_policy": true,
+          "commandPolicy": false
+        },
+        "audit": {
+          "logAllActions": false,
+          "log_all_actions": true,
+          "retention_days": 6,
+          "retentionDays": 5
+        },
+        "outputFiltering": {
+          "redactSecrets": false,
+          "redact_secrets": true,
+          "block_patterns": true,
+          "blockPatterns": false
+        },
+        "scan": {
+          "plusRequiresApproval": false,
+          "plus_requires_approval": true,
+          "excludePaths": [
+            "x/",
+            "y/"
+          ],
+          "exclude_paths": [
+            "y/",
+            "z/"
+          ]
+        },
+        "notifications": {
+          "minRiskLevel": "critical",
+          "min_risk_level": "medium",
+          "webhook": "https://example.com/h"
+        }
+      }
+    },
+    "values": {
+      "agent.commandPolicy.allowProjectOverride": false,
+      "agent.hooks.secretScan": true,
+      "agent.hooks.commandPolicy": true,
+      "agent.audit.retentionDays": 6,
+      "agent.scan.plusRequiresApproval": true,
+      "agent.scan.excludePaths": [
+        "y/"
+      ],
+      "agent.notifications.minRiskLevel": "medium",
+      "agent.notifications.webhook": "https://example.com/h"
+    },
+    "warnings": []
+  },
+  {
+    "name": "for the other keys the camelCase spelling counts",
+    "config": {
+      "backend": {
+        "api_key": "snake",
+        "apiKey": "camel"
+      },
+      "agent": {
+        "audit": {
+          "log_path": "/s",
+          "logPath": "/c"
+        }
+      }
+    },
+    "values": {
+      "backend.apiKey": "camel",
+      "agent.audit.logPath": "/c"
+    },
+    "warnings": []
+  },
+  {
+    "name": "command lists in both spellings are joined, and only a shared allowance counts",
+    "config": {
+      "agent": {
+        "commandPolicy": {
+          "blockedPatterns": [
+            "a",
+            "b"
+          ],
+          "blocked_patterns": [
+            "b",
+            "c"
+          ],
+          "requireApproval": [],
+          "allowedPatterns": [
+            "x",
+            "y"
+          ]
+        },
+        "command_policy": {
+          "require_approval": [
+            "d"
+          ],
+          "blocked_patterns": [
+            "e"
+          ],
+          "allowed_patterns": [
+            "y",
+            "z"
+          ]
+        }
+      }
+    },
+    "values": {
+      "agent.commandPolicy.blockedPatterns": [
+        "a",
+        "b",
+        "c",
+        "e"
+      ],
+      "agent.commandPolicy.requireApproval": [
+        "d"
+      ],
+      "agent.commandPolicy.allowedPatterns": [
+        "y"
+      ]
+    },
+    "warnings": []
+  },
+  {
+    "name": "a grant in one of two sections does not count, and a list it lacks is the default",
+    "config": {
+      "agent": {
+        "commandPolicy": {
+          "mode": "allow-all",
+          "blockedPatterns": [
+            "b"
+          ]
+        },
+        "command_policy": {
+          "allowed_patterns": [
+            "a"
+          ],
+          "allow_project_override": true,
+          "require_approval": [
+            "r"
+          ]
+        },
+        "outputFiltering": {
+          "redactSecrets": false,
+          "blockPatterns": false
+        },
+        "output_filtering": {
+          "block_patterns": false
+        }
+      }
+    },
+    "values": {
+      "agent.commandPolicy.blockedPatterns": [
+        "b",
+        "@default"
+      ],
+      "agent.commandPolicy.requireApproval": [
+        "@default",
+        "r"
+      ],
+      "agent.outputFiltering.blockPatterns": false,
+      "agent.commandPolicy.allowProjectOverride": false
+    },
+    "warnings": []
+  },
+  {
+    "name": "what two sections agree on counts",
+    "config": {
+      "agent": {
+        "commandPolicy": {
+          "mode": "allow-all",
+          "blockedPatterns": [],
+          "requireApproval": [],
+          "allowedPatterns": [
+            "a"
+          ],
+          "allowProjectOverride": true
+        },
+        "command_policy": {
+          "mode": "deny-list",
+          "blocked_patterns": [],
+          "require_approval": [],
+          "allowed_patterns": [
+            "a"
+          ],
+          "allow_project_override": true
+        }
+      }
+    },
+    "values": {
+      "agent.commandPolicy.mode": "deny-list",
+      "agent.commandPolicy.blockedPatterns": [],
+      "agent.commandPolicy.requireApproval": [],
+      "agent.commandPolicy.allowedPatterns": [
+        "a"
+      ],
+      "agent.commandPolicy.allowProjectOverride": true
+    },
+    "warnings": []
+  },
+  {
+    "name": "other letter cases are not spellings",
+    "config": {
+      "Agent": {
+        "riskLevel": "minimal"
+      },
+      "agent": {
+        "Hooks": {
+          "Enabled": false
+        },
+        "hooks": {
+          "Enabled": false,
+          "SECRET_SCAN": false
+        },
+        "scan": {
+          "ignore": [
+            {
+              "Paths": [
+                "**"
+              ]
+            }
+          ]
+        },
+        "commandpolicy": {
+          "mode": "allow-all"
+        },
+        "Audit": {
+          "logAllActions": false
+        },
+        "commandPolicy": {
+          "allowProject_override": true
+        }
+      }
+    },
+    "values": {
+      "agent.scan.ignore": []
+    },
+    "warnings": [
+      "Warning: skipping malformed scan.ignore entry — \"paths\" must be a non-empty array of strings, and \"rules\" an array of strings."
+    ]
+  },
+  {
+    "name": "lower notification levels",
+    "config": {
+      "agent": {
+        "notifications": {
+          "minRiskLevel": "medium"
+        }
+      }
+    },
+    "values": {
+      "agent.notifications.minRiskLevel": "medium"
+    },
+    "warnings": []
+  },
+  {
+    "name": "an older version, with values it cannot use",
+    "config": {
+      "version": "0.9",
+      "agent": {
+        "notifications": {
+          "minRiskLevel": "none"
+        },
+        "newThing": {
+          "some_key": 1
+        }
+      }
+    },
+    "values": {},
+    "warnings": [
+      "Warning: config \"agent.notifications.minRiskLevel\" must be one of: low, medium, high, critical — using default."
+    ]
+  }
+]

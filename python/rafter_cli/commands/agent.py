@@ -27,7 +27,9 @@ from ..core.audit_logger import AuditLogger
 from ..core.command_interceptor import CommandInterceptor
 from ..core.usage_counters import count_scan
 from ..core.config_keys import canonical_config_key, canonical_config_value, config_set_error, is_string_config_key
+from ..core.config_schema import get_config_path
 from ..core.config_manager import (
+    ConfigFileError,
     ConfigManager,
     is_secret_config_key,
     mask_secret_value,
@@ -114,13 +116,14 @@ def config_set(
 
     error = config_set_error(stored_key, parsed)
     if error is None:
-        manager.set(stored_key, parsed)
-        # Some keys are read only by the Node CLI, and loading drops them here.
-        if not isinstance(parsed, (dict, list)) and manager.get(stored_key) != parsed:
-            error = f"{key} is not stored by the Python CLI"
+        try:
+            manager.set(stored_key, parsed)
+        except ConfigFileError as exc:
+            error = str(exc)
     if error is not None:
         rprint(fmt.error(error), file=sys.stderr)
         raise typer.Exit(code=2)
+    manager.load()  # warns about what else in the file is not used
 
     leaf = key.split(".")[-1]
     echo = (
@@ -1459,7 +1462,7 @@ def _run_agent_init(
             print(f"Valid options: {', '.join(valid)}", file=sys.stderr)
             raise typer.Exit(code=1)
 
-        manager.set("agent.risk_level", risk_level)
+        manager.record("agent.risk_level", risk_level)
         _init_print(quiet, fmt.success(f"Set risk level: {risk_level}"))
 
     # Betterleaks check (opt-in via --with-betterleaks or --all)
@@ -1530,7 +1533,7 @@ def _run_agent_init(
             cleanup_legacy_openclaw(session)
             openclaw_ok = bool(artifacts)
             if openclaw_ok:
-                manager.set("agent.environments.openclaw.enabled", True)
+                manager.record("agent.environments.openclaw.enabled", True)
         except OSError as e:
             _init_alert(quiet, fmt.error(f"Failed to install Rafter Security skill to {openclaw_skill_path(root)}: {e}"))
 
@@ -1555,13 +1558,12 @@ def _run_agent_init(
                 else:
                     _install_claude_code_mcp(root, quiet=quiet)
                     from datetime import datetime, timezone
-                    components["claude-code.mcp"] = {
+                    manager.record(["agent", "components", "claude-code.mcp"], {
                         "enabled": True,
                         "updatedAt": datetime.now(timezone.utc).isoformat(),
-                    }
-                    manager.set("agent.components", components)
+                    })
             if scope == "user":
-                manager.set("agent.environments.claude_code.enabled", True)
+                manager.record("agent.environments.claude_code.enabled", True)
             claude_code_ok = True
         except Exception as e:
             _init_alert(quiet, fmt.error(f"Failed to install Claude Code integration: {e}"))
@@ -1574,7 +1576,7 @@ def _run_agent_init(
             _install_codex_hooks(root, quiet=quiet)
             codex_ok = ok
             if ok and scope == "user":
-                manager.set("agent.environments.codex.enabled", True)
+                manager.record("agent.environments.codex.enabled", True)
             elif not ok:
                 _init_alert(quiet, fmt.error(f"Failed to install Codex CLI skills: {error}"))
         except Exception as e:
@@ -1592,7 +1594,7 @@ def _run_agent_init(
                 _register_gemini_skills(root / ".agents" / "skills", quiet=quiet)
             _install_gemini_hooks(root, quiet=quiet)
             if gemini_ok and scope == "user":
-                manager.set("agent.environments.gemini.enabled", True)
+                manager.record("agent.environments.gemini.enabled", True)
         except Exception as e:
             _init_alert(quiet, fmt.error(f"Failed to install Gemini CLI integration: {e}"))
 
@@ -1605,7 +1607,7 @@ def _run_agent_init(
             _install_cursor_rules(root, quiet=quiet, session=session)
             _install_cursor_subagents(root, quiet=quiet, session=session)
             if cursor_ok and scope == "user":
-                manager.set("agent.environments.cursor.enabled", True)
+                manager.record("agent.environments.cursor.enabled", True)
         except Exception as e:
             _init_alert(quiet, fmt.error(f"Failed to install Cursor integration: {e}"))
 
@@ -1622,7 +1624,7 @@ def _run_agent_init(
             if has_windsurf:
                 windsurf_ok = _install_windsurf_mcp(root, quiet=quiet)
                 if windsurf_ok:
-                    manager.set("agent.environments.windsurf.enabled", True)
+                    manager.record("agent.environments.windsurf.enabled", True)
             _install_windsurf_rules(root, quiet=quiet, session=session)
             if not has_windsurf:
                 # Project-scope success: rules + AGENTS.md (written below).
@@ -1640,7 +1642,7 @@ def _run_agent_init(
             if has_continue_dev:
                 continue_ok = _install_continue_dev_mcp(root, quiet=quiet)
                 if continue_ok:
-                    manager.set("agent.environments.continue_dev.enabled", True)
+                    manager.record("agent.environments.continue_dev.enabled", True)
             _install_continue_dev_rules(root, quiet=quiet, session=session)
             if not has_continue_dev:
                 continue_ok = True
@@ -1656,7 +1658,7 @@ def _run_agent_init(
         try:
             aider_ok = _install_aider_read(root, quiet=quiet)
             if aider_ok and has_aider:
-                manager.set("agent.environments.aider.enabled", True)
+                manager.record("agent.environments.aider.enabled", True)
         except Exception as e:
             _init_alert(quiet, fmt.error(f"Failed to install Aider integration: {e}"))
 
@@ -1668,7 +1670,7 @@ def _run_agent_init(
         try:
             hermes_ok = _install_hermes_mcp(root, quiet=quiet)
             if hermes_ok:
-                manager.set("agent.environments.hermes.enabled", True)
+                manager.record("agent.environments.hermes.enabled", True)
         except Exception as e:
             _init_alert(quiet, fmt.error(f"Failed to install Hermes integration: {e}"))
 
@@ -1681,7 +1683,7 @@ def _run_agent_init(
         try:
             opencode_ok = _install_opencode_mcp(root, quiet=quiet)
             if opencode_ok:
-                manager.set("agent.environments.opencode.enabled", True)
+                manager.record("agent.environments.opencode.enabled", True)
         except Exception as e:
             _init_alert(quiet, fmt.error(f"Failed to install OpenCode integration: {e}"))
 
@@ -1702,7 +1704,10 @@ def _run_agent_init(
     report_kept_summary(session, FORCE_HINT, "rafter agent update --local" if local else "rafter agent update")
 
     _init_print(quiet)
-    _init_print(quiet, fmt.success("Agent security initialized!"))
+    if manager.unrecorded:
+        _init_alert(quiet, fmt.warning(f"Agent security initialized WITH WARNINGS — not everything could be recorded in {get_config_path()} (see above)."))
+    else:
+        _init_print(quiet, fmt.success("Agent security initialized!"))
     _init_print(quiet)
 
     any_integration = openclaw_ok or claude_code_ok or codex_ok or gemini_ok or cursor_ok or windsurf_ok or continue_ok or aider_ok or hermes_ok or opencode_ok
@@ -5055,8 +5060,10 @@ def components_disable(
         try:
             was_installed = spec.is_installed()
             spec.uninstall()
-            _components_record_state(spec.id, False)
-            if was_installed:
+            if not _components_record_state(spec.id, False):
+                rprint(fmt.error(f"{spec.id} is removed, but could not be recorded as disabled: 'rafter agent init' may install it again"), file=sys.stderr)
+                exit_code = 1
+            elif was_installed:
                 rprint(fmt.success(f"Disabled {spec.id} (removed from {spec.path})"))
             else:
                 rprint(fmt.info(f"{spec.id} was not installed — no changes"))

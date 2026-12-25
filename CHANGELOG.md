@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The PreToolUse hook scans the text of a command that could commit, and the file `git commit -F` names. Both Node and Python.
 - Scans of git changes read file paths the same way whatever `diff.noprefix` or `diff.mnemonicPrefix` say, and read names with accents, quotes or tabs as they are, so exclusions match them. Both Node and Python.
 - The PreToolUse hook's time limit also covers the files a merge wrote and tag messages. Both Node and Python.
+- An unknown key in any section or list entry of `.rafter.yml` now gets a warning on stderr, with a suggestion when a known key is close or belongs in another section: `Unknown policy key "scan.exclude_path" — the rafter CLI ignores it. Did you mean "scan.exclude_paths"?`. Only unknown top-level and `docs` keys were reported before. Each policy warning prints once per run, and the agent hooks leave unknown keys out. Results and exit codes are the same. Both Node and Python.
 
 ### Fixed
 
@@ -28,6 +29,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Rating a very long command takes time in proportion to its length. Some long commands took time that grew with the square of their length, so the hook could run out of time and refuse a harmless command. Both Node and Python.
 - The PreToolUse hook reads a long command that could commit in time linear in its length. Both Node and Python.
 - `rafter agent install-hook` says when the hook will not run the stored Node or Python because others can change it, and names the file and `chmod o-w`. The hook then lets commits through unscanned when rafter is not on PATH, which install-hook did not mention. Both Node and Python.
+- A hand-written `~/.rafter/config.json` may hold any subset of the settings. In the Node CLI, one with part of `agent.commandPolicy` made the PreToolUse hook deny every command (`policy.blockedPatterns is not iterable`), and one without `agent.audit` wrote no audit log. Python stopped on a section of the wrong type. Now a missing or `null` value gets its default, and a value of the wrong type gets its default and a warning, the same in both CLIs.
+- Loading `~/.rafter/config.json` never writes it, and `rafter agent config set` changes only the value it is given: values this version does not know or cannot use stay in the file. A file that is not valid UTF-8 or JSON is refused with exit code 2, where `set` used to replace it with the defaults. Both Node and Python.
+- Python: one byte that is not UTF-8, or one custom pattern that does not compile, no longer stops the CLI from reading the rest of the config. `config get` and `config set` work for `agent.skills` and every `agent.environments` entry.
+- `rafter agent disable` exits 1 when it cannot record the component as disabled, and `rafter agent init` ends with a warning that names the config file when it cannot record what it installed. Both Node and Python.
+- `rafter agent config set agent.commandPolicy.<key>` also writes the default block and approval lists when the section is new, because earlier Node releases need them. Both Node and Python.
+- Python: with stderr closed, messages no longer go to stdout.
 
 ## [0.13.2] - 2026-12-25
 

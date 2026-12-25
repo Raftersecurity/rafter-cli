@@ -425,7 +425,7 @@ Persists `agent.components.<id>.enabled = true` in `~/.rafter/config.json`.
 
 Uninstall one or more components without affecting other components on the same platform. For MCP files, removes the `rafter` server entry while preserving unrelated entries. For hooks, removes only rafter's hook commands. For instruction files, strips the `<!-- rafter:start -->` / `<!-- rafter:end -->` block and leaves surrounding content intact.
 
-Exit code: 0 on success (missing/not-installed components are reported, not errored).
+Exit codes: `0` on success (missing/not-installed components are reported, not errored); `1` for an unknown component ID, a failed removal, or a config file that cannot record the component as disabled.
 
 Persists `agent.components.<id>.enabled = false` in `~/.rafter/config.json`.
 
@@ -1067,7 +1067,7 @@ Manage agent configuration (dot-notation paths).
 - `rafter agent config get <key>` — read value
 - `rafter agent config set <key> <value>` — write value
 
-Keys may be spelled in camelCase or snake_case, and `scan.<key>` (the `.rafter.yml` form) means `agent.scan.<key>`. `set` exits 2 and writes nothing when no such key exists or the value has the wrong type; `get` exits 1 for a key that is not set.
+Keys may be spelled in camelCase or snake_case, and `scan.<key>` (the `.rafter.yml` form) means `agent.scan.<key>`. `set` exits 2 and writes nothing when no such key exists or the value has the wrong type, or when the config file is not valid UTF-8 or JSON; otherwise it changes that value and leaves the rest of the file as it is. When the file holds both spellings of a key, an unusable one gives way to the other, and of two usable ones the camelCase value counts, except for a key that can loosen a protection: it loosens only as far as every copy allows (the stricter mode, the joined block and approval lists, the shared part of `allowedPatterns` and `excludePaths`), and a section without the key counts as asking for its default. A config file with nothing in it counts as missing. `get` exits 1 for a key that is not set.
 
 Config keys: `agent.riskLevel`, `agent.skills.autoUpdate`, `agent.skills.installOnInit`, `agent.skills.backupBeforeUpdate`, `agent.commandPolicy.mode`, `agent.commandPolicy.blockedPatterns`, `agent.commandPolicy.requireApproval`, `agent.outputFiltering.redactSecrets`, `agent.audit.logAllActions`, `agent.audit.retentionDays`, `agent.audit.logLevel`, `agent.notifications.webhook`, `agent.notifications.minRiskLevel`, `backend.apiKey` (Python: `backend.api_key`).
 
@@ -1763,7 +1763,16 @@ Precedence: policy file overrides `~/.rafter/config.json`. Arrays replace, not a
 - Duplicate `id`s are skipped with a warning (first one wins).
 - `tags` must be a list of strings if present.
 - `cache.ttl_seconds` must be a positive number and is only valid for `url` entries.
-- Unknown keys per-entry are ignored with a warning.
+
+**Unknown keys** — at the top level, in a section, or in an entry of `ignore`, `custom_patterns` or `docs` — are not read by the CLI, which says so on stderr. Results, stdout and exit codes do not change:
+
+```
+Warning: Unknown policy key "scan.exclude_path" — the rafter CLI ignores it. Did you mean "scan.exclude_paths"?
+Warning: Unknown policy key "scan.ignore" — the rafter CLI ignores it. Did you mean the top-level key "ignore"?
+Warning: Unknown policy key "ignore[0].severity" — the rafter CLI ignores it.
+```
+
+The suggestion appears when a known key of that section is spelled almost the same, or when another section has a key with that name. At most 20 unknown keys are listed per file. Each policy warning prints once for as long as the file does not change, and control characters in it are written as `\uXXXX`. The agent hooks (`rafter hook`) leave unknown keys out. `description` in a `custom_patterns` entry is accepted as a note.
 
 **URL caching:** URL-backed docs are cached at `~/.rafter/docs-cache/` keyed by `sha256(url)[:32]`. Default TTL is 86400 seconds. On network failure, a stale cached copy is served and a warning is printed. `docs list` never fetches; `docs show` fetches on miss/expired or when `--refresh` is set.
 
