@@ -112,6 +112,11 @@ class ScanConfig:
     # globs anchor to this so a rule cannot match files outside the policy's
     # own tree.
     ignore_base_dir: str | None = None
+    # The policy file ``ignore`` came from. Runtime field, like ``ignore_base_dir``.
+    ignore_file: str | None = None
+    # The policy file ``exclude_paths`` came from; None when it is the global
+    # config. Runtime field.
+    exclude_paths_file: str | None = None
 
 
 @dataclass

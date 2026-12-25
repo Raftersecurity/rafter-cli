@@ -91,6 +91,27 @@ need_rafter() {
     exit 0
 }
 
+# Run a scan, pass its messages on, and add up what exclusions hid, so the last
+# line is not a plain all-clear when something was hidden.
+HIDDEN=0
+run_scan() {
+    local messages code line hidden='\(([0-9]+) finding\(s\) hidden by'
+    { messages=$("${RAFTER[@]}" secrets "$@" --quiet 2>&1 >&3 < /dev/null); code=$?; } 3>&1
+    [ -z "$messages" ] || echo "$messages" >&2
+    while IFS= read -r line; do
+        [[ $line =~ $hidden ]] && HIDDEN=$((HIDDEN + BASH_REMATCH[1]))
+    done <<< "$messages"
+    return $code
+}
+
+all_clear() {
+    if [ $HIDDEN -gt 0 ]; then
+        echo -e "${GREEN}✓ No secrets detected${NC} ($HIDDEN hidden by exclusions)"
+    else
+        echo -e "${GREEN}✓ No secrets detected${NC}"
+    fi
+}
+
 BYPASS="   To bypass (NOT recommended): git commit --no-verify"
 
 # Get list of staged files
@@ -109,7 +130,7 @@ need_rafter commit ""
 
 echo "🔍 Rafter: Scanning staged files for secrets..."
 
-"${RAFTER[@]}" secrets --staged --quiet < /dev/null
+run_scan --staged
 EXIT_CODE=$?
 
 if [ $EXIT_CODE -gt 1 ]; then
@@ -121,5 +142,5 @@ if [ $EXIT_CODE -ne 0 ]; then
     exit 1
 fi
 
-echo -e "${GREEN}✓ No secrets detected${NC}"
+all_clear
 exit 0

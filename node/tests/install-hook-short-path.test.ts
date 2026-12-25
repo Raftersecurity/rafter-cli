@@ -70,6 +70,21 @@ describe("git hooks without rafter or node on PATH", () => {
     expect(clean.passed).toBe(true);
   });
 
+  it("does not end in a plain all-clear when an exclusion hid the key", () => {
+    install();
+    install("--push");
+    git("init", "-q", "--bare", `${repo}.git`);
+    git("remote", "add", "origin", `${repo}.git`);
+    git("push", "-q", "--no-verify", "origin", "main");
+    fs.writeFileSync(path.join(repo, ".rafterignore"), "f.txt\n");
+    const added = commit(`aws_key = ${KEY}\n`);
+    expect(added.passed).toBe(true);
+    expect(added.out).toContain(".rafterignore hides 1 finding(s), and the file is new in this commit");
+    expect(added.out.trimEnd()).toMatch(/No secrets detected\S* \(1 hidden by exclusions\)$/m);
+    const pushed = git("push", "origin", "main");
+    expect(pushed.stdout + pushed.stderr).toMatch(/No secrets detected\S* \(1 hidden by exclusions\)/);
+  });
+
   it("scans when rafter is on PATH but its node is not", () => {
     install();
     const dir = bin("rafter", "#!/usr/bin/env no-such-node\n");

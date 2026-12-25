@@ -94,6 +94,27 @@ need_rafter() {
     exit 0
 }
 
+# Run a scan, pass its messages on, and add up what exclusions hid, so the last
+# line is not a plain all-clear when something was hidden.
+HIDDEN=0
+run_scan() {
+    local messages code line hidden='\(([0-9]+) finding\(s\) hidden by'
+    { messages=$("${RAFTER[@]}" secrets "$@" --quiet 2>&1 >&3 < /dev/null); code=$?; } 3>&1
+    [ -z "$messages" ] || echo "$messages" >&2
+    while IFS= read -r line; do
+        [[ $line =~ $hidden ]] && HIDDEN=$((HIDDEN + BASH_REMATCH[1]))
+    done <<< "$messages"
+    return $code
+}
+
+all_clear() {
+    if [ $HIDDEN -gt 0 ]; then
+        echo -e "${GREEN}✓ No secrets detected${NC} ($HIDDEN hidden by exclusions)"
+    else
+        echo -e "${GREEN}✓ No secrets detected${NC}"
+    fi
+}
+
 BYPASS="   To bypass (NOT recommended): git push --no-verify"
 FOUND_SECRETS=0
 UNFINISHED=0
@@ -145,7 +166,7 @@ for ref in "${REFS[@]}"; do
 
     echo "🔍 Rafter: Scanning commits being pushed ($local_ref)..."
 
-    "${RAFTER[@]}" secrets --range "$RANGE" --quiet < /dev/null
+    run_scan --range "$RANGE"
     EXIT_CODE=$?
 
     if [ $EXIT_CODE -eq 1 ]; then
@@ -172,5 +193,5 @@ if [ $UNFINISHED -ne 0 ]; then
     exit 1
 fi
 
-echo -e "${GREEN}✓ No secrets detected${NC}"
+all_clear
 exit 0

@@ -14,7 +14,7 @@ import sys
 import time
 
 import yaml
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -1830,6 +1830,52 @@ class EngineReport:
     used: str               # the engine whose findings are in this result
     degraded: bool          # betterleaks was wanted but did not contribute
     reason: str | None = None
+    # What scan.exclude_paths holds and hid, and the files the rules came from.
+    excluded: list = field(default_factory=list)
+    exclude_paths: list[str] = field(default_factory=list)
+    exclude_paths_file: str | None = None  # None when the global config sets them
+    ignore_file: str | None = None
+
+    def with_exclusions(self, scan_cfg) -> "EngineReport":
+        if scan_cfg is not None:
+            self.exclude_paths = list(scan_cfg.exclude_paths or [])
+            self.exclude_paths_file = scan_cfg.exclude_paths_file
+            self.ignore_file = scan_cfg.ignore_file
+        return self
+
+
+_EXCLUDE_PATHS = "scan.exclude_paths"
+
+
+def _hidden_by_source(suppressed: list, suppressions: list, report: EngineReport | None) -> list[dict]:
+    """For every source that hid something: how many findings, its file, and that file's state in git."""
+    from ..core.rule_files import rule_file_state
+
+    counts: dict[str, int] = {}
+    for s in suppressed:
+        counts[s.source] = counts.get(s.source, 0) + 1
+    out = []
+    for source, count in counts.items():
+        if source == _EXCLUDE_PATHS:
+            file = report.exclude_paths_file if report else None
+        elif source == ".rafterignore":
+            base = next((s.base_dir for s in suppressions if s.source == source), None)
+            file = os.path.join(base, source) if base else None
+        else:
+            file = report.ignore_file if report else None
+        out.append({"source": source, "count": count, "file": file, "state": rule_file_state(file) if file else None})
+    return out
+
+
+def _uncounted_exclusion(report: EngineReport | None, context: str | None, hidden: list[dict]) -> dict | None:
+    """The ``scan.exclude_paths`` file when it is not committed and what it hides could not be counted."""
+    from ..core.rule_files import rule_file_state
+
+    file = report.exclude_paths_file if report else None
+    if not file or context or report.used != "patterns" or any(h["source"] == _EXCLUDE_PATHS for h in hidden):
+        return None
+    state = rule_file_state(file)
+    return {"source": _EXCLUDE_PATHS, "file": file, "state": state} if state else None
 
 
 def _build_engine_report(requested: str, resolved: str, select_reason: str | None = None) -> EngineReport:
@@ -2013,7 +2059,7 @@ def _run_git_added_line_scan(
     from ..utils.git_diff import parse_unified_diff_added_lines
     from ..scanners.git_diff_scan import scan_added_diff_lines
 
-    report = _diff_mode_report(engine_pref)
+    report = _diff_mode_report(engine_pref).with_exclusions(scan_cfg)
 
     try:
         patch = subprocess.run(
@@ -2063,7 +2109,7 @@ def _run_git_added_line_scan(
 
     all_results = scan_added_diff_lines(added, repo_root, custom_patterns)
     exclude = scan_cfg.exclude_paths if scan_cfg else None
-    all_results = _apply_exclude_paths(all_results, exclude, repo_root)
+    all_results = _apply_exclude_paths(all_results, exclude, repo_root, report.excluded)
     filtered = _apply_baseline(all_results, baseline_entries)
     _output_scan_results(
         filtered, json_output, quiet, context_label, format=format, suppressions=suppressions, report=report, out=out
@@ -2106,6 +2152,7 @@ def _apply_exclude_paths(
     results: list[ScanResult],
     exclude_paths: list[str] | None,
     scan_root: str,
+    hidden: list | None = None,
 ) -> list[ScanResult]:
     """Strip findings whose path matches any ``scan.exclude_paths`` entry.
 
@@ -2114,7 +2161,12 @@ def _apply_exclude_paths(
     rationale — both engines previously bypassed the policy on the
     happy-path, and the existing walker-level filter only matched
     directory NAMES, missing every multi-segment path users wrote.
+
+    What it hides is added to ``hidden``, so an empty result never looks clean
+    without saying why (sable-z5vd).
     """
+    from ..core.custom_patterns import SuppressedFinding
+
     if not exclude_paths:
         return results
     root = os.path.abspath(scan_root).replace("\\", "/")
@@ -2129,6 +2181,11 @@ def _apply_exclude_paths(
             rel = abs_p
         if not any(_path_matches_exclude_pattern(rel, pat) for pat in exclude_paths):
             kept.append(r)
+        elif hidden is not None:
+            hidden.extend(
+                SuppressedFinding(r.file, m.line, m.column, m.pattern.name, m.pattern.severity, None, _EXCLUDE_PATHS)
+                for m in r.matches
+            )
     return kept
 
 
@@ -2197,7 +2254,7 @@ def _scan_directory(
     else:
         results = run_patterns()
     # sable-yz0 — post-filter chokepoint. See _apply_exclude_paths docstring.
-    return _apply_exclude_paths(results, exclude, dir_path)
+    return _apply_exclude_paths(results, exclude, dir_path, report.excluded if report else None)
 
 
 def _write_json_output(text: str, out_path: str | None, quiet: bool) -> bool:
@@ -2239,6 +2296,24 @@ def _output_scan_results(
         print_stderr(fmt.warning(f"Could not read {len(read_errors)} file(s); results may be incomplete."))
 
     kept_results, suppressed = apply_suppressions(scan_results, suppressions)
+    suppressed = [*suppressed, *(report.excluded if report else [])]
+    hidden = _hidden_by_source(suppressed, suppressions, report)
+    # On stderr in every format, and under --quiet too: the git hooks use it, and
+    # a rule nobody else can see is hiding something.
+    for h in hidden:
+        if h["state"]:
+            name = os.path.basename(h["file"])
+            where = name if h["source"] == name else f"{h['source']} in {name}"
+            print_stderr(fmt.warning(f"{where} hides {h['count']} finding(s), and the file is {h['state']}"))
+    # The patterns engine does not open excluded directories, so a directory scan
+    # with it alone cannot tell whether an uncommitted entry hides something.
+    not_scanned = report.exclude_paths if report and report.used == "patterns" and not context else []
+    uncounted = _uncounted_exclusion(report, context, hidden)
+    if uncounted:
+        print_stderr(fmt.warning(
+            f"{_EXCLUDE_PATHS} in {os.path.basename(uncounted['file'])} leaves out paths that were not scanned, "
+            f"and the file is {uncounted['state']}"
+        ))
 
     # Exit code: findings dominate (1); otherwise an unreadable file is a scan
     # that could not complete cleanly (2); a clean, complete scan is 0.
@@ -2295,6 +2370,15 @@ def _output_scan_results(
         if suppressed:
             from dataclasses import asdict
             payload["_suppressed"] = [asdict(s) for s in suppressed]
+        uncommitted = [{k: h[k] for k in ("source", "file", "state")} for h in hidden if h["state"]]
+        if uncounted:
+            uncommitted.append(uncounted)
+        if uncommitted:
+            payload["_uncommitted_rules"] = uncommitted
+        if report is not None and report.exclude_paths:
+            payload["_exclude_paths"] = report.exclude_paths
+        if not_scanned:
+            payload["_not_scanned"] = not_scanned
         # Files that could not be read (sable-ilbx) — a reader can tell an empty
         # `results` from an incomplete scan.
         if read_errors:
@@ -2306,8 +2390,20 @@ def _output_scan_results(
             raise typer.Exit(code=scan_exit_code)
         return
 
-    if suppressed and not quiet:
-        print(f"({len(suppressed)} finding(s) hidden by .rafter.yml)", file=sys.stderr)
+    # Under --quiet too: a result with something hidden is not a plain all-clear.
+    for h in hidden:
+        where = h["source"]
+        if where == _EXCLUDE_PATHS:
+            where += f" in {os.path.basename(h['file']) if h['file'] else 'the global config'}"
+        print(f"({h['count']} finding(s) hidden by {where})", file=sys.stderr)
+    if not_scanned:
+        shown = ", ".join(not_scanned[:5])
+        more = f" and {len(not_scanned) - 5} more" if len(not_scanned) > 5 else ""
+        print(f"(not scanned, because {_EXCLUDE_PATHS} lists them: {shown}{more})", file=sys.stderr)
+    caveats = [f"{len(suppressed)} hidden by exclusions"] if suppressed else []
+    if not_scanned:
+        caveats.append("excluded paths not scanned")
+    caveat = f" ({', '.join(caveats)})" if caveats else ""
 
     if not kept_results:
         if read_errors:
@@ -2318,7 +2414,7 @@ def _output_scan_results(
                     rprint(f"  {re['file']} ({re['error']})")
                 rprint()
         elif not quiet:
-            msg = f"No secrets detected in {context}" if context else "No secrets detected"
+            msg = f"No secrets detected{f' in {context}' if context else ''}{caveat}"
             rprint(f"\n{fmt.success(msg)}")
             rprint("This covers secrets only — it is not a code security review.\n")
         if exit_on_findings:
@@ -2659,7 +2755,7 @@ def scan(
 
     scan_start = time.monotonic()
     eng, select_reason = _select_engine(engine, quiet, auto_update_enabled)
-    report = _build_engine_report(engine, eng, select_reason)
+    report = _build_engine_report(engine, eng, select_reason).with_exclusions(scan_cfg)
 
     if os.path.isdir(resolved_path):
         if not quiet:

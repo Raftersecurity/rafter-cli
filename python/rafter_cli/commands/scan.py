@@ -243,7 +243,7 @@ def scan_local(
 
     scan_start = time.monotonic()
     eng, select_reason = _select_engine(engine, quiet, auto_update_enabled)
-    report = _build_engine_report(engine, eng, select_reason)
+    report = _build_engine_report(engine, eng, select_reason).with_exclusions(scan_cfg)
 
     all_results = []
     for p in resolved_paths:

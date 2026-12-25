@@ -313,6 +313,8 @@ class ConfigManager:
         if scan:
             if scan.get("exclude_paths") is not None:
                 config.agent.scan.exclude_paths = scan["exclude_paths"]
+                exclude_file = find_policy_file(base_dir)
+                config.agent.scan.exclude_paths_file = str(exclude_file) if exclude_file else None
             if scan.get("custom_patterns") is not None:
                 from .config_schema import ScanCustomPattern
 
@@ -346,6 +348,7 @@ class ConfigManager:
                 import os
 
                 config.agent.scan.ignore_base_dir = os.path.dirname(str(policy_path))
+                config.agent.scan.ignore_file = str(policy_path)
 
         audit = policy.get("audit")
         if audit:

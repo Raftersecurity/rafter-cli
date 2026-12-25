@@ -60,6 +60,26 @@ def handle_scan_secrets(path: str, engine: str = "auto") -> list[dict]:
     return scan_secrets_with_suppressed(path, engine)[0]
 
 
+def _uncommitted_rules(path: str, suppressed: list[dict]) -> dict:
+    """``_uncommitted_rules`` as in ``rafter secrets --json``, or nothing when every rule file is committed."""
+    import os
+
+    from ..core.rule_files import rule_file_state
+
+    base = os.path.abspath(path)
+    ignore_dir = base if os.path.isdir(base) else os.path.dirname(base)
+    rules = []
+    for source in dict.fromkeys(s["source"] for s in suppressed):
+        file = (
+            os.path.join(ignore_dir, source) if source == ".rafterignore"
+            else ConfigManager().load_with_policy(base).agent.scan.ignore_file
+        )
+        state = rule_file_state(file) if file else None
+        if state:
+            rules.append({"source": source, "file": file, "state": state})
+    return {"_uncommitted_rules": rules} if rules else {}
+
+
 def scan_secrets_with_suppressed(
     path: str, engine: str = "auto"
 ) -> tuple[list[dict], list[dict], list[dict]]:
@@ -343,7 +363,9 @@ def create_mcp_server():
         # Say what was dropped (metadata only, no secret text), as
         # `rafter secrets --json` does under `_suppressed`.
         if suppressed:
-            out.append(json.dumps({"suppressed_count": len(suppressed), "_suppressed": suppressed}))
+            out.append(json.dumps({
+                "suppressed_count": len(suppressed), "_suppressed": suppressed, **_uncommitted_rules(path, suppressed),
+            }))
         # Say what could not be read (metadata only, no secret text), so a
         # caller can tell an empty result from an incomplete scan (sable-ilbx).
         if unreadable:
