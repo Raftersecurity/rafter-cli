@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `rafter gates` maps Java files with long whitespace lines in seconds. Both Node and Python.
+
 ## [0.13.2] - 2026-12-25
 
 ### Changed
