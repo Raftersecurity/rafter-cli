@@ -348,10 +348,16 @@ _GIT_CALL = (
 _HOW_TO_PASS = "\nTo pass: stage and commit in one plain command of its own, such as git add <files> && git commit -m <message>."
 
 _GIT_SCAN_KINDS = {
-    "staged": {"subject": "staged diff", "files": "staged file(s)", "verb": "commit", "cli": "rafter secrets --staged"},
-    "to_stage": {"subject": "files this command commits", "files": "file(s) this command would commit", "verb": "commit", "cli": "git add <files> && rafter secrets --staged"},
-    "unpushed": {"subject": "unpushed commits", "files": "file(s) of commits not yet pushed", "verb": "push", "cli": "rafter secrets --history"},
+    "staged": {"are": "is", "subject": "staged diff", "files": "staged file(s)", "verb": "commit", "cli": "rafter secrets --staged"},
+    "to_stage": {"are": "are", "subject": "files this command commits", "files": "file(s) this command would commit", "verb": "commit", "cli": "git add <files> && rafter secrets --staged"},
+    "unpushed": {"are": "are", "subject": "unpushed commits", "files": "file(s) of commits not yet pushed", "verb": "push", "cli": "rafter secrets --history"},
 }
+
+
+def _printable(path: str) -> str:
+    """A path with bytes that are not UTF-8 as U+FFFD, as Node reads them. They
+    arrive as lone surrogates, which are not valid in the JSON the hook writes."""
+    return path.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
 
 
 def _format_staged_secret_reason(result: dict) -> str:
@@ -367,6 +373,7 @@ def _format_staged_secret_reason(result: dict) -> str:
             rel = os.path.relpath(r.file, repo_root)
         except ValueError:
             rel = os.path.basename(r.file)
+        rel = _printable(rel)
         for m in r.matches:
             if shown >= _MAX_REASON_FINDINGS:
                 lines.append(f"  …and {result['count'] - shown} more")
@@ -831,9 +838,10 @@ def _evaluate_bash(command: str, control=None, cwd: str | None = None) -> dict:
         for step in plan["steps"]:
             scans.append(("to_stage", lambda s=step: _scan_patch("to_stage", lambda: stage_step_patch(s, _scan_budget), s["dir"], s["git_opts"])))
         for t in _git_targets(command, cwd or os.getcwd()):
-            scans.append(("staged", lambda t=t: _scan_staged_files(t["dir"], t["git_opts"])))
+            # A push sends commits, so when time runs out it is them it is said of.
             if t["pushed"]:
                 scans.append(("unpushed", lambda t=t: _scan_unpushed_commits(t["pushed"], t["dir"], t["git_opts"])))
+            scans.append(("staged", lambda t=t: _scan_staged_files(t["dir"], t["git_opts"])))
     for kind, scan in scans:
         result = {**scan(), "kind": kind}
         what = _GIT_SCAN_KINDS[kind]
@@ -856,7 +864,7 @@ def _evaluate_bash(command: str, control=None, cwd: str | None = None) -> dict:
                 except ValueError:
                     rel = os.path.basename(r.file)
                 names = list({m.pattern.name for m in r.matches})
-                audit.log_secret_detected(rel, ", ".join(names), "blocked")
+                audit.log_secret_detected(_printable(rel), ", ".join(names), "blocked")
             return {
                 "decision": "deny",
                 "reason": _format_staged_secret_reason(result) + (how_to_pass if kind == "to_stage" else ""),
@@ -869,7 +877,7 @@ def _evaluate_bash(command: str, control=None, cwd: str | None = None) -> dict:
             return {
                 "decision": "deny",
                 "approval": True,
-                "reason": f"Rafter: not fully scanned for secrets. The {what['subject']} are too large to scan in the "
+                "reason": f"Rafter: not fully scanned for secrets. The {what['subject']} {what['are']} too large to scan in the "
                 f"{_scan_budget_ms() / 1000:g} seconds the hook has. Nothing was found in the part that was scanned. "
                 f"Run '{what['cli']}' to scan everything, or {what['verb']} in smaller parts.{how_to_pass}",
                 "risk": risk,

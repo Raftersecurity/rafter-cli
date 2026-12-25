@@ -425,8 +425,9 @@ function evaluateBash(command: string, control: HookControl, cwd: string = proce
       scans.push(["toStage", () => scanPatch(step.dir, "toStage", () => stageStepPatch(step, scanBudget), step.gitOpts)]);
     }
     for (const t of gitTargets(command, cwd)) {
-      scans.push(["staged", () => scanStagedFiles(t.dir, t.gitOpts)]);
+      // A push sends commits, so when time runs out it is them it is said of.
       if (t.pushed.length) scans.push(["unpushed", () => scanUnpushedCommits(t.dir, t.pushed, t.gitOpts)]);
+      scans.push(["staged", () => scanStagedFiles(t.dir, t.gitOpts)]);
     }
   }
   for (const [kind, scan] of scans) {
@@ -459,7 +460,7 @@ function evaluateBash(command: string, control: HookControl, cwd: string = proce
       return {
         decision: "deny",
         approval: true,
-        reason: `Rafter: not fully scanned for secrets. The ${what.subject} are too large to scan in the ` +
+        reason: `Rafter: not fully scanned for secrets. The ${what.subject} ${what.are} too large to scan in the ` +
           `${SCAN_BUDGET_MS / 1000} seconds the hook has. Nothing was found in the part that was scanned. ` +
           `Run '${what.cli}' to scan everything, or ${what.verb} in smaller parts.${howToPass}`,
         risk,
@@ -712,9 +713,9 @@ const HOW_TO_PASS = "\nTo pass: stage and commit in one plain command of its own
 
 /** What each git scan reads, for its deny reasons. */
 const GIT_SCAN_KINDS = {
-  staged: { subject: "staged diff", files: "staged file(s)", verb: "commit", cli: "rafter secrets --staged" },
-  toStage: { subject: "files this command commits", files: "file(s) this command would commit", verb: "commit", cli: "git add <files> && rafter secrets --staged" },
-  unpushed: { subject: "unpushed commits", files: "file(s) of commits not yet pushed", verb: "push", cli: "rafter secrets --history" },
+  staged: { are: "is", subject: "staged diff", files: "staged file(s)", verb: "commit", cli: "rafter secrets --staged" },
+  toStage: { are: "are", subject: "files this command commits", files: "file(s) this command would commit", verb: "commit", cli: "git add <files> && rafter secrets --staged" },
+  unpushed: { are: "are", subject: "unpushed commits", files: "file(s) of commits not yet pushed", verb: "push", cli: "rafter secrets --history" },
 } as const;
 
 interface StagedScanResult {
