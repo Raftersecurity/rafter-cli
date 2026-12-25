@@ -426,7 +426,7 @@ def _scan_unpushed_commits(revisions: list[str], cwd: str | None = None, git_opt
         lines = commit_message_lines(decode_patch(log.stdout, "replace"))[1]
         for rev in revs:
             if not rev.startswith("--"):
-                lines += tag_message_lines(cwd, rev, opts)
+                lines += tag_message_lines(cwd, rev, opts, _scan_budget)
         return lines
 
     return _scan_git_patch("unpushed", ["git", *opts, *LOG_CONFIG, *LOG_PATCH, *sent], cwd, opts, messages)
@@ -551,7 +551,7 @@ def _shell_word(word: str) -> str | None:
 
 _COMMIT_CALL = re.compile(_GIT_CALL + r"commit(?![\w-])")
 # The rest of one command: up to a separator outside quotes.
-_COMMAND_REST = re.compile(r"""(?:"(?:[^"\\]|\\.)*"|'[^']*'|[^;&|\n"'])*""")
+_COMMAND_REST = re.compile(r"""(?:"[^"\\]*(?:\\.[^"\\]*)*"|'[^']*'|[^;&|\n"']+)*""")
 _MESSAGE_FILE = re.compile(
     r"""(?:^|\s)(?:-[a-zA-Z]*F[ \t]*|--file(?:=|[ \t]+))("[^"\n]*"|'[^'\n]*'|[^\s;&|()<>]+)""")
 _MAX_MESSAGE_FILE = 1024 * 1024
@@ -669,10 +669,8 @@ def _scan_patch(kind: str, read_patch, cwd: str, git_opts: list[str], messages=N
 
         binaries: list[tuple[str, str]] = []
         added = parse_unified_diff_added_lines(output, _scan_budget, lambda c, f: binaries.append((c, f)))
-        for commit, file in binaries:
-            added.extend(merged_binary_lines(repo_root, commit, file, git_opts))
         message_lines = messages() if messages else []
-        if not added and not message_lines:
+        if not added and not message_lines and not binaries:
             return {**empty, "repo_root": repo_root}
 
         scan_cfg, suppressions, custom_patterns = _load_scan_config(cwd)
@@ -688,7 +686,14 @@ def _scan_patch(kind: str, read_patch, cwd: str, git_opts: list[str], messages=N
         # Messages first: there is little of them.
         in_messages = scan(message_lines)
         exclude = scan_cfg.exclude_paths if scan_cfg else None
-        after_exclude = [*_apply_exclude_paths(scan(added), exclude, repo_root), *in_messages]
+        in_files = scan(added)
+        # One file at a time, so what is found before the time ends still denies.
+        try:
+            for commit, file in binaries:
+                in_files += scan(merged_binary_lines(repo_root, commit, file, git_opts, _scan_budget))
+        except TimeUp:
+            unfinished = True
+        after_exclude = [*_apply_exclude_paths(in_files, exclude, repo_root), *in_messages]
         kept, _suppressed = apply_suppressions(after_exclude, suppressions)
         total = sum(len(r.matches) for r in kept)
         return {

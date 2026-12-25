@@ -7,8 +7,10 @@
  * Twin of python/rafter_cli/scanners/git_range_scan.py.
  */
 import { execFileSync } from "child_process";
+import fs from "fs";
 import path from "path";
 import { AddedDiffLine, gitDiffMaxBuffer, parseUnifiedDiffAddedLines } from "../utils/git-diff.js";
+import { TimeBudget } from "../utils/time-budget.js";
 import { createFindings, LOG_CONFIG, LOG_PATCH, readAddedLines } from "./git-history-scan.js";
 import { RegexScanner, ScanResult } from "./regex-scanner.js";
 
@@ -22,6 +24,8 @@ export interface Range {
   tip?: string;
   /** Also scan `git diff <this>`, for a form that is not a list of commits. */
   diff?: string;
+  /** The two ends of an a..b range, as commits or trees. */
+  ends?: [string, string];
 }
 
 /** A range git cannot read. `status` is git's own exit code for that. */
@@ -70,7 +74,7 @@ export function parseRange(cwd: string | undefined, range: string, excludes: str
   }
   // The empty tree, the start of a range that includes a first commit.
   if (!start && !resolve(from, "tree")) throw new BadRange(`bad range: ${range}`);
-  return { revs: [start ? `${start}..${end}` : end, ...skip], tip: to };
+  return { revs: [start ? `${start}..${end}` : end, ...skip], tip: to, ends: [start ?? resolve(from, "tree")!, end] };
 }
 
 function messageLines(label: string, message: string, commit?: string): AddedDiffLine[] {
@@ -95,10 +99,12 @@ export function commitMessageLines(output: string): { commits: number; lines: Ad
 }
 
 /** The message of `rev` when it is an annotated tag, and of each tag it tags. */
-export function tagMessageLines(cwd: string | undefined, rev: string, gitOpts: string[] = []): AddedDiffLine[] {
-  const git = (args: string[]) => execFileSync("git", [...gitOpts, NO_REPLACE, ...args], {
-    cwd, encoding: "utf-8", maxBuffer: gitDiffMaxBuffer(), stdio: ["ignore", "pipe", "ignore"],
-  });
+export function tagMessageLines(
+  cwd: string | undefined, rev: string, gitOpts: string[] = [], budget = new TimeBudget(),
+): AddedDiffLine[] {
+  const git = (args: string[]) => budget.child(() => execFileSync("git", [...gitOpts, NO_REPLACE, ...args], {
+    cwd, encoding: "utf-8", maxBuffer: gitDiffMaxBuffer(), stdio: ["ignore", "pipe", "ignore"], timeout: budget.childTimeout,
+  }));
   const lines: AddedDiffLine[] = [];
   let object = git(["rev-parse", "--verify", "--end-of-options", rev]).trim();
   while (git(["cat-file", "-t", object]).trim() === "tag") {
@@ -119,6 +125,14 @@ export interface RangeScan {
   messages: ScanResult[];
   commits: number;
   addedLines: number;
+  /** Set in a shallow clone when the result cannot be exact. */
+  cutOff?: { notScanned: string[]; comparedEnds: boolean };
+}
+
+/** The commits whose parents a shallow clone does not have. */
+function shallowBoundary(cwd: string | undefined, git: (args: string[]) => string): Set<string> {
+  const file = path.resolve(cwd ?? process.cwd(), git(["rev-parse", "--git-path", "shallow"]).trim());
+  return new Set(fs.existsSync(file) ? fs.readFileSync(file, "utf-8").split("\n").filter(Boolean) : []);
 }
 
 /** Scan `range` with the patterns engine. Each finding names the first commit that added it. */
@@ -133,7 +147,10 @@ export async function scanGitRange(
   const messages = createFindings(scanner);
   let commits = 0;
   let addedLines = 0;
+  // git shows a commit at a shallow boundary as adding every file it holds.
+  const notScanned = new Set<string>();
   const addFile = (added: AddedDiffLine) => {
+    if (added.commit && notScanned.has(added.commit)) return;
     addedLines++;
     files.add(path.join(repoRoot, added.file), added.line, added.text, added.commit);
   };
@@ -142,22 +159,37 @@ export async function scanGitRange(
     cwd, encoding: "utf-8", maxBuffer: gitDiffMaxBuffer(), stdio: ["ignore", "pipe", "ignore"],
   });
 
+  let parentless: string[] = [];
+  let shallow = false;
   if (range.revs.length) {
+    const boundary = shallowBoundary(cwd, git);
+    shallow = boundary.size > 0;
+    if (shallow) {
+      parentless = git([NO_REPLACE, "rev-list", "--max-parents=0", ...range.revs, "--"]).split("\n").filter(Boolean);
+      for (const sha of parentless) if (boundary.has(sha)) notScanned.add(sha);
+    }
     await readAddedLines(repoRoot, [NO_REPLACE, ...LOG_CONFIG, ...LOG_PATCH, "--reverse", ...range.revs, "--"], addFile);
     const found = commitMessageLines(git(messageArgs([...range.revs, "--"])));
     commits = found.commits;
     found.lines.forEach(addMessage);
   }
   if (range.tip) tagMessageLines(cwd, range.tip).forEach(addMessage);
-  if (range.diff) {
+  // In place of the commits left out: what differs between the two ends.
+  const diffs = range.diff ? [range.diff] : notScanned.size && range.ends ? range.ends : null;
+  if (diffs) {
     const patch = git(["-c", "core.fsmonitor=false", "-c", "diff.relative=false", "diff", "-U0", "--no-color", "--no-ext-diff",
-      "--no-textconv", "--text", range.diff, "--"]);
+      "--no-textconv", "--text", ...[diffs].flat(), "--"]);
     parseUnifiedDiffAddedLines(patch).forEach(addFile);
   }
+  const found = files.results();
+  const inMessages = messages.results().map((r) => ({ ...r, notAFile: true }));
+  // Where history is cut off, git can also count old commits as part of the range.
+  const inexact = shallow && (parentless.length > 0 || found.length > 0 || inMessages.length > 0);
   return {
-    files: files.results(),
-    messages: messages.results().map((r) => ({ ...r, notAFile: true })),
+    files: found,
+    messages: inMessages,
     commits,
     addedLines,
+    ...(inexact ? { cutOff: { notScanned: [...notScanned], comparedEnds: !!diffs } } : {}),
   };
 }

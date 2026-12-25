@@ -483,7 +483,7 @@ function evaluateBash(command: string, control: HookControl, cwd: string = proce
 }
 
 /** The rest of one command: up to a separator outside quotes. */
-const COMMAND_REST = /^(?:"(?:[^"\\]|\\.)*"|'[^']*'|[^;&|\n"'])*/;
+const COMMAND_REST = /^(?:"[^"\\]*(?:\\.[^"\\]*)*"|'[^']*'|[^;&|\n"']+)*/;
 const MESSAGE_FILE = /(?:^|\s)(?:-[a-zA-Z]*F[ \t]*|--file(?:=|[ \t]+))("[^"\n]*"|'[^'\n]*'|[^\s;&|()<>]+)/g;
 const MAX_MESSAGE_FILE = 1024 * 1024;
 const COMMAND_TEXT = "command text";
@@ -751,7 +751,7 @@ export function scanUnpushedCommits(cwd: string, revisions: string[], gitOpts: s
     const log = scanBudget.child(() => execFileSync("git", [...gitOpts, ...messageArgs(sent)], {
       cwd, encoding: "utf-8", stdio: ["pipe", "pipe", "ignore"], maxBuffer: gitDiffMaxBuffer(), timeout: scanBudget.childTimeout,
     }));
-    const tags = revs.filter((r) => !r.startsWith("--")).flatMap((r) => tagMessageLines(cwd, r, gitOpts));
+    const tags = revs.filter((r) => !r.startsWith("--")).flatMap((r) => tagMessageLines(cwd, r, gitOpts, scanBudget));
     return [...commitMessageLines(log).lines, ...tags];
   };
   return scanGitPatch(cwd, "unpushed", [...gitOpts, ...LOG_CONFIG, ...LOG_PATCH, ...sent], gitOpts, messages);
@@ -902,9 +902,8 @@ function scanPatch(
     const patch = readPatch().trim();
     const binaries: Array<[string, string]> = [];
     const addedLines = parseUnifiedDiffAddedLines(patch, scanBudget, (commit, file) => binaries.push([commit, file]));
-    for (const [commit, file] of binaries) addedLines.push(...mergedBinaryLines(repoRoot, commit, file, gitOpts));
     const messageLines = messages?.() ?? [];
-    if (addedLines.length === 0 && messageLines.length === 0) {
+    if (addedLines.length === 0 && messageLines.length === 0 && binaries.length === 0) {
       return { ...empty, repoRoot };
     }
 
@@ -921,7 +920,15 @@ function scanPatch(
     };
     // Messages first: there is little of them.
     const inMessages = scan(messageLines);
-    const afterExclude = applyExcludePaths(scan(addedLines), scanCfg?.excludePaths, repoRoot).concat(inMessages);
+    const inFiles = scan(addedLines);
+    // One file at a time, so what is found before the time ends still denies.
+    try {
+      for (const [commit, file] of binaries) inFiles.push(...scan(mergedBinaryLines(repoRoot, commit, file, gitOpts, scanBudget)));
+    } catch (error) {
+      if (!(error instanceof TimeUp)) throw error;
+      unfinished = true;
+    }
+    const afterExclude = applyExcludePaths(inFiles, scanCfg?.excludePaths, repoRoot).concat(inMessages);
     const { results: kept } = applySuppressions(afterExclude, suppressions);
     const count = kept.reduce((sum, r) => sum + r.matches.length, 0);
 

@@ -10,6 +10,7 @@ import shutil
 import site
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -325,3 +326,153 @@ def test_pretool_denies_a_push_of_a_message_or_tag_with_a_key(repo):
     assert "tag v1 message" in _hook(repo, "git push origin v1")
     repo.git("commit", "-q", "--allow-empty", "-m", f"use {KEY}")
     assert "message:1" in _hook(repo, "git push origin main")
+
+
+# ── The agent hook's time limit holds over every git call
+
+
+def _slow_git(repo, match: str, slow: str) -> None:
+    """A ``git`` on PATH that runs ``slow`` before ``git <match>``."""
+    git = repo.top / "bin" / "git"
+    git.write_text(f'#!/bin/sh\ncase " $* " in *" {match} "*) {slow} ;; esac\nexec \'{shutil.which("git")}\' "$@"\n')
+    git.chmod(0o755)
+
+
+def _timed_hook(repo, command: str) -> tuple[str, float]:
+    repo.env["RAFTER_HOOK_SCAN_BUDGET_MS"] = "2000"
+    start = time.monotonic()
+    out = _hook(repo, command)
+    return out, time.monotonic() - start
+
+
+def test_the_limit_holds_over_a_merge_that_wrote_many_binary_files(repo):
+    files = [f"b{i}.bin" for i in range(300)]
+
+    def write(text: str) -> None:
+        for f in files:
+            repo.write(f, f"x\0{text} {f}\n")
+
+    write("base")
+    repo.commit("binaries")
+    repo.git("checkout", "-qb", "side")
+    write("side")
+    repo.commit("side")
+    repo.git("checkout", "-q", "main")
+    write("main")
+    repo.commit("main")
+    with pytest.raises(subprocess.CalledProcessError):
+        repo.git("merge", "-q", "side")
+    write("merged")
+    repo.commit("merge")
+    _slow_git(repo, "cat-file blob", "sleep 0.1")
+    out, seconds = _timed_hook(repo, "git push origin main")
+    assert '"deny"' in out and "not fully scanned" in out
+    assert seconds < 15
+
+
+def test_the_limit_holds_over_a_slow_read_of_a_tag(repo):
+    repo.git("tag", "-a", "v1", "-m", "fine")
+    _slow_git(repo, "cat-file tag", "exec sleep 30")
+    out, seconds = _timed_hook(repo, "git push origin v1")
+    assert "not fully scanned" in out
+    assert seconds < 15
+
+
+def test_pretool_checks_a_long_command_and_its_message_file(repo):
+    filler = "x" * 20_000
+    repo.write(".git/info/exclude", "msg.txt\n")
+    repo.write("msg.txt", f"{filler}\nuse {KEY}\n")
+    assert "command text" in _hook(repo, f'git commit --allow-empty -m "{filler} é {KEY}"')
+    assert "message file msg.txt:2" in _hook(repo, f'git commit --allow-empty -F msg.txt && echo "{filler} é"')
+    assert '"deny"' not in _hook(repo, f'git commit --allow-empty -m "{filler} é"')
+    assert "hook error" not in _hook(repo, f'git commit --allow-empty -m "{filler}')
+
+
+# ── Shallow clones
+
+
+@pytest.fixture
+def origin(repo):
+    """An old key still in the tree and one long deleted, under some history."""
+    repo.write("present.py", f'k = "{KEY}"\n')
+    repo.commit("old key")
+    repo.add_then_remove("deleted.py")
+    repo.git("branch", "longlived")
+    for i in range(5):
+        repo.write(f"m{i}.txt", "m\n")
+        repo.commit(f"m{i}")
+    repo.git("config", "uploadpack.allowAnySHA1InWant", "true")
+    return repo
+
+
+def _checkout(repo, depth: int, sha: str, base: str | None = None):
+    """A checkout as CI makes one: ``depth`` commits of ``sha``, and ``base`` by itself."""
+    clone = repo.top / f"clone-{depth}"
+    clone.mkdir()
+
+    def git(*args: str) -> None:
+        subprocess.run(["git", *args], cwd=clone, env=repo.env, check=True, capture_output=True, stdin=subprocess.DEVNULL)
+
+    git("init", "-q")
+    git("remote", "add", "origin", f"file://{repo.dir}")
+    git("fetch", "-q", f"--depth={depth}", "origin", sha)
+    git("checkout", "-q", "--detach", "FETCH_HEAD")
+    if base:
+        git("fetch", "-q", "--depth=1", "origin", base)
+
+    def scan(range_: str, *more: str):
+        r = subprocess.run(
+            [sys.executable, "-m", "rafter_cli", "secrets", "--range", range_, "--engine", "patterns", *more],
+            cwd=clone, env=repo.env, capture_output=True, text=True, timeout=60,
+        )
+        data = json.loads(r.stdout) if r.stdout.startswith("{") else {}
+        return r, sorted(os.path.basename(x["file"]) for x in data.get("results", [])), data
+
+    return scan
+
+
+def test_shallow_says_so_when_a_ref_is_not_there(origin):
+    scan = _checkout(origin, 1, origin.git("rev-parse", "HEAD"))
+    r, _, _ = scan(f"{origin.git('rev-parse', 'HEAD~1')}..HEAD", "--quiet")
+    assert r.returncode == 2 and "fetch-depth: 0" in r.stderr
+
+
+def test_shallow_boundary_commit_does_not_report_every_file(origin):
+    before = origin.git("rev-parse", "HEAD")
+    origin.write("new.py", "x = 1\n")
+    after = origin.commit("new")
+    scan = _checkout(origin, 1, after, before)
+    r, files, data = scan(f"{before}..HEAD", "--json", "--quiet")
+    assert (r.returncode, files) == (0, [])
+    assert data["_history_cut_off"] == [after]
+    assert "not scanned, only what differs" in r.stderr and "fetch-depth: 0" in r.stderr
+    assert "shallow clone: history cut off" in scan(f"{before}..HEAD")[0].stdout
+
+
+def test_shallow_still_finds_a_key_the_range_adds(origin):
+    before = origin.git("rev-parse", "HEAD")
+    origin.write("new.py", f'k = "{KEY}"\n')
+    scan = _checkout(origin, 1, origin.commit("new"), before)
+    r, files, _ = scan(f"{before}..HEAD", "--json")
+    assert (r.returncode, files) == (1, ["new.py"])
+
+
+def test_shallow_warns_when_old_commits_count_as_part_of_the_range(origin):
+    before = origin.git("rev-parse", "HEAD")
+    origin.git("checkout", "-q", "longlived")
+    origin.write("side.txt", "s\n")
+    origin.commit("side")
+    origin.git("checkout", "-q", "main")
+    origin.git("merge", "-q", "--no-edit", "longlived")
+    scan = _checkout(origin, 4, origin.git("rev-parse", "HEAD"))
+    r, files, _ = scan(f"{before}..HEAD", "--json", "--quiet")
+    assert "deleted.py" in files
+    assert "may count as part of it" in r.stderr
+
+
+def test_shallow_says_nothing_when_the_history_is_enough_and_clean(origin):
+    before = origin.git("rev-parse", "HEAD")
+    origin.write("new.py", "x = 1\n")
+    scan = _checkout(origin, 3, origin.commit("new"))
+    r, _, _ = scan(f"{before}..HEAD", "--json", "--quiet")
+    assert (r.returncode, r.stderr) == (0, "")

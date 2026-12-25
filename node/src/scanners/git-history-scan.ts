@@ -1,6 +1,7 @@
 import { execFileSync, spawn } from "child_process";
 import path from "path";
 import { AddedDiffLine, createAddedLineParser, gitDiffMaxBuffer } from "../utils/git-diff.js";
+import { TimeBudget } from "../utils/time-budget.js";
 import { readableText } from "./git-diff-scan.js";
 import { RegexScanner, ScanResult } from "./regex-scanner.js";
 
@@ -33,10 +34,12 @@ export const LOG_PATCH = [
 ];
 
 /** The lines of a binary file a merge wrote, which its combined diff does not show. */
-export function mergedBinaryLines(repoRoot: string, commit: string, file: string, gitOpts: string[] = []): AddedDiffLine[] {
-  const content = execFileSync("git", [...gitOpts, "cat-file", "blob", `${commit}:${file}`], {
-    cwd: repoRoot, maxBuffer: gitDiffMaxBuffer(), stdio: ["ignore", "pipe", "ignore"],
-  }).toString("utf-8");
+export function mergedBinaryLines(
+  repoRoot: string, commit: string, file: string, gitOpts: string[] = [], budget = new TimeBudget(),
+): AddedDiffLine[] {
+  const content = budget.child(() => execFileSync("git", [...gitOpts, "cat-file", "blob", `${commit}:${file}`], {
+    cwd: repoRoot, maxBuffer: gitDiffMaxBuffer(), stdio: ["ignore", "pipe", "ignore"], timeout: budget.childTimeout,
+  })).toString("utf-8");
   return content.split("\n").map((text, i) => ({ file, line: i + 1, text, commit }));
 }
 

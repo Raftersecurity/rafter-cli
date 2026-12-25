@@ -600,6 +600,7 @@ function outputScanResults(
       _uncommitted_rules?: Array<{ source: string; file: string; state: string }>;
       _exclude_paths?: string[];
       _not_scanned?: string[];
+      _history_cut_off?: string[];
       unreadable?: Array<{ file: string; error: string }>;
     } = {
       _note:
@@ -633,6 +634,9 @@ function outputScanResults(
     if (notScanned.length > 0) {
       out._not_scanned = notScanned;
     }
+    if (report?.historyCutOff) {
+      out._history_cut_off = report.historyCutOff;
+    }
     // Files that could not be read (sable-ilbx) — a reader can tell an empty
     // `results` from an incomplete scan.
     if (readErrors.length > 0) {
@@ -659,6 +663,7 @@ function outputScanResults(
   const caveats = [
     ...(suppressed.length > 0 ? [`${suppressed.length} hidden by exclusions`] : []),
     ...(notScanned.length > 0 ? ["excluded paths not scanned"] : []),
+    ...(report?.historyCutOff ? ["shallow clone: history cut off"] : []),
   ];
   const caveat = caveats.length > 0 ? ` (${caveats.join(", ")})` : "";
 
@@ -745,6 +750,18 @@ async function scanDiffFiles(
   );
 }
 
+const FETCH_ALL = "Fetch the full history (actions/checkout: fetch-depth: 0).";
+
+/** Why a ref may not resolve here, when the clone is shallow. */
+function shallowHint(cwd: string | undefined): string {
+  try {
+    const answer = execFileSync("git", ["rev-parse", "--is-shallow-repository"], { cwd, encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"] });
+    return answer.trim() === "true" ? `. This is a shallow clone. ${FETCH_ALL}` : "";
+  } catch {
+    return "";
+  }
+}
+
 /**
  * Scan what the commits of a range carry: the lines each one adds, their
  * messages, and the message of an annotated tag at the end. Patterns engine;
@@ -779,7 +796,7 @@ async function scanRangeFiles(
     found = await scanGitRange(repoRoot, cwd, parseRange(cwd, range, opts.rangeExclude), scanCfg?.customPatterns);
   } catch (error: any) {
     if (error.status === 128 || error.status === 129) {
-      console.error("Error: Not in a git repository or invalid ref");
+      console.error("Error: Not in a git repository or invalid ref" + shallowHint(cwd));
     } else {
       console.error(`Error: secret scan could not run (${error?.message ?? error}); no scan was performed`);
     }
@@ -790,6 +807,19 @@ async function scanRangeFiles(
     console.error(found.commits === 0 && found.addedLines === 0
       ? fmt.success(`No commits in ${range}`)
       : `Scanning ${found.addedLines} added line(s) and ${found.commits} commit message(s) (${context})...`);
+  }
+  if (found.cutOff) {
+    // Under --quiet too: without this a result here reads as exact.
+    const { notScanned, comparedEnds } = found.cutOff;
+    report.historyCutOff = notScanned;
+    console.error(fmt.warning(
+      `Shallow clone: history is cut off, so this scan of ${range} is not exact. ` +
+      (notScanned.length
+        ? `The changes of ${notScanned.length} commit(s) whose parents git does not have were not scanned` +
+          `${comparedEnds ? ", only what differs between the two ends" : ""}. `
+        : "") +
+      `Commits older than the range may count as part of it. ${FETCH_ALL}`,
+    ));
   }
   const files = applyExcludePaths(found.files, scanCfg?.excludePaths, repoRoot, report.exclusions?.findings);
   const results = applyBaseline([...files, ...found.messages], baselineEntries, report.exclusions?.findings);
@@ -943,6 +973,8 @@ export interface EngineReport {
   degraded: boolean;
   /** Why it degraded (unavailable, stale, timed out, crashed). */
   reason?: string;
+  /** A shallow clone: the commits of the range whose changes were not scanned. */
+  historyCutOff?: string[];
 }
 
 /**

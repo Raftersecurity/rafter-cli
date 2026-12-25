@@ -333,3 +333,148 @@ describe.skipIf(process.platform === "win32")("secrets in commit and tag message
     expect(hook(r, "git push origin main")).toContain("message:1");
   });
 });
+
+describe.skipIf(process.platform === "win32")("the agent hook's time limit holds over every git call", () => {
+  /** A `git` on PATH that runs `slow` before `git <match>`. */
+  function slowGit(r: ReturnType<typeof repo>, match: string, slow: string) {
+    const git = execFileSync("sh", ["-c", "command -v git"], { env: r.env, encoding: "utf-8" }).trim();
+    fs.writeFileSync(path.join(r.top, "bin", "git"), `#!/bin/sh\ncase " $* " in *" ${match} "*) ${slow} ;; esac\nexec '${git}' "$@"\n`, { mode: 0o755 });
+  }
+
+  function timedPush(r: ReturnType<typeof repo>, command: string) {
+    const env = { ...r.env, RAFTER_HOOK_SCAN_BUDGET_MS: "2000" };
+    const input = JSON.stringify({ tool_name: "Bash", tool_input: { command }, cwd: r.dir });
+    const start = Date.now();
+    const out = spawnSync("node", [CLI, "hook", "pretool"], { cwd: r.dir, env, input, encoding: "utf-8", timeout: 60_000 }).stdout;
+    return { out, ms: Date.now() - start };
+  }
+
+  it("does not allow, or run on, over a merge that wrote many binary files", () => {
+    const r = repo();
+    const files = Array.from({ length: 300 }, (_, i) => `b${i}.bin`);
+    const write = (text: string) => files.forEach((f) => r.write(f, `x\0${text} ${f}\n`));
+    write("base");
+    r.commit("binaries");
+    r.git("checkout", "-qb", "side");
+    write("side");
+    r.commit("side");
+    r.git("checkout", "-q", "main");
+    write("main");
+    r.commit("main");
+    expect(() => r.git("merge", "-q", "side")).toThrow();
+    write("merged");
+    r.commit("merge");
+    slowGit(r, "cat-file blob", "sleep 0.1");
+    const { out, ms } = timedPush(r, "git push origin main");
+    expect(out).toMatch(/"permissionDecision":\s*"deny"/);
+    expect(out).toContain("not fully scanned");
+    expect(ms).toBeLessThan(15_000);
+  });
+
+  it("does not wait for a slow read of a tag", () => {
+    const r = repo();
+    r.git("tag", "-a", "v1", "-m", "fine");
+    slowGit(r, "cat-file tag", "exec sleep 30");
+    const { out, ms } = timedPush(r, "git push origin v1");
+    expect(out).toContain("not fully scanned");
+    expect(ms).toBeLessThan(15_000);
+  });
+
+  it("checks a long command and its message file", () => {
+    const r = repo();
+    const filler = "x".repeat(20_000);
+    const hook = (command: string) => r.rafter(["hook", "pretool"], JSON.stringify({ tool_name: "Bash", tool_input: { command }, cwd: r.dir })).stdout;
+    r.write(".git/info/exclude", "msg.txt\n");
+    r.write("msg.txt", `${filler}\nuse ${KEY}\n`);
+    expect(hook(`git commit --allow-empty -m "${filler} é ${KEY}"`)).toContain("command text");
+    expect(hook(`git commit --allow-empty -F msg.txt && echo "${filler} é"`)).toContain("message file msg.txt:2");
+    expect(hook(`git commit --allow-empty -m "${filler} é"`)).not.toMatch(/"permissionDecision":\s*"deny"/);
+    expect(hook(`git commit --allow-empty -m "${filler}`)).not.toContain("hook error");
+  });
+});
+
+describe.skipIf(process.platform === "win32")("secrets --range in a shallow clone", () => {
+  /** An origin with an old key still in the tree and one long deleted, under some history. */
+  function origin() {
+    const r = repo();
+    r.write("present.py", `k = "${KEY}"\n`);
+    r.commit("old key");
+    r.write("deleted.py", `k = "${KEY}"\n`);
+    r.commit("old key, to be deleted");
+    fs.rmSync(path.join(r.dir, "deleted.py"));
+    r.commit("delete it");
+    r.git("branch", "longlived");
+    for (let i = 0; i < 5; i++) { r.write(`m${i}.txt`, "m\n"); r.commit(`m${i}`); }
+    r.git("config", "uploadpack.allowAnySHA1InWant", "true");
+    return r;
+  }
+  /** A checkout as CI makes one: `depth` commits of `sha`, and `base` by itself. */
+  function checkout(r: ReturnType<typeof repo>, depth: number, sha: string, base?: string) {
+    const dir = fs.mkdtempSync(path.join(r.top, "clone-"));
+    const git = (...a: string[]) => execFileSync("git", a, { cwd: dir, env: r.env, stdio: ["ignore", "pipe", "pipe"] });
+    git("init", "-q");
+    git("remote", "add", "origin", `file://${r.dir}`);
+    git("fetch", "-q", `--depth=${depth}`, "origin", sha);
+    git("checkout", "-q", "--detach", "FETCH_HEAD");
+    if (base) git("fetch", "-q", "--depth=1", "origin", base);
+    return (range: string, ...more: string[]) => {
+      const p = spawnSync("node", [CLI, "secrets", "--range", range, "--engine", "patterns", ...more], { cwd: dir, env: r.env, encoding: "utf-8", timeout: 60_000 });
+      const json = p.stdout.startsWith("{") ? JSON.parse(p.stdout) : undefined;
+      return { code: p.status, out: p.stdout, err: p.stderr, files: (json?.results ?? []).map((x: any) => path.basename(x.file)).sort() as string[], json };
+    };
+  }
+
+  it("says the clone is shallow when a ref is not there", () => {
+    const r = origin();
+    const scan = checkout(r, 1, r.git("rev-parse", "HEAD"));
+    const found = scan(`${r.git("rev-parse", "HEAD~1")}..HEAD`, "--quiet");
+    expect(found.code).toBe(2);
+    expect(found.err).toContain("fetch-depth: 0");
+  });
+
+  it("does not report every file of a boundary commit as added, and says what it left out", () => {
+    const r = origin();
+    const before = r.git("rev-parse", "HEAD");
+    r.write("new.py", "x = 1\n");
+    const after = r.commit("new");
+    const scan = checkout(r, 1, after, before);
+    const found = scan(`${before}..HEAD`, "--json", "--quiet");
+    expect([found.code, found.files]).toEqual([0, []]);
+    expect(found.json._history_cut_off).toEqual([after]);
+    expect(found.err).toContain("not scanned, only what differs");
+    expect(found.err).toContain("fetch-depth: 0");
+    expect(scan(`${before}..HEAD`).out).toContain("shallow clone: history cut off");
+  });
+
+  it("still finds a key the range adds at a boundary commit", () => {
+    const r = origin();
+    const before = r.git("rev-parse", "HEAD");
+    r.write("new.py", `k = "${KEY}"\n`);
+    const scan = checkout(r, 1, r.commit("new"), before);
+    const found = scan(`${before}..HEAD`, "--json");
+    expect([found.code, found.files]).toEqual([1, ["new.py"]]);
+  });
+
+  it("warns when old commits count as part of the range", () => {
+    const r = origin();
+    const before = r.git("rev-parse", "HEAD");
+    r.git("checkout", "-q", "longlived");
+    r.write("side.txt", "s\n");
+    r.commit("side");
+    r.git("checkout", "-q", "main");
+    r.git("merge", "-q", "--no-edit", "longlived");
+    const scan = checkout(r, 4, r.git("rev-parse", "HEAD"));
+    const found = scan(`${before}..HEAD`, "--json", "--quiet");
+    expect(found.files).toContain("deleted.py");
+    expect(found.err).toContain("may count as part of it");
+  });
+
+  it("says nothing when the history it has is enough and clean", () => {
+    const r = origin();
+    const before = r.git("rev-parse", "HEAD");
+    r.write("new.py", "x = 1\n");
+    const scan = checkout(r, 3, r.commit("new"));
+    const found = scan(`${before}..HEAD`, "--json", "--quiet");
+    expect([found.code, found.err]).toEqual([0, ""]);
+  });
+});

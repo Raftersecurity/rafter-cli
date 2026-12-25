@@ -13,6 +13,7 @@ import subprocess
 from dataclasses import dataclass, field
 
 from ..utils.git_diff import AddedDiffLine, decode_patch, parse_unified_diff_added_lines
+from ..utils.time_budget import TimeBudget
 from .git_history_scan import LOG_CONFIG, LOG_PATCH, Findings, read_added_lines
 from .regex_scanner import RegexScanner, ScanResult
 
@@ -28,6 +29,8 @@ class Range:
     tip: str | None = None
     # Also scan `git diff <this>`, for a form that is not a list of commits.
     diff: str | None = None
+    # The two ends of an a..b range, as commits or trees.
+    ends: tuple[str, str] | None = None
 
 
 class BadRange(Exception):
@@ -72,7 +75,8 @@ def parse_range(cwd: str | None, range_: str, excludes: list[str] | None = None)
     # The empty tree, the start of a range that includes a first commit.
     if not start and not resolve(from_, "tree"):
         raise BadRange(f"bad range: {range_}")
-    return Range(revs=[f"{start}..{end}" if start else end, *skip], tip=to)
+    return Range(revs=[f"{start}..{end}" if start else end, *skip], tip=to,
+                 ends=(start or resolve(from_, "tree"), end))
 
 
 def _message_lines(label: str, message: str, commit: str | None = None) -> list[AddedDiffLine]:
@@ -95,10 +99,12 @@ def commit_message_lines(output: str) -> tuple[int, list[AddedDiffLine]]:
     return len(records), lines
 
 
-def tag_message_lines(cwd: str | None, rev: str, git_opts: list[str] | None = None) -> list[AddedDiffLine]:
+def tag_message_lines(
+    cwd: str | None, rev: str, git_opts: list[str] | None = None, budget: TimeBudget | None = None,
+) -> list[AddedDiffLine]:
     """The message of ``rev`` when it is an annotated tag, and of each tag it tags."""
     def git(*args: str) -> str:
-        return decode_patch(subprocess.run(
+        return decode_patch((budget or TimeBudget()).run(
             ["git", *(git_opts or []), _NO_REPLACE, *args], cwd=cwd, capture_output=True, check=True,
         ).stdout, "replace")
 
@@ -121,6 +127,17 @@ class RangeScan:
     messages: list[ScanResult]
     commits: int
     added_lines: int
+    # Set in a shallow clone when the result cannot be exact: (commits not scanned, ends compared).
+    cut_off: tuple[list[str], bool] | None = None
+
+
+def _shallow_boundary(cwd: str | None, git) -> set[str]:
+    """The commits whose parents a shallow clone does not have."""
+    file = os.path.join(cwd or os.getcwd(), git(["rev-parse", "--git-path", "shallow"]).strip())
+    if not os.path.exists(file):
+        return set()
+    with open(file, encoding="utf-8") as f:
+        return set(f.read().split())
 
 
 def scan_git_range(repo_root: str, cwd: str | None, range_: Range, custom_patterns=None) -> RangeScan:
@@ -131,8 +148,13 @@ def scan_git_range(repo_root: str, cwd: str | None, range_: Range, custom_patter
     commits = 0
     added_lines = 0
 
+    # git shows a commit at a shallow boundary as adding every file it holds.
+    not_scanned: dict[str, None] = {}
+
     def add_file(added: AddedDiffLine) -> None:
         nonlocal added_lines
+        if added.commit in not_scanned:
+            return
         added_lines += 1
         files.add(os.path.join(repo_root, added.file), added.line, added.text, added.commit)
 
@@ -142,7 +164,14 @@ def scan_git_range(repo_root: str, cwd: str | None, range_: Range, custom_patter
     def git(args: list[str]) -> str:
         return decode_patch(subprocess.run(["git", *args], cwd=cwd, capture_output=True, check=True).stdout, "replace")
 
+    parentless: list[str] = []
+    shallow = False
     if range_.revs:
+        boundary = _shallow_boundary(cwd, git)
+        shallow = bool(boundary)
+        if shallow:
+            parentless = git([_NO_REPLACE, "rev-list", "--max-parents=0", *range_.revs, "--"]).split()
+            not_scanned.update(dict.fromkeys(sha for sha in parentless if sha in boundary))
         read_added_lines(
             repo_root, [_NO_REPLACE, *LOG_CONFIG, *LOG_PATCH, "--reverse", *range_.revs, "--"], add_file)
         commits, lines = commit_message_lines(git(message_args([*range_.revs, "--"])))
@@ -151,12 +180,20 @@ def scan_git_range(repo_root: str, cwd: str | None, range_: Range, custom_patter
     if range_.tip:
         for line in tag_message_lines(cwd, range_.tip):
             add_message(line)
-    if range_.diff:
+    # In place of the commits left out: what differs between the two ends.
+    diffs = [range_.diff] if range_.diff else list(range_.ends) if not_scanned and range_.ends else None
+    if diffs:
         patch = git(["-c", "core.fsmonitor=false", "-c", "diff.relative=false", "diff", "-U0", "--no-color", "--no-ext-diff",
-                     "--no-textconv", "--text", range_.diff, "--"])
+                     "--no-textconv", "--text", *diffs, "--"])
         for added in parse_unified_diff_added_lines(patch):
             add_file(added)
     in_messages = messages.results()
     for r in in_messages:
         r.not_a_file = True
-    return RangeScan(files=files.results(), messages=in_messages, commits=commits, added_lines=added_lines)
+    found = files.results()
+    # Where history is cut off, git can also count old commits as part of the range.
+    inexact = shallow and bool(parentless or found or in_messages)
+    return RangeScan(
+        files=found, messages=in_messages, commits=commits, added_lines=added_lines,
+        cut_off=(list(not_scanned), bool(diffs)) if inexact else None,
+    )

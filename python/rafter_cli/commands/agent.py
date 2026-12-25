@@ -1835,6 +1835,8 @@ class EngineReport:
     exclude_paths: list[str] = field(default_factory=list)
     exclude_paths_file: str | None = None  # None when the global config sets them
     ignore_file: str | None = None
+    # A shallow clone: the commits of the range whose changes were not scanned.
+    history_cut_off: list[str] | None = None
 
     def with_exclusions(self, scan_cfg) -> "EngineReport":
         if scan_cfg is not None:
@@ -2120,6 +2122,18 @@ def _run_git_added_line_scan(
     )
 
 
+_FETCH_ALL = "Fetch the full history (actions/checkout: fetch-depth: 0)."
+
+
+def _shallow_hint(git_cwd: str | None) -> str:
+    """Why a ref may not resolve here, when the clone is shallow."""
+    try:
+        r = subprocess.run(["git", "rev-parse", "--is-shallow-repository"], capture_output=True, text=True, cwd=git_cwd)
+    except OSError:
+        return ""
+    return f". This is a shallow clone. {_FETCH_ALL}" if r.stdout.strip() == "true" else ""
+
+
 def _run_git_range_scan(
     range_: str,
     excludes: list[str] | None,
@@ -2159,7 +2173,7 @@ def _run_git_range_scan(
         repo_root = str(git_cwd or os.getcwd()) if bare else rev_parse("--show-toplevel")
         found = scan_git_range(repo_root, git_cwd, parse_range(git_cwd, range_, excludes), custom_patterns)
     except (BadRange, subprocess.CalledProcessError):
-        print("Error: Not in a git repository or invalid ref", file=sys.stderr)
+        print("Error: Not in a git repository or invalid ref" + _shallow_hint(git_cwd), file=sys.stderr)
         raise typer.Exit(code=2)
     except (OSError, RuntimeError) as exc:
         print(f"Error: secret scan could not run ({exc}); no scan was performed", file=sys.stderr)
@@ -2173,6 +2187,18 @@ def _run_git_range_scan(
                 f"Scanning {found.added_lines} added line(s) and {found.commits} commit message(s) ({context})...",
                 file=sys.stderr,
             )
+    if found.cut_off:
+        # Under --quiet too: without this a result here reads as exact.
+        not_scanned, compared_ends = found.cut_off
+        report.history_cut_off = not_scanned
+        left_out = ""
+        if not_scanned:
+            ends = ", only what differs between the two ends" if compared_ends else ""
+            left_out = f"The changes of {len(not_scanned)} commit(s) whose parents git does not have were not scanned{ends}. "
+        print_stderr(fmt.warning(
+            f"Shallow clone: history is cut off, so this scan of {range_} is not exact. {left_out}"
+            f"Commits older than the range may count as part of it. {_FETCH_ALL}"
+        ))
     exclude = scan_cfg.exclude_paths if scan_cfg else None
     files = _apply_exclude_paths(found.files, exclude, repo_root, report.excluded)
     results = _apply_baseline([*files, *found.messages], baseline_entries, report.excluded)
@@ -2445,6 +2471,8 @@ def _output_scan_results(
             payload["_exclude_paths"] = report.exclude_paths
         if not_scanned:
             payload["_not_scanned"] = not_scanned
+        if report is not None and report.history_cut_off is not None:
+            payload["_history_cut_off"] = report.history_cut_off
         # Files that could not be read (sable-ilbx) — a reader can tell an empty
         # `results` from an incomplete scan.
         if read_errors:
@@ -2469,6 +2497,8 @@ def _output_scan_results(
     caveats = [f"{len(suppressed)} hidden by exclusions"] if suppressed else []
     if not_scanned:
         caveats.append("excluded paths not scanned")
+    if report and report.history_cut_off is not None:
+        caveats.append("shallow clone: history cut off")
     caveat = f" ({', '.join(caveats)})" if caveats else ""
 
     if not kept_results:

@@ -6,6 +6,7 @@ import subprocess
 import tempfile
 
 from ..utils.git_diff import AddedDiffLine, AddedLineParser
+from ..utils.time_budget import TimeBudget
 from .git_diff_scan import readable_text
 from .regex_scanner import RegexScanner, ScanResult
 
@@ -40,9 +41,11 @@ LOG_PATCH = [
 ]
 
 
-def merged_binary_lines(repo_root: str, commit: str, file: str, git_opts: list[str] | None = None) -> list[AddedDiffLine]:
+def merged_binary_lines(
+    repo_root: str, commit: str, file: str, git_opts: list[str] | None = None, budget: TimeBudget | None = None,
+) -> list[AddedDiffLine]:
     """The lines of a binary file a merge wrote, which its combined diff does not show."""
-    content = subprocess.run(
+    content = (budget or TimeBudget()).run(
         ["git", *(git_opts or []), "cat-file", "blob", f"{commit}:{file}"], cwd=repo_root, capture_output=True, check=True,
     ).stdout.decode("utf-8", errors="replace")
     return [AddedDiffLine(file=file, line=i + 1, text=text, commit=commit) for i, text in enumerate(content.split("\n"))]
