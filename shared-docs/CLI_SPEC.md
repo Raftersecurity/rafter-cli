@@ -1292,9 +1292,11 @@ What it scans: a `git commit` or `git push` anywhere in the command gets the sta
 - A plain command, that is a list of literal `git add` and `git commit` calls with known options beside read-only programs such as `ls` or `echo`: the files it stages or commits, no others.
 - Any other command that could commit, such as one with `python3 x.py &&` in front, a variable, an alias, `xargs`, `eval`, `git merge` or `git pull`: every change to a tracked file, and the untracked files the command could add. Those are none when nothing in it adds files, the named paths when every `git add` in it is literal, and otherwise all of them. Ignored files count only with `git add -f`.
 
-A refusal of such a command says how to pass: stage and commit in one plain command of its own. When the command may commit in a directory only the shell can work out, the hook asks, or refuses where it cannot ask.
+When the command may commit in a directory only the shell can work out, the hook asks, or refuses where it cannot ask.
 
-Two things only the git pre-commit hook sees (`rafter agent install-hook`): content the same command writes first (`echo … > f && git add f && git commit`), which is not on disk yet, and files that a script or make target in the command adds or commits itself.
+**When the hook stops a harmless commit.** Of about 100,000 real agent commands, about 1% were stopped this way: 0.5% because the working tree held too much new data to scan in time, 0.5% because of a directory only the shell knew. What to do: stage and commit in one plain command of its own, `git add <files> && git commit -m <message>`, with file and directory names written out. If large untracked data is the cause, add it to `.gitignore`.
+
+Two things only the git pre-commit hook sees (`rafter agent install-hook`): content the same command writes first (`echo … > f && git add f && git commit`), which is not on disk yet, and what a script or make target in the command adds or commits itself. That includes `git add` followed by your own commit script (`git add -A && ./commit.sh`): the hook sees no `git commit` there, so it scans nothing. If you commit through a script, install the git hook.
 
 Files git calls binary are scanned too, by their readable parts: one NUL byte or a `-diff` attribute does not hide a key. The same goes for `rafter secrets --staged`, `--diff`, `--range` and `--history`, and for the git hooks.
 

@@ -184,7 +184,7 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Git hooks from the npm package
+      - name: Git hooks and agent hook from the npm package
         run: |
           DIR="$(cygpath "$RUNNER_TEMP")/npm dir"
           mkdir -p "$DIR"
@@ -192,12 +192,16 @@ jobs:
           (cd node && corepack enable && corepack prepare pnpm@10 --activate \
             && pnpm install --frozen-lockfile && pnpm run build && npm pack --pack-destination "$RUNNER_TEMP")
           npm install --prefix "$DIR" "$(cygpath -m "$RUNNER_TEMP")"/rafter-security-cli-*.tgz
-          scripts/test-git-hooks.sh "$DIR/node.exe" \
-            "$(cygpath -m "$DIR")/node_modules/@rafter-security/cli/dist/index.js"
+          for test in git-hooks agent-hook; do
+            scripts/test-$test.sh "$DIR/node.exe" \
+              "$(cygpath -m "$DIR")/node_modules/@rafter-security/cli/dist/index.js" || exit 1
+          done
 
-      - name: Git hooks from the Python package
+      - name: Git hooks and agent hook from the Python package
         run: |
           VENV="$(cygpath "$RUNNER_TEMP")/py dir"
           python -m venv "$(cygpath -w "$VENV")"
           "$VENV/Scripts/python.exe" -m pip install ./python
-          scripts/test-git-hooks.sh "$VENV/Scripts/rafter.exe"
+          for test in git-hooks agent-hook; do
+            scripts/test-$test.sh "$VENV/Scripts/rafter.exe" || exit 1
+          done
