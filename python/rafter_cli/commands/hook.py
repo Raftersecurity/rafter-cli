@@ -843,7 +843,7 @@ def pretool(
         end = max(start + _scan_budget_ms() / 1000 + 0.3, time.monotonic() + 0.5)
         with at_most(end - time.monotonic()):
             raw = _read_stdin()
-            if can_interrupt():
+            if can_interrupt() and len(raw) <= _LONG_INPUT:
                 decision = decide_pretool(raw, format)
             else:
                 decision = _decide_in_child(raw, format, end)
@@ -865,10 +865,15 @@ def pretool(
         pass  # the decision is written; exiting non-zero now would make the agent ignore it
 
 
+# Python looks for the alarm inside a long match, not between the many short ones of
+# a search. Up to here a search is over long before the limit.
+_LONG_INPUT = 5_000
+
+
 def _decide_in_child(raw: str, fmt: str, end: float) -> dict:
-    """``decide_pretool`` in a process of its own, stopped at ``end``. For Windows:
-    a thread could not answer in time, since a regular expression lets no other
-    thread run while it matches."""
+    """``decide_pretool`` in a process of its own, stopped at ``end``. For
+    Windows and for long inputs: a thread could not answer in time, since a regular
+    expression lets no other thread run while it matches."""
     left = end - time.monotonic()
     # The scans inside stop earlier, so that what they found is still reported.
     scan = max(0.1, left - _STARTUP_S - 0.3)

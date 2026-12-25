@@ -43,6 +43,13 @@ def test_a_command_too_long_to_check_in_time_is_refused_or_asked_about():
     assert "deny" not in _hook("echo hi")
 
 
+@pytest.mark.parametrize("command", ["git -c a" + "x" * 40_000 + " commit", "x; " + "\n" * 40_000, "x; a=" * 8_000], ids=["one long value", "newlines", "assignments"])
+def test_a_search_that_starts_over_and_over_is_stopped_too(command):
+    start = time.monotonic()
+    out = _hook(command, RAFTER_HOOK_SCAN_BUDGET_MS="2000")
+    assert time.monotonic() - start < 4 and ("not fully checked" in out or out.strip() == "{}"), out
+
+
 @pytest.mark.parametrize("command,budget,expected", [
     pytest.param("git status", 20_000, "{}", id="answered"),
     pytest.param("git push --force origin main", 20_000, "approval required", id="risky"),
