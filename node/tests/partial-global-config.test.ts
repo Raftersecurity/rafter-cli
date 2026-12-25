@@ -76,7 +76,7 @@ describe("partial global config (sable-3mik)", () => {
       scan: { plus_requires_approval: true, other: 1 },
       agent: {
         risk_level: "minimal", riskLevel: "aggressive", audit: { logLevel: "loud" }, newThing: { some_key: 1 },
-        components: { "my_Comp.x": { enabled: false }, "cursor.mcp": true },
+        components: { "my_comp.x": { enabled: false }, "cursor.mcp": true },
       },
     };
     fs.writeFileSync(file, JSON.stringify(config));
@@ -84,6 +84,7 @@ describe("partial global config (sable-3mik)", () => {
     expect(r.stderr).toContain('"agent.audit.logLevel" must be');
     cli(["agent", "config", "set", "scan.plus_requires_approval", "false"]);
     new ConfigManager(file).record(["agent", "components", "a.b"], { enabled: true });
+    expect(new ConfigManager(file).get("agent.components")).toEqual({ "my_comp.x": { enabled: false }, "a.b": { enabled: true } });
     expect(JSON.parse(fs.readFileSync(file, "utf-8"))).toEqual({
       version: "0.9",
       scan: { other: 1 },
