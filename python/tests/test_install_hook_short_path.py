@@ -117,6 +117,11 @@ def test_push_scans_what_is_pushed_not_what_is_checked_out(repo):
     add("k.txt", f"aws_key = {KEY}\n")
     assert push("own-root") == 1
 
+    # By URL, without what the remotes already have.
+    repo.git("push", "-q", "--no-verify", "origin", "own-root")
+    add("l", "l\n")
+    assert repo.git("push", "-q", f"{repo.dir}.git", "own-root:later").returncode == 0
+
     bare = f"{repo.dir}-bare.git"
     repo.git("clone", "-q", "--bare", str(repo.dir), bare)
     (Path(bare) / "hooks").mkdir(exist_ok=True)

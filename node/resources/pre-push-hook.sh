@@ -27,7 +27,9 @@ starts() {
 # Windows has neither notion in Git Bash.
 trusted() {
     case "$OSTYPE" in msys*|cygwin*) return 0 ;; esac
-    [ -n "$(PATH="$PATH:/usr/bin:/bin" find -L "$1" -prune \( -user 0 -o -user "$EUID" \) ! -perm -0002 2>/dev/null)" ]
+    # A symbolic link must be yours or root's too, not only the file it points to.
+    [ -n "$(PATH="$PATH:/usr/bin:/bin" find "$1" -prune \( -user 0 -o -user "$EUID" \) 2>/dev/null)" ] &&
+        [ -n "$(PATH="$PATH:/usr/bin:/bin" find -L "$1" -prune \( -user 0 -o -user "$EUID" \) ! -perm -0002 2>/dev/null)" ]
 }
 
 # Choose the rafter to run, before anything is scanned: once a scan has started,
@@ -119,7 +121,10 @@ BYPASS="   To bypass (NOT recommended): git push --no-verify"
 FOUND_SECRETS=0
 UNFINISHED=0
 
-REMOTE=$1
+# What the remote has, as far as earlier fetches know. A push to a URL has no
+# remote of its own, so there everything any remote has counts.
+KNOWN="--remotes=$1"
+git config --get "remote.$1.url" > /dev/null 2>&1 || KNOWN=--remotes
 
 # Set RANGE to what a ref sends: from the last commit the remote has to the
 # pushed one, whatever is checked out. Empty when there is nothing new. A branch
@@ -131,7 +136,7 @@ find_range() {
     # Unknown when someone else moved the remote branch: then only what earlier
     # fetches show the remote to have is left out.
     old=$(git rev-parse -q --verify "$2^{commit}" 2>/dev/null) || old=
-    commits=$(git rev-list --topo-order --reverse "$tip" --not ${old:+"$old"} --remotes="$REMOTE") || return 1
+    commits=$(git rev-list --topo-order --reverse "$tip" --not ${old:+"$old"} "$KNOWN") || return 1
     [ -n "$commits" ] || return 0
     first=${commits%%$'\n'*}
     old=$(git rev-parse -q --verify "$first^" 2>/dev/null) || old=$(git hash-object -t tree --stdin < /dev/null) || return 1

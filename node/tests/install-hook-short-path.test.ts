@@ -120,6 +120,16 @@ describe("git hooks without rafter or node on PATH", () => {
       git("push", "-q", "--no-verify", "origin", "main");
     });
 
+    it("by URL, without what the remotes already have", () => {
+      secret();
+      git("push", "-q", "--no-verify", "origin", "main");
+      git("checkout", "-qb", "later");
+      add("l", "l\n");
+      expect(git("push", "-q", `${repo}.git`, "later").status).toBe(0);
+      add("k2.txt", `aws_key = ${KEY}\n`);
+      expect(git("push", "-q", `${repo}.git`, "later").status).toBe(1);
+    });
+
     it("a branch that is not checked out, alone or with others", () => {
       git("checkout", "-qb", "a");
       secret();

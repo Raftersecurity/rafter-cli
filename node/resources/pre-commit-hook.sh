@@ -24,7 +24,9 @@ starts() {
 # Windows has neither notion in Git Bash.
 trusted() {
     case "$OSTYPE" in msys*|cygwin*) return 0 ;; esac
-    [ -n "$(PATH="$PATH:/usr/bin:/bin" find -L "$1" -prune \( -user 0 -o -user "$EUID" \) ! -perm -0002 2>/dev/null)" ]
+    # A symbolic link must be yours or root's too, not only the file it points to.
+    [ -n "$(PATH="$PATH:/usr/bin:/bin" find "$1" -prune \( -user 0 -o -user "$EUID" \) 2>/dev/null)" ] &&
+        [ -n "$(PATH="$PATH:/usr/bin:/bin" find -L "$1" -prune \( -user 0 -o -user "$EUID" \) ! -perm -0002 2>/dev/null)" ]
 }
 
 # Choose the rafter to run, before anything is scanned: once a scan has started,

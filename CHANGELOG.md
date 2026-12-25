@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The PreToolUse hook also scans the files a command stages itself before it commits. Both Node and Python.
 - A lone carriage return no longer hides the rest of its line from scans of git changes (Python).
 - Scans of git changes also read files git calls binary. Both Node and Python.
+- The git pre-push hook, on a push to a URL, does not scan commits a remote already has. Both Node and Python.
 - The PreToolUse hook answers within 5 seconds on any input: what it could not check in time needs approval. Both Node and Python.
 
 ## [0.13.1] - 2026-12-24
