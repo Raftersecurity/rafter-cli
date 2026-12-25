@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.13.2] - Unreleased
+
 ### Changed
 
 - `rafter agent install-hook` stores how to start rafter in the git hooks, so they also work where git runs with a short `PATH`. Run it again to update an existing hook. The hooks now say why they block: a secret, a scan that did not finish, or a rafter that could not start. A stored rafter that starts and then fails blocks the commit. Both Node and Python.
@@ -17,9 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Security
 
 - The git pre-push hook scans the commits being pushed, whatever is checked out, and works in a bare repository. Run `rafter agent install-hook --push` again to update it. Both Node and Python.
-- The PreToolUse hook scans what a command could commit before it runs: the files it stages itself, or every change it could commit when the hook cannot fully read the command. Both Node and Python.
-- Scans of git changes also read files git calls binary. Both Node and Python.
-- A lone carriage return no longer hides the rest of its line from scans of git changes (Python).
+- The PreToolUse hook scans what a command could commit before it runs: the files it stages itself, or every change it could commit when the hook cannot fully read the command. A refusal then says how to pass. Both Node and Python.
+- Scans of git changes read more files and lines as text. Both Node and Python.
 - The git pre-push hook, on a push to a URL, does not scan again what a remote with that URL already has. Both Node and Python.
 - The PreToolUse hook answers within 5 seconds on any input: what it could not check in time needs approval. Both Node and Python.
 
