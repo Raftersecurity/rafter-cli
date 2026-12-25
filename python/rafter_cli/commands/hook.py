@@ -107,7 +107,10 @@ def _read_stdin() -> str:
     result: list[str] = [""]
     def _reader() -> None:
         try:
-            result[0] = sys.stdin.read()
+            # Agents send UTF-8, whatever the locale says: on Windows text mode reads
+            # cp1252, and an input it cannot read must not end as an empty one.
+            raw = getattr(sys.stdin, "buffer", None)
+            result[0] = sys.stdin.read() if raw is None else raw.read().decode("utf-8", "replace")
         except Exception:
             pass
     # daemon=True: if stdin never closes, the abandoned reader thread does not

@@ -41,6 +41,7 @@ echo hello > new.txt
 ask 'git add -A && git commit -m x'; check "commit a clean file" "" "$WORK/input" "$@"
 echo "aws_key = $KEY" > new.txt
 check "commit a key" "AWS Access Key" "$WORK/input" "$@"
+ask 'echo Á; git add -A && git commit -m x'; check "commit a key, after a letter that is not ASCII" "AWS Access Key" "$WORK/input" "$@"
 ask 'f=new.txt; git add $f; git commit -m x'; check "commit a key, named by a variable" "To pass: " "$WORK/input" "$@"
 { printf '{"tool_name":"Bash","tool_input":{"command":"echo '; awk 'BEGIN { for (i = 0; i < 400000; i++) printf "a'\''b\\\" $x; git " }'; printf '"}}'; } > "$WORK/long"
 check "a command too long to check" "not fully checked" "$WORK/long" "$@"
