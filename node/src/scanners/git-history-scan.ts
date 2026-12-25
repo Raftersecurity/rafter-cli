@@ -101,8 +101,10 @@ export async function readAddedLines(
 export function createFindings(scanner: RegexScanner) {
   const byFile = new Map<string, Map<string, ScanResult["matches"][number]>>();
   return {
-    add(file: string, line: number, text: string, commit?: string): void {
+    /** `known` holds `file\0secret` for what is reported already, at whatever line. */
+    add(file: string, line: number, text: string, commit?: string, known?: Set<string>): void {
       for (const m of scanner.scanLine(readableText(text), line)) {
+        if (known?.has(`${file}\0${m.match}`)) continue;
         let found = byFile.get(file);
         if (!found) byFile.set(file, (found = new Map()));
         // The same secret re-added at the same place in a later commit is one finding.

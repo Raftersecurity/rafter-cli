@@ -28,10 +28,64 @@ export interface Range {
   ends?: [string, string];
   /** `a...b`, which compares from the merge base. */
   threeDot?: boolean;
+  /** Commits of the range not scanned, being on a remote's default branch already. */
+  onDefault?: { commits: number; refs: string[] };
 }
+
+/**
+ * `<remote>/HEAD` where set, else `<remote>/main` and `<remote>/master`. For the
+ * remote whose branch `from` names, else for every remote: in a fork, what the
+ * fork's main has is still new to upstream.
+ */
+function defaultBranches(git: (args: string[]) => string | null, from: string): string[] {
+  const remotes = (git(["remote"]) ?? "").split("\n").filter(Boolean);
+  const start = git(["rev-parse", "--symbolic-full-name", "--verify", "-q", from]) ?? "";
+  const named = remotes.filter((remote) => start.startsWith(`refs/remotes/${remote}/`));
+  return (named.length ? named : remotes).flatMap((remote) => {
+    const under = `refs/remotes/${remote}/`;
+    const exists = (ref: string) => git(["rev-parse", "--verify", "-q", `${ref}^{commit}`]) !== null;
+    const head = git(["symbolic-ref", "-q", `${under}HEAD`]);
+    return head && exists(head) ? [head] : [`${under}main`, `${under}master`].filter(exists);
+  });
+}
+
+/**
+ * Leave out of `found` what a default branch already has: merging it into a
+ * branch, or rebasing onto it, is not adding its history. A default branch that
+ * has the end too is kept in, or a push to it would scan nothing.
+ */
+function withoutDefaultBranches(cwd: string | undefined, found: Range, from: string, end: string): Range {
+  const git = (args: string[]) => {
+    try {
+      return execFileSync("git", [NO_REPLACE, ...args], { cwd, encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+    } catch {
+      return null;
+    }
+  };
+  const count = (revs: string[]) => Number(git(["rev-list", "--count", ...revs, "--"]));
+  const before = count(found.revs);
+  const revs = [...found.revs];
+  const refs: string[] = [];
+  let left = before;
+  for (const ref of defaultBranches(git, from)) {
+    if (git(["merge-base", "--is-ancestor", end, ref]) !== null) continue;
+    const now = count([...revs, `^${ref}`]);
+    if (now === left) continue;
+    revs.push(`^${ref}`);
+    refs.push(ref.replace(/^refs\/remotes\//, ""));
+    left = now;
+  }
+  return refs.length ? { ...found, revs, onDefault: { commits: before - left, refs } } : found;
+}
+
+/** What GitHub gives as the start of a push of a new branch or tag. */
+const ZEROS = /^(?:0{40}|0{64})$/;
 
 /** A range whose ends cannot be compared in this clone. */
 export class CutOffRange extends Error {}
+
+/** A range that starts at all zeros. */
+export class NewRefRange extends Error {}
 
 /** A range git cannot read. `status` is git's own exit code for that. */
 export class BadRange extends Error {
@@ -78,8 +132,16 @@ export function parseRange(cwd: string | undefined, range: string, excludes: str
     return { revs: [], diff: range };
   }
   // The empty tree, the start of a range that includes a first commit.
-  if (!start && !resolve(from, "tree")) throw new BadRange(`bad range: ${range}`);
-  return { revs: [start ? `${start}..${end}` : end, ...skip], tip: to, ends: [start ?? resolve(from, "tree")!, end], threeDot: range.includes("...") };
+  if (!start && !resolve(from, "tree")) {
+    if (ZEROS.test(from)) throw new NewRefRange(range);
+    throw new BadRange(`bad range: ${range}`);
+  }
+  const found: Range = {
+    revs: [start ? `${start}..${end}` : end, ...skip], tip: to, ends: [start ?? resolve(from, "tree")!, end], threeDot: range.includes("..."),
+  };
+  // A caller that says what to leave out, as the pre-push hook does, knows what
+  // its remote has; another remote's default branch says nothing about that.
+  return excludes.length ? found : withoutDefaultBranches(cwd, found, from, end);
 }
 
 function messageLines(label: string, message: string, commit?: string): AddedDiffLine[] {
@@ -132,6 +194,7 @@ export interface RangeScan {
   addedLines: number;
   /** Set in a shallow clone when the result cannot be exact. */
   cutOff?: { notScanned: string[]; comparedEnds: boolean };
+  onDefault?: Range["onDefault"];
 }
 
 /** The commits whose parents a shallow clone does not have. */
@@ -185,15 +248,17 @@ export async function scanGitRange(
     found.lines.forEach(addMessage);
   }
   if (range.tip) tagMessageLines(cwd, range.tip).forEach(addMessage);
-  // In place of the commits left out: what differs between the two ends.
+  // Whenever commits are left out, what differs between the two ends is scanned
+  // too, so that nothing the end still holds goes unread.
   let diffs = range.diff ? [range.diff] : null;
-  if (!diffs && notScanned.size && range.ends) {
+  if (!diffs && (notScanned.size || range.onDefault) && range.ends) {
     let [start] = range.ends;
     if (range.threeDot && git([NO_REPLACE, "cat-file", "-t", start]).trim() === "commit") {
       try {
         start = git([NO_REPLACE, "merge-base", start, range.ends[1]]).trim();
       } catch {
-        throw new CutOffRange("the two sides have no common commit in this clone, so they cannot be compared");
+        // With nothing shallow about it, comparing the two ends reads more, not less.
+        if (notScanned.size) throw new CutOffRange("the two sides have no common commit in this clone, so they cannot be compared");
       }
     }
     diffs = [start, range.ends[1]];
@@ -201,7 +266,11 @@ export async function scanGitRange(
   if (diffs) {
     const patch = git(["-c", "core.fsmonitor=false", "-c", "core.quotePath=false", "-c", "diff.relative=false", "diff", "-U0", "--no-color", "--no-ext-diff",
       "--no-textconv", "--text", ...DIFF_PREFIXES, ...diffs, "--"]);
-    parseUnifiedDiffAddedLines(patch).forEach(addFile);
+    const known = new Set(files.results().flatMap((r) => r.matches.map((m) => `${r.file}\0${m.match}`)));
+    for (const added of parseUnifiedDiffAddedLines(patch)) {
+      addedLines++;
+      files.add(path.join(repoRoot, added.file), added.line, added.text, undefined, known);
+    }
   }
   const found = files.results();
   const inMessages = messages.results().map((r) => ({ ...r, notAFile: true }));
@@ -212,6 +281,7 @@ export async function scanGitRange(
     messages: inMessages,
     commits,
     addedLines,
+    onDefault: range.onDefault,
     ...(inexact ? { cutOff: { notScanned: [...notScanned], comparedEnds: !!diffs } } : {}),
   };
 }

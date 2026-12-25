@@ -20,12 +20,13 @@ def is_agent_mode() -> bool:
     return _agent_mode
 
 
-def print_stderr(msg: str) -> None:
+def print_stderr(msg: str, soft_wrap: bool = False) -> None:
     """Print a message to stderr, rendering Rich markup when not in agent mode."""
     if _agent_mode:
         print(msg, file=sys.stderr)
     else:
-        _stderr_console.print(msg)
+        # Rich wraps at 80 columns when stderr is no terminal, unless told not to.
+        _stderr_console.print(msg, **({"soft_wrap": True} if soft_wrap else {}))
 
 
 def print_formatted(message: str, *, file=None) -> None:

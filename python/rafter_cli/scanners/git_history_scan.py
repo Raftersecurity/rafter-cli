@@ -101,8 +101,11 @@ class Findings:
         self._scanner = scanner
         self._by_file: dict[str, dict[tuple, object]] = {}
 
-    def add(self, file: str, line: int, text: str, commit: str | None = None) -> None:
+    def add(self, file: str, line: int, text: str, commit: str | None = None, known: set | None = None) -> None:
+        """``known`` holds ``(file, secret)`` for what is reported already, at whatever line."""
         for m in self._scanner.scan_line(readable_text(text), line):
+            if known and (file, m.match) in known:
+                continue
             found = self._by_file.setdefault(file, {})
             key = (m.line, m.column, m.match)
             # The same secret re-added at the same place in a later commit is one finding.

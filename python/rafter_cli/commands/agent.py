@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 import typer
+from rich import get_console
 from rich import print as rprint
 
 from .. import __version__
@@ -1825,6 +1826,8 @@ class EngineReport:
     ignore_file: str | None = None
     # A shallow clone: the commits of the range whose changes were not scanned.
     history_cut_off: list[str] | None = None
+    # Commits of the range left out as already on a remote's default branch.
+    on_default_branch: dict | None = None
 
     def with_exclusions(self, scan_cfg) -> "EngineReport":
         if scan_cfg is not None:
@@ -2141,7 +2144,7 @@ def _run_git_range_scan(
     messages, and the message of an annotated tag at the end. Patterns engine;
     git line scope is incompatible with betterleaks' whole-file ``dir`` scan.
     """
-    from ..scanners.git_range_scan import BadRange, CutOffRange, parse_range, scan_git_range
+    from ..scanners.git_range_scan import BadRange, CutOffRange, NewRefRange, parse_range, scan_git_range
 
     # git would parse a leading "-" as one of its own options, not a revision range.
     for value in [range_, *(excludes or [])]:
@@ -2160,6 +2163,13 @@ def _run_git_range_scan(
         bare = rev_parse("--is-bare-repository") == "true"
         repo_root = str(git_cwd or os.getcwd()) if bare else rev_parse("--show-toplevel")
         found = scan_git_range(repo_root, git_cwd, parse_range(git_cwd, range_, excludes), custom_patterns)
+    except NewRefRange:
+        print(
+            "Error: the start of the range is all zeros, which is what a new branch or tag has before it. "
+            "Use --range origin/<default>..HEAD, with your default branch for <default>.",
+            file=sys.stderr,
+        )
+        raise typer.Exit(code=2)
     except CutOffRange as exc:
         print(f"Error: shallow clone: {exc}. {_FETCH_ALL}", file=sys.stderr)
         raise typer.Exit(code=2)
@@ -2170,6 +2180,11 @@ def _run_git_range_scan(
         print(f"Error: secret scan could not run ({exc}); no scan was performed", file=sys.stderr)
         raise typer.Exit(code=2)
 
+    if found.on_default:
+        count, refs = found.on_default
+        report.on_default_branch = {"commits": count, "refs": refs}
+        if not quiet:
+            print(f"{count} commit(s) already on {', '.join(refs)} left out", file=sys.stderr)
     if not quiet:
         if found.commits == 0 and found.added_lines == 0:
             rprint(fmt.success(f"No commits in {range_}"), file=sys.stderr)
@@ -2189,7 +2204,7 @@ def _run_git_range_scan(
         print_stderr(fmt.warning(
             f"Shallow clone: history is cut off, so this scan of {range_} is not exact. {left_out}"
             f"Commits older than the range may count as part of it. {_FETCH_ALL}"
-        ))
+        ), soft_wrap=True)
     exclude = scan_cfg.exclude_paths if scan_cfg else None
     files = _apply_exclude_paths(found.files, exclude, repo_root, report.excluded)
     results = _apply_baseline([*files, *found.messages], baseline_entries, report.excluded)
@@ -2464,6 +2479,8 @@ def _output_scan_results(
             payload["_not_scanned"] = not_scanned
         if report is not None and report.history_cut_off is not None:
             payload["_history_cut_off"] = report.history_cut_off
+        if report is not None and report.on_default_branch is not None:
+            payload["_on_default_branch"] = report.on_default_branch
         # Files that could not be read (sable-ilbx) — a reader can tell an empty
         # `results` from an incomplete scan.
         if read_errors:
@@ -2490,6 +2507,9 @@ def _output_scan_results(
         caveats.append("excluded paths not scanned")
     if report and report.history_cut_off is not None:
         caveats.append("shallow clone: history cut off")
+    if report and report.on_default_branch:
+        left = report.on_default_branch
+        caveats.append(f"{left['commits']} commit(s) on {', '.join(left['refs'])} left out")
     caveat = f" ({', '.join(caveats)})" if caveats else ""
 
     if not kept_results:
@@ -2502,7 +2522,8 @@ def _output_scan_results(
                 rprint()
         elif not quiet:
             msg = f"No secrets detected{f' in {context}' if context else ''}{caveat}"
-            rprint(f"\n{fmt.success(msg)}")
+            # One line, as in Node, also when stdout is no terminal and Rich would wrap.
+            get_console().print(f"\n{fmt.success(msg)}", soft_wrap=True)
             rprint("This covers secrets only — it is not a code security review.\n")
         if exit_on_findings:
             raise typer.Exit(code=scan_exit_code)

@@ -2,7 +2,7 @@ import { Command } from "commander";
 import { RegexScanner, ScanResult } from "../../scanners/regex-scanner.js";
 import { scanAddedDiffLines } from "../../scanners/git-diff-scan.js";
 import { gitRepoRoot, scanGitHistory } from "../../scanners/git-history-scan.js";
-import { CutOffRange, parseRange, scanGitRange } from "../../scanners/git-range-scan.js";
+import { CutOffRange, NewRefRange, parseRange, scanGitRange } from "../../scanners/git-range-scan.js";
 import { parseUnifiedDiffAddedLines, gitDiffMaxBuffer, DIFF_PREFIXES } from "../../utils/git-diff.js";
 import { BetterleaksScanner } from "../../scanners/betterleaks.js";
 import { unionScanResults } from "../../scanners/union.js";
@@ -602,6 +602,7 @@ function outputScanResults(
       _exclude_paths?: string[];
       _not_scanned?: string[];
       _history_cut_off?: string[];
+      _on_default_branch?: { commits: number; refs: string[] };
       unreadable?: Array<{ file: string; error: string }>;
     } = {
       _note:
@@ -638,6 +639,9 @@ function outputScanResults(
     if (report?.historyCutOff) {
       out._history_cut_off = report.historyCutOff;
     }
+    if (report?.onDefaultBranch) {
+      out._on_default_branch = report.onDefaultBranch;
+    }
     // Files that could not be read (sable-ilbx) — a reader can tell an empty
     // `results` from an incomplete scan.
     if (readErrors.length > 0) {
@@ -665,6 +669,7 @@ function outputScanResults(
     ...(suppressed.length > 0 ? [`${suppressed.length} hidden by exclusions`] : []),
     ...(notScanned.length > 0 ? ["excluded paths not scanned"] : []),
     ...(report?.historyCutOff ? ["shallow clone: history cut off"] : []),
+    ...(report?.onDefaultBranch ? [`${report.onDefaultBranch.commits} commit(s) on ${report.onDefaultBranch.refs.join(", ")} left out`] : []),
   ];
   const caveat = caveats.length > 0 ? ` (${caveats.join(", ")})` : "";
 
@@ -796,7 +801,12 @@ async function scanRangeFiles(
     repoRoot = revParse("--is-bare-repository") === "true" ? cwd ?? process.cwd() : revParse("--show-toplevel");
     found = await scanGitRange(repoRoot, cwd, parseRange(cwd, range, opts.rangeExclude), scanCfg?.customPatterns);
   } catch (error: any) {
-    if (error instanceof CutOffRange) {
+    if (error instanceof NewRefRange) {
+      console.error(
+        "Error: the start of the range is all zeros, which is what a new branch or tag has before it. " +
+        "Use --range origin/<default>..HEAD, with your default branch for <default>.",
+      );
+    } else if (error instanceof CutOffRange) {
       console.error(`Error: shallow clone: ${error.message}. ${FETCH_ALL}`);
     } else if (error.status === 128 || error.status === 129) {
       console.error("Error: Not in a git repository or invalid ref" + shallowHint(cwd));
@@ -806,6 +816,11 @@ async function scanRangeFiles(
     process.exit(2);
   }
 
+  const left = found.onDefault;
+  if (left) {
+    report.onDefaultBranch = left;
+    if (!opts.quiet) console.error(`${left.commits} commit(s) already on ${left.refs.join(", ")} left out`);
+  }
   if (!opts.quiet) {
     console.error(found.commits === 0 && found.addedLines === 0
       ? fmt.success(`No commits in ${range}`)
@@ -978,6 +993,8 @@ export interface EngineReport {
   reason?: string;
   /** A shallow clone: the commits of the range whose changes were not scanned. */
   historyCutOff?: string[];
+  /** Commits of the range left out as already on a remote's default branch. */
+  onDefaultBranch?: { commits: number; refs: string[] };
 }
 
 /**

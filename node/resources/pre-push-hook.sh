@@ -150,6 +150,9 @@ find_range() {
     old=$(git rev-parse -q --verify "$2^{commit}" 2>/dev/null) || old=
     EXCLUDE=()
     if [ -n "$CAN_EXCLUDE" ]; then
+        # Always one, matching nothing: it tells rafter that the hook says what
+        # the remote has, so that no other remote's default branch is left out.
+        EXCLUDE+=(--range-exclude refs/rafter/hook)
         for known in ${KNOWN[@]+"${KNOWN[@]}"}; do
             EXCLUDE+=(--range-exclude "refs/remotes/${known#--remotes=}")
         done

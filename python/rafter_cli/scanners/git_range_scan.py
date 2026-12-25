@@ -33,6 +33,61 @@ class Range:
     ends: tuple[str, str] | None = None
     # `a...b`, which compares from the merge base.
     three_dot: bool = False
+    # Commits of the range not scanned, being on a remote's default branch already: (how many, refs).
+    on_default: tuple[int, list[str]] | None = None
+
+
+def _default_branches(git, start: str) -> list[str]:
+    """``<remote>/HEAD`` where set, else ``<remote>/main`` and ``<remote>/master``. For
+    the remote whose branch ``start`` names, else for every remote: in a fork, what
+    the fork's main has is still new to upstream."""
+    def exists(ref: str) -> bool:
+        return git("rev-parse", "--verify", "-q", f"{ref}^{{commit}}") is not None
+
+    found: list[str] = []
+    remotes = [r for r in (git("remote") or "").split("\n") if r]
+    full = git("rev-parse", "--symbolic-full-name", "--verify", "-q", start) or ""
+    for remote in [r for r in remotes if full.startswith(f"refs/remotes/{r}/")] or remotes:
+        under = f"refs/remotes/{remote}/"
+        head = git("symbolic-ref", "-q", f"{under}HEAD")
+        found += [head] if head and exists(head) else [r for r in (f"{under}main", f"{under}master") if exists(r)]
+    return found
+
+
+def _without_default_branches(cwd: str | None, found: Range, start: str, end: str) -> Range:
+    """Leave out of ``found`` what a default branch already has: merging it into a
+    branch, or rebasing onto it, is not adding its history. A default branch that
+    has the end too is kept in, or a push to it would scan nothing."""
+    def git(*args: str) -> str | None:
+        r = subprocess.run(["git", _NO_REPLACE, *args], cwd=cwd, capture_output=True)
+        return decode_patch(r.stdout, "surrogateescape").strip() if r.returncode == 0 else None
+
+    def count(revs: list[str]) -> int:
+        return int(git("rev-list", "--count", *revs, "--") or 0)
+
+    before = left = count(found.revs)
+    revs = list(found.revs)
+    refs: list[str] = []
+    for ref in _default_branches(git, start):
+        if git("merge-base", "--is-ancestor", end, ref) is not None:
+            continue
+        now = count([*revs, f"^{ref}"])
+        if now == left:
+            continue
+        revs.append(f"^{ref}")
+        refs.append(ref.removeprefix("refs/remotes/"))
+        left = now
+    if refs:
+        found.revs, found.on_default = revs, (before - left, refs)
+    return found
+
+
+# What GitHub gives as the start of a push of a new branch or tag.
+_ZEROS = re.compile(r"(?:0{40}|0{64})")
+
+
+class NewRefRange(Exception):
+    """A range that starts at all zeros."""
 
 
 class CutOffRange(Exception):
@@ -80,9 +135,14 @@ def parse_range(cwd: str | None, range_: str, excludes: list[str] | None = None)
         return Range(diff=range_)
     # The empty tree, the start of a range that includes a first commit.
     if not start and not resolve(from_, "tree"):
+        if _ZEROS.fullmatch(from_):
+            raise NewRefRange(range_)
         raise BadRange(f"bad range: {range_}")
-    return Range(revs=[f"{start}..{end}" if start else end, *skip], tip=to,
-                 ends=(start or resolve(from_, "tree"), end), three_dot="..." in range_)
+    found = Range(revs=[f"{start}..{end}" if start else end, *skip], tip=to,
+                  ends=(start or resolve(from_, "tree"), end), three_dot="..." in range_)
+    # A caller that says what to leave out, as the pre-push hook does, knows what
+    # its remote has; another remote's default branch says nothing about that.
+    return found if excludes else _without_default_branches(cwd, found, from_, end)
 
 
 def _message_lines(label: str, message: str, commit: str | None = None) -> list[AddedDiffLine]:
@@ -135,6 +195,7 @@ class RangeScan:
     added_lines: int
     # Set in a shallow clone when the result cannot be exact: (commits not scanned, ends compared).
     cut_off: tuple[list[str], bool] | None = None
+    on_default: tuple[int, list[str]] | None = None
 
 
 def _shallow_boundary(cwd: str | None, git) -> set[str]:
@@ -195,21 +256,26 @@ def scan_git_range(repo_root: str, cwd: str | None, range_: Range, custom_patter
     if range_.tip:
         for line in tag_message_lines(cwd, range_.tip):
             add_message(line)
-    # In place of the commits left out: what differs between the two ends.
+    # Whenever commits are left out, what differs between the two ends is scanned
+    # too, so that nothing the end still holds goes unread.
     diffs = [range_.diff] if range_.diff else None
-    if not diffs and not_scanned and range_.ends:
+    if not diffs and (not_scanned or range_.on_default) and range_.ends:
         start, end = range_.ends
         if range_.three_dot and git([_NO_REPLACE, "cat-file", "-t", start]).strip() == "commit":
             try:
                 start = git([_NO_REPLACE, "merge-base", start, end]).strip()
             except subprocess.CalledProcessError:
-                raise CutOffRange("the two sides have no common commit in this clone, so they cannot be compared") from None
+                # With nothing shallow about it, comparing the two ends reads more, not less.
+                if not_scanned:
+                    raise CutOffRange("the two sides have no common commit in this clone, so they cannot be compared") from None
         diffs = [start, end]
     if diffs:
         patch = git(["-c", "core.fsmonitor=false", "-c", "core.quotePath=false", "-c", "diff.relative=false", "diff", "-U0", "--no-color", "--no-ext-diff",
                      "--no-textconv", "--text", *DIFF_PREFIXES, *diffs, "--"])
+        known = {(r.file, m.match) for r in files.results() for m in r.matches}
         for added in parse_unified_diff_added_lines(patch):
-            add_file(added)
+            added_lines += 1
+            files.add(os.path.join(repo_root, added.file), added.line, added.text, None, known)
     in_messages = messages.results()
     for r in in_messages:
         r.not_a_file = True
@@ -219,4 +285,5 @@ def scan_git_range(repo_root: str, cwd: str | None, range_: Range, custom_patter
     return RangeScan(
         files=found, messages=in_messages, commits=commits, added_lines=added_lines,
         cut_off=(list(not_scanned), bool(diffs)) if inexact else None,
+        on_default=range_.on_default,
     )

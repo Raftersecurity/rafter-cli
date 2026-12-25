@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Scans of git changes read file paths the same way whatever `diff.noprefix` or `diff.mnemonicPrefix` say, and read names with accents, quotes or tabs as they are, so exclusions match them. Both Node and Python.
 - The PreToolUse hook's time limit also covers the files a merge wrote and tag messages. Both Node and Python.
 - An unknown key in any section or list entry of `.rafter.yml` now gets a warning on stderr, with a suggestion when a known key is close or belongs in another section: `Unknown policy key "scan.exclude_path" — the rafter CLI ignores it. Did you mean "scan.exclude_paths"?`. Only unknown top-level and `docs` keys were reported before. Each policy warning prints once per run, and the agent hooks leave unknown keys out. Results and exit codes are the same. Both Node and Python.
+- `rafter secrets --range` scans the lines each commit in the range adds, not the difference between its two ends, and names the commit in each finding (`commit` in JSON). New `--range-exclude` leaves out commits reachable from a revision or ref prefix. `--diff` is unchanged. Commits a remote's default branch already has are left out, apart from what differs between the two ends, and the output says how many. In a shallow clone, where the result cannot be exact, it warns and says to fetch the full history. Run `rafter agent install-hook --push` again to update the pre-push hook. Both Node and Python.
 
 ### Fixed
 
