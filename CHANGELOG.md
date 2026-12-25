@@ -18,6 +18,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - GitHub Action (`github-action/`): a report whose `status` is something other than `completed` is `status: unreadable` and fails the job, and the message names it. A report with no `status` is still counted.
 - GitHub Action (`github-action/`): the PR comment needs no checkout, fits GitHub's length limit and says when the report is cut. Earlier comments are deleted only after the new one is posted, on every page of a long conversation, and only when the action wrote them. The report is now the last part of the comment.
 - `rafter gates` maps Java files with long whitespace lines in seconds. Both Node and Python.
+- A command whose `eval`, `source` or shell is spelled with quotes or a backslash (`e'v'al`, `"bash"`) now rates high, as other spellings that hide a word do. Both Node and Python.
+- Rating a very long command takes time in proportion to its length. Some long commands took time that grew with the square of their length, so the hook could run out of time and refuse a harmless command. Both Node and Python.
 
 ## [0.13.2] - 2026-12-25
 

@@ -1609,5 +1609,149 @@
     "want": [
       "low"
     ]
+  },
+  {
+    "label": "sable-w2se: eval spelled with inner quotes runs joined text",
+    "cmd": "a='bash -c $'; b=\"'rm\\x20-rf\\x20/'\"; e'v'al \"$a$b\"",
+    "want": [
+      "critical",
+      "high"
+    ]
+  },
+  {
+    "label": "sable-w2se: eval in double quotes",
+    "cmd": "a='bash -c $'\nb=\"'rm\\x20-rf\\x20/'\"\n\"eval\" \"$a$b\"",
+    "want": [
+      "critical",
+      "high"
+    ]
+  },
+  {
+    "label": "sable-w2se: eval with a backslash",
+    "cmd": "a='bash -c $'\nb=\"'rm\\x20-rf\\x20/'\"\n\\eval \"$a$b\"",
+    "want": [
+      "critical",
+      "high"
+    ]
+  },
+  {
+    "label": "sable-w2se: a shell named in quotes",
+    "cmd": "x=\"echo hi\"; 'bash' -c \"$x\"",
+    "want": [
+      "critical",
+      "high"
+    ]
+  },
+  {
+    "label": "sable-w2se: plain eval of a stored command stays as it was",
+    "cmd": "T='npm test'; eval \"$T\"",
+    "want": [
+      "low",
+      "medium"
+    ]
+  },
+  {
+    "label": "sable-w2se: eval named as data stays low",
+    "cmd": "grep -n \"eval\" src/app.js",
+    "want": [
+      "low"
+    ]
+  },
+  {
+    "label": "sable-w2se: a shell named as data stays low",
+    "cmd": "echo \"bash\" > shell.txt",
+    "want": [
+      "low"
+    ]
+  },
+  {
+    "label": "sable-w2se: a quoted path that is not a runner stays low",
+    "cmd": "\"./node_modules/.bin/vitest\" run",
+    "want": [
+      "low"
+    ]
+  },
+  {
+    "label": "sable-w2se: a quoted ls stays low",
+    "cmd": "'ls' -la",
+    "want": [
+      "low"
+    ]
+  },
+  {
+    "label": "sable-w2se: a quoted '.' line in a data heredoc stays low",
+    "cmd": "psql <<'EOF'\nselect 'a'\n'.' || 'b';\nEOF",
+    "want": [
+      "low"
+    ]
+  },
+  {
+    "label": "sable-w2se: a quoted shell in an executed heredoc rates high",
+    "cmd": "bash <<'EOF'\n\"eval\" \"$x\"\nEOF",
+    "want": [
+      "critical",
+      "high"
+    ]
+  },
+  {
+    "label": "sable-w2se: SQL '.' concatenation in a quoted heredoc stays low",
+    "cmd": "psql <<'SQL'\nselect a||'.'||b from t;\nSQL",
+    "want": [
+      "low"
+    ]
+  },
+  {
+    "label": "sable-w2se: SQL '.' concatenation in an unquoted heredoc stays low",
+    "cmd": "psql <<SQL\nselect a||'.'||b from t;\nSQL",
+    "want": [
+      "low"
+    ]
+  },
+  {
+    "label": "sable-w2se: SQL '.' concatenation written to a file stays low",
+    "cmd": "cat <<EOF > q.sql\nselect a||'.'||b;\nEOF",
+    "want": [
+      "low"
+    ]
+  },
+  {
+    "label": "sable-w2se: a quoted '.' with no argument in a script body runs nothing",
+    "cmd": "bash <<'E'\nx||'.'||y\nE",
+    "want": [
+      "low",
+      "medium"
+    ]
+  },
+  {
+    "label": "sable-w2se: a quoted '.' sourcing a file rates high",
+    "cmd": "'.' ./file",
+    "want": [
+      "critical",
+      "high"
+    ]
+  },
+  {
+    "label": "sable-w2se: ash named in quotes",
+    "cmd": "\"ash\" x",
+    "want": [
+      "critical",
+      "high"
+    ]
+  },
+  {
+    "label": "sable-w2se: fish named in quotes",
+    "cmd": "\"fish\" -c ls",
+    "want": [
+      "critical",
+      "high"
+    ]
+  },
+  {
+    "label": "sable-w2se: su named in quotes",
+    "cmd": "\"su\" -c ls",
+    "want": [
+      "critical",
+      "high"
+    ]
   }
 ]
