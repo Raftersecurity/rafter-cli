@@ -12,6 +12,8 @@ export interface AddedDiffLine {
   line: number;
   /** Line content without the leading '+'. */
   text: string;
+  /** The commit that added it, when the patch is a log with "commit <sha>" lines. */
+  commit?: string;
 }
 
 /**
@@ -28,6 +30,9 @@ export function gitDiffMaxBuffer(): number {
 
 const HUNK_HEADER_RE = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/;
 const NO_NEWLINE_RE = /^\\ No newline at end of file$/;
+/** A merge's combined diff: one more "@" than it has parents. */
+const COMBINED_HUNK_RE = /^(@{3,}) (?:-\d+(?:,\d+)? )+\+(\d+)(?:,\d+)? @{3,}/;
+const COMMIT_RE = /^commit ([0-9a-f]{40,64})$/;
 
 /**
  * Strip the `b/` prefix git adds to paths in `+++ b/path` headers.
@@ -44,8 +49,12 @@ export function normalizeDiffPath(raw: string): string {
  * and deletions (leading '-') are ignored. Modifications appear as `-` then `+`;
  * only the `+` side is returned.
  */
-export function parseUnifiedDiffAddedLines(patch: string, budget = new TimeBudget()): AddedDiffLine[] {
-  const feed = createAddedLineParser();
+export function parseUnifiedDiffAddedLines(
+  patch: string,
+  budget = new TimeBudget(),
+  onMergedBinary?: (commit: string, file: string) => void,
+): AddedDiffLine[] {
+  const feed = createAddedLineParser(onMergedBinary);
   const results: AddedDiffLine[] = [];
   let n = 0;
   for (const rawLine of patch.split(/\r?\n/)) {
@@ -60,18 +69,37 @@ export function parseUnifiedDiffAddedLines(patch: string, budget = new TimeBudge
  * The same parser, one line at a time, for diffs too large to hold in memory
  * (`git log -p` over a whole history). Returns the added line, or null.
  * Lines must arrive without their trailing newline.
+ *
+ * In a merge's combined diff (`--cc`) a line counts as added when no parent has
+ * it. git shows a binary file there as "differ" even with `--text`, so
+ * `onMergedBinary` gets its name.
  */
-export function createAddedLineParser(): (rawLine: string) => AddedDiffLine | null {
+export function createAddedLineParser(
+  onMergedBinary?: (commit: string, file: string) => void,
+): (rawLine: string) => AddedDiffLine | null {
   let currentFile: string | null = null;
   let newLine = 0;
+  let commit: string | undefined;
+  let parents = 1;
+  let combinedPath: string | null = null;
 
   return (rawLine: string): AddedDiffLine | null => {
     if (NO_NEWLINE_RE.test(rawLine)) return null;
 
-    if (rawLine.startsWith("diff --git ")) {
+    const header = COMMIT_RE.exec(rawLine);
+    const combined = /^diff --(?:cc|combined) (.*)$/.exec(rawLine);
+    if (header || combined || rawLine.startsWith("diff --git ")) {
+      if (header) commit = header[1];
+      combinedPath = combined ? combined[1] : null;
+      parents = 1;
       currentFile = null;
       newLine = 0;
       return null;
+    }
+
+    if (combinedPath !== null && newLine <= 0) {
+      if (rawLine.startsWith("deleted file mode ")) combinedPath = null;
+      else if (rawLine === "Binary files differ") onMergedBinary?.(commit ?? "", combinedPath);
     }
 
     if (rawLine.startsWith("Binary files ") && rawLine.endsWith(" differ")) {
@@ -105,13 +133,28 @@ export function createAddedLineParser(): (rawLine: string) => AddedDiffLine | nu
       return null;
     }
 
+    const mergeHunk = COMBINED_HUNK_RE.exec(rawLine);
+    if (mergeHunk) {
+      parents = mergeHunk[1].length - 1;
+      newLine = parseInt(mergeHunk[2], 10);
+      return null;
+    }
+
     if (!currentFile || newLine <= 0) return null;
+
+    if (parents > 1) {
+      // One column per parent. A "-" marks a line the result does not have.
+      const columns = rawLine.slice(0, parents);
+      if (columns.includes("-")) return null;
+      const at = newLine++;
+      return columns === "+".repeat(parents) ? { file: currentFile, line: at, text: rawLine.slice(parents), commit } : null;
+    }
 
     // Any '+' line here is added content (real headers were consumed above
     // while newLine <= 0). Do NOT exclude '+++...': an added line whose content
     // starts with '++' would otherwise be dropped, missing a secret.
     if (rawLine.startsWith("+")) {
-      return { file: currentFile, line: newLine++, text: rawLine.slice(1) };
+      return { file: currentFile, line: newLine++, text: rawLine.slice(1), commit };
     }
 
     if (rawLine.startsWith(" ")) {

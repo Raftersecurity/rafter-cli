@@ -1,0 +1,233 @@
+"""A range is scanned commit by commit: a key added and removed again inside it
+is still pushed (sable-218j).
+Twin of node/tests/secrets-range-commits.test.ts.
+"""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import site
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX sh hook")
+
+# Assembled at runtime so this file holds no key-shaped literal.
+KEY = "AKIA" + "IOSFODNN7ABCDEFG"
+PRE_PUSH = Path(__file__).resolve().parents[1] / "rafter_cli" / "resources" / "pre-push-hook.sh"
+_USER_BASE = site.getuserbase()
+
+
+class Repo:
+    def __init__(self, top: Path) -> None:
+        self.top, self.dir = top, top / "repo"
+        self.dir.mkdir()
+        (top / "bin").mkdir()
+        shim = top / "bin" / "rafter"
+        shim.write_text(f"#!/bin/sh\nexec '{sys.executable}' -m rafter_cli \"$@\"\n")
+        shim.chmod(0o755)
+        self.env = {
+            **os.environ, "HOME": str(top), "XDG_CONFIG_HOME": str(top / ".config"), "GIT_CONFIG_NOSYSTEM": "1",
+            "PYTHONUSERBASE": _USER_BASE, "RAFTER_DISABLE_AUTO_UPDATE": "1",
+            "PATH": f"{top / 'bin'}{os.pathsep}{os.environ['PATH']}",
+            "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t",
+        }
+        self.git("init", "-q", "-b", "main")
+        self.write("f.txt", "a\nb\n")
+        self.base = self.commit("base")
+
+    def git(self, *args: str) -> str:
+        return subprocess.run(
+            ["git", *args], cwd=self.dir, env=self.env, check=True, capture_output=True, text=True,
+            stdin=subprocess.DEVNULL,
+        ).stdout.strip()
+
+    def write(self, file: str, content: str) -> None:
+        (self.dir / file).parent.mkdir(parents=True, exist_ok=True)
+        (self.dir / file).write_text(content)
+
+    def remove(self, file: str) -> None:
+        (self.dir / file).unlink()
+
+    def commit(self, message: str) -> str:
+        self.git("add", "-A")
+        self.git("commit", "-qm", message)
+        return self.git("rev-parse", "HEAD")
+
+    def rafter(self, *args: str, stdin: str = "") -> subprocess.CompletedProcess:
+        return subprocess.run(
+            [sys.executable, "-m", "rafter_cli", *args], cwd=self.dir, env=self.env, input=stdin,
+            capture_output=True, text=True, timeout=60,
+        )
+
+    def scan(self, range_: str, *more: str):
+        r = self.rafter("secrets", "--range", range_, "--engine", "patterns", "--json", *more)
+        data = json.loads(r.stdout) if r.stdout else {}
+        return r.returncode, [os.path.basename(x["file"]) for x in data.get("results", [])], data
+
+    def origin(self) -> None:
+        self.git("init", "-q", "--bare", str(self.top / "o.git"))
+        self.git("remote", "add", "origin", str(self.top / "o.git"))
+        self.git("push", "-q", "origin", "main")
+
+    def add_then_remove(self, file: str) -> str:
+        self.write(file, f'k = "{KEY}"\n')
+        added = self.commit("add")
+        self.remove(file)
+        self.commit("remove")
+        return added
+
+    def resolved(self, content: str) -> str:
+        """A merge whose conflict resolution writes ``content``, which neither side has."""
+        self.git("checkout", "-qb", "side")
+        self.write("f.txt", "a\nside\n")
+        self.commit("side")
+        self.git("checkout", "-q", "main")
+        self.write("f.txt", "a\nmain\n")
+        self.commit("main")
+        with pytest.raises(subprocess.CalledProcessError):
+            self.git("merge", "-q", "side")
+        self.write("f.txt", content)
+        return self.commit("merge")
+
+
+@pytest.fixture
+def repo(tmp_path):
+    return Repo(tmp_path)
+
+
+def test_finds_a_key_added_and_then_deleted_and_names_the_commit(repo):
+    added = repo.add_then_remove("gone.py")
+    code, files, data = repo.scan(f"{repo.base}..HEAD")
+    assert (code, files) == (1, ["gone.py"])
+    match = data["results"][0]["matches"][0]
+    assert (match["line"], match["commit"]) == (1, added)
+    text = repo.rafter("secrets", "--range", f"{repo.base}..HEAD", "--engine", "patterns")
+    assert f"added by commit {added[:12]}" in text.stdout
+
+
+def test_three_dots_and_a_first_commit(repo):
+    repo.add_then_remove("gone.py")
+    repo.git("config", "log.showRoot", "false")
+    assert repo.scan(f"{repo.base}...HEAD")[0] == 1
+    empty = repo.git("hash-object", "-t", "tree", "--stdin")
+    assert repo.scan(f"{empty}..HEAD")[0] == 1
+
+
+def test_finds_a_key_on_a_side_branch_merged_inside_the_range(repo):
+    repo.git("checkout", "-qb", "side")
+    repo.add_then_remove("s.py")
+    repo.git("checkout", "-q", "main")
+    repo.write("m.txt", "m\n")
+    repo.commit("main")
+    repo.git("merge", "-q", "--no-edit", "side")
+    assert repo.scan(f"{repo.base}..HEAD")[1] == ["s.py"]
+
+
+def test_finds_a_key_only_a_merge_resolution_held(repo):
+    merge = repo.resolved(f'a\nmain\nk = "{KEY}"\nside\n')
+    repo.write("f.txt", "a\n")
+    repo.commit("remove")
+    code, _, data = repo.scan(f"{repo.base}..HEAD")
+    assert code == 1
+    match = data["results"][0]["matches"][0]
+    assert (match["line"], match["commit"]) == (3, merge)
+    assert repo.rafter("secrets", "--history", "--engine", "patterns", "--quiet").returncode == 1
+
+
+def test_finds_it_when_the_resolved_file_is_binary(repo):
+    repo.resolved(f'a\0\nk = "{KEY}"\n')
+    repo.write("f.txt", "a\n")
+    repo.commit("remove")
+    assert repo.scan(f"{repo.base}..HEAD")[1] == ["f.txt"]
+
+
+def test_clean_for_an_ordinary_merge_and_a_key_from_before_the_range(repo):
+    repo.write("old.py", f'k = "{KEY}"\n')
+    start = repo.commit("old key")
+    repo.remove("old.py")
+    repo.commit("remove")
+    repo.resolved("a\nmain\nside\n")
+    assert repo.scan(f"{start}..HEAD")[0] == 0
+
+
+def test_range_exclude(repo):
+    repo.git("checkout", "-qb", "published")
+    repo.add_then_remove("p.py")
+    repo.git("update-ref", "refs/remotes/origin/published", "HEAD")
+    repo.git("checkout", "-q", "main")
+    repo.write("m.txt", "m\n")
+    repo.commit("main")
+    repo.git("merge", "-q", "--no-edit", "published")
+    assert repo.scan(f"{repo.base}..HEAD")[0] == 1
+    assert repo.scan(f"{repo.base}..HEAD", "--range-exclude", "refs/remotes/origin")[0] == 0
+    assert repo.scan(f"{repo.base}..HEAD", "--range-exclude", "published")[0] == 0
+    assert repo.rafter("secrets", "--range-exclude", "published").returncode == 2
+
+
+def test_exclusions_stay_per_file_with_counts(repo):
+    repo.write(".rafter.yml", "scan:\n  exclude_paths: [fixtures]\n")
+    repo.write(".rafterignore", "ignored.py\n")
+    for file in ("fixtures/a.py", "ignored.py", "kept.py"):
+        repo.write(file, f'k = "{KEY}"\n')
+    repo.commit("add")
+    _, files, data = repo.scan(f"{repo.base}..HEAD")
+    assert files == ["kept.py"]
+    assert sorted(s["source"] for s in data["_suppressed"]) == [".rafterignore", "scan.exclude_paths"]
+
+
+def test_a_single_revision_includes_uncommitted_changes(repo):
+    repo.write("f.txt", f'k = "{KEY}"\n')
+    assert repo.scan("HEAD")[0] == 1
+
+
+def test_diff_stays_a_net_diff(repo):
+    repo.add_then_remove("gone.py")
+    assert repo.rafter("secrets", "--diff", repo.base, "--engine", "patterns", "--quiet").returncode == 0
+
+
+def test_pretool_denies_a_push_of_a_key_only_a_merge_held(repo):
+    repo.origin()
+    repo.resolved(f'a\nk = "{KEY}"\n')
+    repo.write("f.txt", "a\n")
+    repo.commit("remove")
+    payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": "git push origin main"}, "cwd": str(repo.dir)})
+    assert '"deny"' in repo.rafter("hook", "pretool", stdin=payload).stdout
+
+
+def _with_hook(repo):
+    repo.origin()
+    hook = repo.dir / ".git" / "hooks" / "pre-push"
+    shutil.copy(PRE_PUSH, hook)
+    hook.chmod(0o755)
+
+
+def _push(repo, ref):
+    return subprocess.run(
+        ["git", "push", "-q", "origin", ref], cwd=repo.dir, env=repo.env, capture_output=True, text=True,
+        stdin=subprocess.DEVNULL, timeout=60,
+    )
+
+
+def test_pre_push_blocks_a_key_added_and_deleted(repo):
+    _with_hook(repo)
+    repo.add_then_remove("gone.py")
+    assert _push(repo, "main").returncode != 0
+
+
+def test_pre_push_lets_a_published_key_merged_into_a_new_branch_pass(repo):
+    _with_hook(repo)
+    repo.git("checkout", "-qb", "feature")
+    repo.write("feature.txt", "x\n")
+    repo.commit("feature")
+    repo.git("checkout", "-q", "main")
+    repo.add_then_remove("p.py")
+    repo.git("push", "-q", "--no-verify", "origin", "main")
+    repo.git("checkout", "-q", "feature")
+    repo.git("merge", "-q", "--no-edit", "main")
+    p = _push(repo, "feature")
+    assert p.returncode == 0, p.stdout + p.stderr

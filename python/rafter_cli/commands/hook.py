@@ -411,10 +411,9 @@ def _scan_unpushed_commits(revisions: list[str], cwd: str | None = None, git_opt
     revs = [r for r in revisions if r.startswith("--") or _resolves_to_commit(r, cwd, opts)]
     if not revs:
         return {"kind": "unpushed", "secrets_found": False, "count": 0, "files": 0, "findings": [], "repo_root": cwd}
-    return _scan_git_patch("unpushed", [
-        "git", *opts, "-c", "core.quotePath=false", "-c", "core.fsmonitor=false", "log", "-p", "-U0", "--no-color", "--no-ext-diff",
-        "--no-textconv", "--text", "--format=", *revs, "--not", "--remotes",
-    ], cwd, opts)
+    from ..scanners.git_history_scan import LOG_CONFIG, LOG_PATCH
+
+    return _scan_git_patch("unpushed", ["git", *opts, *LOG_CONFIG, *LOG_PATCH, *revs, "--not", "--remotes"], cwd, opts)
 
 
 def _resolves_to_commit(rev: str, cwd: str, git_opts: list[str]) -> bool:
@@ -568,7 +567,12 @@ def _scan_patch(kind: str, read_patch, cwd: str, git_opts: list[str]) -> dict:
         from ..core.custom_patterns import apply_suppressions
         from .agent import _apply_exclude_paths
 
-        added = parse_unified_diff_added_lines(output, _scan_budget)
+        from ..scanners.git_history_scan import merged_binary_lines
+
+        binaries: list[tuple[str, str]] = []
+        added = parse_unified_diff_added_lines(output, _scan_budget, lambda c, f: binaries.append((c, f)))
+        for commit, file in binaries:
+            added.extend(merged_binary_lines(repo_root, commit, file, git_opts))
         if not added:
             return {**empty, "repo_root": repo_root}
 

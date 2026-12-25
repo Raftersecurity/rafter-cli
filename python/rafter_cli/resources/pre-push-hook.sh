@@ -20,7 +20,11 @@ starts() {
     help=$(COLUMNS=200 "$@" secrets --help 2>/dev/null < /dev/null)
     case $? in 0) ;; 12[89]|1[3-9][0-9]|2[0-9][0-9]) return 2 ;; *) return 1 ;; esac
     # The option came with 0.11.3.
-    case "$help" in *--range*) return 0 ;; *) return 1 ;; esac
+    case "$help" in *--range*) ;; *) return 1 ;; esac
+    # Without this option a range also holds commits the remote has by another branch.
+    CAN_EXCLUDE=
+    case "$help" in *--range-exclude*) CAN_EXCLUDE=1 ;; esac
+    return 0
 }
 
 # Only run a stored file that you or root own and that nobody else can change.
@@ -134,13 +138,22 @@ done < <(git remote)
 # Set RANGE to what a ref sends: from the last commit the remote has to the
 # pushed one, whatever is checked out. Empty when there is nothing new. A branch
 # with its own root commit starts at the empty tree, so that commit counts too.
+# Set EXCLUDE to what the remote has, so that a merge of its commits into the
+# pushed ones does not scan them again.
 find_range() {
-    local tip old commits first
+    local tip old commits first known
     RANGE=
     tip=$(git rev-parse -q --verify "$1^{commit}") || return 1
     # Unknown when someone else moved the remote branch: then only what earlier
     # fetches show the remote to have is left out.
     old=$(git rev-parse -q --verify "$2^{commit}" 2>/dev/null) || old=
+    EXCLUDE=()
+    if [ -n "$CAN_EXCLUDE" ]; then
+        for known in ${KNOWN[@]+"${KNOWN[@]}"}; do
+            EXCLUDE+=(--range-exclude "refs/remotes/${known#--remotes=}")
+        done
+        [ -z "$old" ] || EXCLUDE+=(--range-exclude "$old")
+    fi
     commits=$(git rev-list --topo-order --reverse "$tip" --not ${old:+"$old"} ${KNOWN[@]+"${KNOWN[@]}"}) || return 1
     [ -n "$commits" ] || return 0
     first=${commits%%$'\n'*}
@@ -176,7 +189,7 @@ for ref in "${REFS[@]}"; do
 
     echo "🔍 Rafter: Scanning commits being pushed ($local_ref)..."
 
-    run_scan --range "$RANGE"
+    run_scan --range "$RANGE" ${EXCLUDE[@]+"${EXCLUDE[@]}"}
     EXIT_CODE=$?
 
     if [ $EXIT_CODE -eq 1 ]; then
@@ -191,6 +204,8 @@ if [ $FOUND_SECRETS -ne 0 ]; then
     echo ""
     echo "   Run: rafter secrets --range <remote-sha>..<your-branch>"
     echo "   To see details and remediate."
+    echo "   A later commit that removes a key does not help: every commit is pushed."
+    echo "   Rewrite the commits that carry it, and rotate the key."
     echo ""
     echo "$BYPASS"
     exit 1

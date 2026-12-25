@@ -2120,6 +2120,66 @@ def _run_git_added_line_scan(
     )
 
 
+def _run_git_range_scan(
+    range_: str,
+    excludes: list[str] | None,
+    git_cwd: str | None,
+    custom_patterns,
+    scan_cfg,
+    baseline_entries: list,
+    suppressions,
+    *,
+    json_output: bool,
+    quiet: bool,
+    format: str,
+    engine_pref: str = "auto",
+    out: str | None = None,
+) -> None:
+    """Scan the lines each commit of a range adds. Patterns engine; git line
+    scope is incompatible with betterleaks' whole-file ``dir`` scan.
+    """
+    from ..scanners.git_range_scan import BadRange, parse_range, scan_git_range
+
+    # git would parse a leading "-" as one of its own options, not a revision range.
+    for value in [range_, *(excludes or [])]:
+        if value.startswith("-"):
+            print(f'Error: invalid range "{value}" (a git range cannot start with "-")', file=sys.stderr)
+            raise typer.Exit(code=2)
+    report = _diff_mode_report(engine_pref).with_exclusions(scan_cfg)
+    context = f"commits in {range_}"
+    try:
+        def rev_parse(arg: str) -> str:
+            return subprocess.run(
+                ["git", "rev-parse", arg], capture_output=True, text=True, check=True, cwd=git_cwd,
+            ).stdout.strip()
+
+        # A bare repository has commits to scan but no top level.
+        bare = rev_parse("--is-bare-repository") == "true"
+        repo_root = str(git_cwd or os.getcwd()) if bare else rev_parse("--show-toplevel")
+        found = scan_git_range(repo_root, git_cwd, parse_range(git_cwd, range_, excludes), custom_patterns)
+    except (BadRange, subprocess.CalledProcessError):
+        print("Error: Not in a git repository or invalid ref", file=sys.stderr)
+        raise typer.Exit(code=2)
+    except (OSError, RuntimeError) as exc:
+        print(f"Error: secret scan could not run ({exc}); no scan was performed", file=sys.stderr)
+        raise typer.Exit(code=2)
+
+    if not quiet:
+        if found.commits == 0 and found.added_lines == 0:
+            rprint(fmt.success(f"No commits in {range_}"), file=sys.stderr)
+        else:
+            print(
+                f"Scanning {found.added_lines} added line(s) in {found.commits} commit(s) ({context})...",
+                file=sys.stderr,
+            )
+    exclude = scan_cfg.exclude_paths if scan_cfg else None
+    files = _apply_exclude_paths(found.files, exclude, repo_root, report.excluded)
+    results = _apply_baseline(files, baseline_entries, report.excluded)
+    _output_scan_results(
+        results, json_output, quiet, context, format=format, suppressions=suppressions, report=report, out=out
+    )
+
+
 def _path_matches_exclude_pattern(rel_path: str, pattern: str) -> bool:
     """Mirror of Node ``pathMatchesExcludePattern`` (sable-yz0).
 
@@ -2347,7 +2407,8 @@ def _output_scan_results(
                 {"pattern": {"name": m.pattern.name, "severity": m.pattern.severity, "description": m.pattern.description or ""},
                  "line": m.line, "column": m.column, "redacted": m.redacted,
                  # sable-j85 — present only for auto-mode (both-engine) scans.
-                 **({"engines": m.engines} if m.engines else {})}
+                 **({"engines": m.engines} if m.engines else {}),
+                 **({"commit": m.commit} if m.commit else {})}
                 for m in r.matches
             ]}
             for r in kept_results
@@ -2433,6 +2494,8 @@ def _output_scan_results(
         for m in r.matches:
             total += 1
             loc = f"Line {m.line}" if m.line else "Unknown location"
+            if m.commit:
+                loc += f" (added by commit {m.commit[:12]})"
             rprint(f"  {fmt.severity(m.pattern.severity)} {m.pattern.name}")
             rprint(f"     Location: {loc}")
             rprint(f"     Pattern: {m.pattern.description or m.pattern.regex}")
@@ -2620,7 +2683,7 @@ def _output_sarif(
             sarif_results.append({
                 "ruleId": rule_id,
                 "level": level,
-                "message": {"text": f"{m.pattern.name} detected"},
+                "message": {"text": f"{m.pattern.name} detected" + (f" (added by commit {m.commit[:12]})" if m.commit else "")},
                 "locations": [{"physicalLocation": location}],
             })
     sarif = {
@@ -2653,7 +2716,8 @@ def scan(
     format: str = typer.Option("text", "--format", help="Output format: text, json, sarif"),
     staged: bool = typer.Option(False, "--staged", help="Scan only git staged files"),
     diff: str = typer.Option(None, "--diff", help="Scan files changed since a git ref"),
-    range_: str = typer.Option(None, "--range", help="Scan only files changed in a git commit range, e.g. main..HEAD"),
+    range_: str = typer.Option(None, "--range", help="Scan what the commits of a git range add, e.g. main..HEAD"),
+    range_exclude: list[str] = typer.Option(None, "--range-exclude", help="With --range: leave out commits reachable from a revision or refs/ prefix (repeatable)"),
     engine: str = typer.Option("auto", "--engine", help="betterleaks or patterns"),
     baseline: bool = typer.Option(False, "--baseline", help="Filter findings present in the saved baseline"),
     watch: bool = typer.Option(False, "--watch", help="Watch for file changes and re-scan on change"),
@@ -2688,6 +2752,10 @@ def scan(
     resolved_scan_path = os.path.abspath(path)
     git_cwd = resolved_scan_path if os.path.isdir(resolved_scan_path) else None
 
+    if range_exclude and not range_:
+        print("Error: --range-exclude needs --range", file=sys.stderr)
+        raise typer.Exit(code=2)
+
     # --diff
     if diff:
         _reject_option_like_ref(diff)
@@ -2707,19 +2775,16 @@ def scan(
         )
         return
 
-    # --range (a commit range a..b; reuses the diff plumbing so a user can scope
-    # the scan to the changed files on a huge repo)
+    # --range (what the commits of a range a..b carry)
     if range_:
-        _reject_option_like_ref(range_)
-        _run_git_added_line_scan(
-            ["--diff-filter=ACMRT", range_],
+        _run_git_range_scan(
+            range_,
+            range_exclude,
             git_cwd,
             custom_patterns,
             scan_cfg,
             baseline_entries,
             suppressions,
-            f"files changed in {range_}",
-            f"No files changed in {range_}",
             json_output=json_output,
             quiet=quiet,
             format=format,

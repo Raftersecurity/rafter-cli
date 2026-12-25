@@ -102,7 +102,8 @@ def scan_local(
     out: Optional[str] = typer.Option(None, "--out", help="Write the --json/--format output to this file instead of stdout (status lines still go to stderr)"),
     staged: bool = typer.Option(False, "--staged", help="Scan only git staged files"),
     diff: Optional[str] = typer.Option(None, "--diff", help="Scan files changed since a git ref"),
-    range_: Optional[str] = typer.Option(None, "--range", help="Scan only files changed in a git commit range, e.g. main..HEAD"),
+    range_: Optional[str] = typer.Option(None, "--range", help="Scan what the commits of a git range add, e.g. main..HEAD"),
+    range_exclude: Optional[List[str]] = typer.Option(None, "--range-exclude", help="With --range: leave out commits reachable from a revision or refs/ prefix (repeatable)"),
     engine: str = typer.Option("auto", "--engine", help="betterleaks or patterns"),
     baseline: bool = typer.Option(False, "--baseline", help="Filter findings present in the saved baseline"),
     watch: bool = typer.Option(False, "--watch", help="Watch for file changes and re-scan on change"),
@@ -125,6 +126,7 @@ def scan_local(
         _load_baseline_entries,
         _run_git_added_line_scan,
         _reject_option_like_ref,
+        _run_git_range_scan,
     )
     from ..core.config_manager import ConfigManager
     from ..core.custom_patterns import load_suppressions, policy_ignore_to_suppressions
@@ -168,6 +170,10 @@ def scan_local(
     resolved_scan_path = os.path.abspath(path)
     git_cwd = resolved_scan_path if os.path.isdir(resolved_scan_path) else None
 
+    if range_exclude and not range_:
+        print("Error: --range-exclude needs --range", file=sys.stderr)
+        raise typer.Exit(code=2)
+
     # --diff
     if diff:
         _reject_option_like_ref(diff)
@@ -188,19 +194,16 @@ def scan_local(
         )
         return
 
-    # --range (a commit range a..b; reuses the diff plumbing so a user can scope
-    # the scan to the changed files on a huge repo)
+    # --range (what the commits of a range a..b carry)
     if range_:
-        _reject_option_like_ref(range_)
-        _run_git_added_line_scan(
-            ["--diff-filter=ACMRT", range_],
+        _run_git_range_scan(
+            range_,
+            range_exclude,
             git_cwd,
             custom_patterns,
             scan_cfg,
             baseline_entries,
             suppressions,
-            f"files changed in {range_}",
-            f"No files changed in {range_}",
             json_output=json_output,
             quiet=quiet,
             format=format,
@@ -284,7 +287,8 @@ def secrets(
     out: Optional[str] = typer.Option(None, "--out", help="Write the --json/--format output to this file instead of stdout (status lines still go to stderr)"),
     staged: bool = typer.Option(False, "--staged", help="Scan only git staged files"),
     diff: Optional[str] = typer.Option(None, "--diff", help="Scan files changed since a git ref"),
-    range_: Optional[str] = typer.Option(None, "--range", help="Scan only files changed in a git commit range, e.g. main..HEAD"),
+    range_: Optional[str] = typer.Option(None, "--range", help="Scan what the commits of a git range add, e.g. main..HEAD"),
+    range_exclude: Optional[List[str]] = typer.Option(None, "--range-exclude", help="With --range: leave out commits reachable from a revision or refs/ prefix (repeatable)"),
     engine: str = typer.Option("auto", "--engine", help="betterleaks or patterns"),
     baseline: bool = typer.Option(False, "--baseline", help="Filter findings present in the saved baseline"),
     watch: bool = typer.Option(False, "--watch", help="Watch for file changes and re-scan on change"),
@@ -302,6 +306,7 @@ def secrets(
         staged=staged,
         diff=diff,
         range_=range_,
+        range_exclude=range_exclude,
         engine=engine,
         baseline=baseline,
         watch=watch,

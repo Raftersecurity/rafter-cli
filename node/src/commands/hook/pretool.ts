@@ -12,6 +12,7 @@ import { collectSuppressions, applyExcludePaths } from "../agent/scan.js";
 import { shellQuote } from "../agent/exec.js";
 import { runHookAutoUpdate } from "../agent/auto-update.js";
 import { scanAddedDiffLines } from "../../scanners/git-diff-scan.js";
+import { LOG_CONFIG, LOG_PATCH, mergedBinaryLines } from "../../scanners/git-history-scan.js";
 import { parseUnifiedDiffAddedLines, gitDiffMaxBuffer } from "../../utils/git-diff.js";
 import { atMost, TimeBudget, TimeUp } from "../../utils/time-budget.js";
 import { commitPlan, stageStepPatch } from "./would-stage.js";
@@ -661,8 +662,7 @@ export function scanUnpushedCommits(cwd: string, revisions: string[], gitOpts: s
     return { kind: "unpushed", secretsFound: false, count: 0, files: 0, findings: [], repoRoot: cwd };
   }
   return scanGitPatch(cwd, "unpushed", [
-    ...gitOpts, "-c", "core.quotePath=false", "-c", "core.fsmonitor=false", "log", "-p", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--text",
-    "--format=", ...revs, "--not", "--remotes",
+    ...gitOpts, ...LOG_CONFIG, ...LOG_PATCH, ...revs, "--not", "--remotes",
   ], gitOpts);
 }
 
@@ -808,7 +808,9 @@ function scanPatch(cwd: string, kind: StagedScanResult["kind"], readPatch: () =>
       return { ...empty, repoRoot };
     }
 
-    const addedLines = parseUnifiedDiffAddedLines(patch, scanBudget);
+    const binaries: Array<[string, string]> = [];
+    const addedLines = parseUnifiedDiffAddedLines(patch, scanBudget, (commit, file) => binaries.push([commit, file]));
+    for (const [commit, file] of binaries) addedLines.push(...mergedBinaryLines(repoRoot, commit, file, gitOpts));
     if (addedLines.length === 0) {
       return { ...empty, repoRoot };
     }

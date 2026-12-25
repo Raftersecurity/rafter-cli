@@ -2,6 +2,7 @@ import { Command } from "commander";
 import { RegexScanner, ScanResult } from "../../scanners/regex-scanner.js";
 import { scanAddedDiffLines } from "../../scanners/git-diff-scan.js";
 import { gitRepoRoot, scanGitHistory } from "../../scanners/git-history-scan.js";
+import { parseRange, scanGitRange } from "../../scanners/git-range-scan.js";
 import { parseUnifiedDiffAddedLines, gitDiffMaxBuffer } from "../../utils/git-diff.js";
 import { BetterleaksScanner } from "../../scanners/betterleaks.js";
 import { unionScanResults } from "../../scanners/union.js";
@@ -38,6 +39,7 @@ interface ScanOpts {
   staged?: boolean;
   diff?: string;
   range?: string;
+  rangeExclude?: string[];
   baseline?: boolean;
   watch?: boolean;
   history?: boolean;
@@ -188,7 +190,9 @@ export function createScanCommand(): Command {
     .option("--out <file>", "Write the --json/--format output to this file instead of stdout (status lines still go to stderr)")
     .option("--staged", "Scan only git staged files")
     .option("--diff <ref>", "Scan files changed since a git ref")
-    .option("--range <range>", "Scan only files changed in a git commit range, e.g. main..HEAD")
+    .option("--range <range>", "Scan what the commits of a git range add, e.g. main..HEAD")
+    .option("--range-exclude <rev>", "With --range: leave out commits reachable from a revision or refs/ prefix (repeatable)",
+      (value: string, previous: string[] = []) => [...previous, value])
     .option("--engine <engine>", "Scan engine: betterleaks or patterns", "auto")
     .option("--baseline", "Filter findings present in the saved baseline")
     .option("--watch", "Watch for file changes and re-scan on change")
@@ -244,14 +248,18 @@ export function createScanCommand(): Command {
 
       const baselineEntries = opts.baseline ? loadBaselineEntries() : [];
 
+      if (opts.rangeExclude && !opts.range) {
+        console.error("Error: --range-exclude needs --range");
+        process.exit(2);
+      }
+
       // Handle --diff flag
       if (opts.diff) {
         await scanDiffFiles(opts.diff, opts, scanCfg, baselineEntries, path.resolve(scanPath), suppressions);
         return;
       }
 
-      // Handle --range flag (a commit range a..b; reuses the diff plumbing so a
-      // user can scope the scan to the changed files on a huge repo).
+      // Handle --range flag (what the commits of a range a..b carry).
       if (opts.range) {
         await scanRangeFiles(opts.range, opts, scanCfg, baselineEntries, path.resolve(scanPath), suppressions);
         return;
@@ -440,7 +448,7 @@ function outputSarif(
       sarifResults.push({
         ruleId,
         level: m.pattern.severity === "critical" || m.pattern.severity === "high" ? "error" : "warning",
-        message: { text: `${m.pattern.name} detected` },
+        message: { text: `${m.pattern.name} detected` + (m.commit ? ` (added by commit ${m.commit.slice(0, 12)})` : "") },
         locations: [
           {
             physicalLocation: {
@@ -569,6 +577,7 @@ function outputScanResults(
         line: m.line ?? null,
         column: m.column ?? null,
         redacted: m.redacted || "",
+        ...(m.commit ? { commit: m.commit } : {}),
         // sable-j85 — present only for `auto`-mode (both-engine) scans, so
         // consumers can tell which engine surfaced each finding.
         ...(m.engines ? { engines: m.engines } : {}),
@@ -674,7 +683,8 @@ function outputScanResults(
 
     for (const match of result.matches) {
       totalMatches++;
-      const location = match.line ? `Line ${match.line}` : "Unknown location";
+      const added = match.commit ? ` (added by commit ${match.commit.slice(0, 12)})` : "";
+      const location = (match.line ? `Line ${match.line}` : "Unknown location") + added;
       const sev = fmt.severity(match.pattern.severity);
 
       console.log(`  ${sev} ${match.pattern.name}`);
@@ -731,13 +741,8 @@ async function scanDiffFiles(
 }
 
 /**
- * Scan only the files changed in a git commit range (e.g. `main..HEAD`).
- *
- * sable-jiqb — on a repo large enough that a full betterleaks scan is slow, a
- * user can scope the scan to a range's changed files. Reuses the `--diff`
- * added-line plumbing (patterns engine; git line scope is incompatible with
- * betterleaks' whole-file `dir` scan), with the range passed to `git diff` as a
- * single revision argument.
+ * Scan the lines each commit of a range adds. Patterns engine;
+ * git line scope is incompatible with betterleaks' whole-file `dir` scan.
  */
 async function scanRangeFiles(
   range: string,
@@ -748,20 +753,41 @@ async function scanRangeFiles(
   suppressions: Suppression[] = [],
 ): Promise<void> {
   // git would parse a leading "-" as one of its own options, not a revision range.
-  if (range.startsWith("-")) {
-    console.error(`Error: invalid range "${range}" (a git range cannot start with "-")`);
+  for (const value of [range, ...(opts.rangeExclude ?? [])]) {
+    if (value.startsWith("-")) {
+      console.error(`Error: invalid range "${value}" (a git range cannot start with "-")`);
+      process.exit(2);
+    }
+  }
+  const cwd = scanPath && fs.existsSync(scanPath) && fs.statSync(scanPath).isDirectory() ? scanPath : undefined;
+  const report: EngineReport = { ...diffModeReport(opts), exclusions: exclusionsOf(scanCfg) };
+  const context = `commits in ${range}`;
+  let found;
+  let repoRoot: string;
+  try {
+    const revParse = (arg: string) => execFileSync("git", ["rev-parse", arg], {
+      encoding: "utf-8", cwd, stdio: ["pipe", "pipe", "ignore"],
+    }).trim();
+    // A bare repository has commits to scan but no top level.
+    repoRoot = revParse("--is-bare-repository") === "true" ? cwd ?? process.cwd() : revParse("--show-toplevel");
+    found = await scanGitRange(repoRoot, cwd, parseRange(cwd, range, opts.rangeExclude), scanCfg?.customPatterns);
+  } catch (error: any) {
+    if (error.status === 128 || error.status === 129) {
+      console.error("Error: Not in a git repository or invalid ref");
+    } else {
+      console.error(`Error: secret scan could not run (${error?.message ?? error}); no scan was performed`);
+    }
     process.exit(2);
   }
-  await runGitAddedLineScan(
-    ["--diff-filter=ACMRT", range],
-    opts,
-    scanCfg,
-    baselineEntries,
-    scanPath,
-    suppressions,
-    `files changed in ${range}`,
-    `No files changed in ${range}`,
-  );
+
+  if (!opts.quiet) {
+    console.error(found.commits === 0 && found.addedLines === 0
+      ? fmt.success(`No commits in ${range}`)
+      : `Scanning ${found.addedLines} added line(s) in ${found.commits} commit(s) (${context})...`);
+  }
+  const files = applyExcludePaths(found.files, scanCfg?.excludePaths, repoRoot, report.exclusions?.findings);
+  const results = applyBaseline(files, baselineEntries, report.exclusions?.findings);
+  outputScanResults(results, opts, context, true, suppressions, report);
 }
 
 /**
