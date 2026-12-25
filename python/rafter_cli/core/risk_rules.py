@@ -230,7 +230,38 @@ _SHELL_EXECS = {"bash", "sh", "zsh", "dash", "ksh", "ash", "fish", "su"}
 # Programs that run text, as the command word. Spelling one with quotes or a
 # backslash (``e'v'al``, ``"bash"``, ``\eval``) changes nothing for the shell,
 # so it only serves to hide the word from a reader.
-_QUOTED_RUNNERS = {"eval", "source", ".", "bash", "sh", "zsh", "dash", "ksh"}
+_QUOTED_RUNNERS = {"eval", "source", ".", "bash", "sh", "zsh", "dash", "ksh", "ash", "fish", "su"}
+# Of those, the ones that run nothing without an argument (``'.'||`` in SQL).
+_RUNNERS_NEEDING_AN_ARGUMENT = {"eval", "source", "."}
+
+
+def _names_quoted_runner(s: str) -> bool:
+    """True if a command word from _QUOTED_RUNNERS is quoted or escaped. A data
+    heredoc body is left out: a quoted ``'.'`` on a line of SQL is not a
+    command."""
+    pieces, unterminated = _tokenize(_strip_heredoc_bodies(s))
+    if unterminated:
+        return False
+    seg: list[_Piece] = []
+
+    def check() -> bool:
+        exec_piece = _resolve_exec_piece(seg)
+        if exec_piece is None or not (exec_piece.quoted or exec_piece.escaped):
+            return False
+        name = _exec_name(exec_piece.text)
+        if name not in _QUOTED_RUNNERS:
+            return False
+        rest = seg[seg.index(exec_piece) + 1:]
+        return name not in _RUNNERS_NEEDING_AN_ARGUMENT or any(p.op is None for p in rest)
+
+    for p in pieces:
+        if p.op is not None and p.op in _CHAIN_OPS:
+            if check():
+                return True
+            seg = []
+            continue
+        seg.append(p)
+    return check()
 
 # Execs whose arguments are executable text (a remote command, a script).
 _EVAL_EXECS = {
@@ -2133,6 +2164,8 @@ def evasion_construct(command: str) -> str | None:
         return _EVASION_ANSI_C
     if re.search(r"\bbase64\b[\s\S]*\|\s*(ba|z|da|k|a)?sh\b", s, re.IGNORECASE):
         return _EVASION_BASE64
+    if _names_quoted_runner(s):
+        return _EVASION_QUOTED_RUNNER
 
     pieces, unterminated = _tokenize(s)
     if unterminated:
@@ -2153,8 +2186,6 @@ def evasion_construct(command: str) -> str | None:
             continue
         if exec_piece.text and _BRACE_CMD.match(exec_piece.text):
             return _EVASION_BRACE
-        if (exec_piece.quoted or exec_piece.escaped) and _exec_name(exec_piece.text) in _QUOTED_RUNNERS:
-            return _EVASION_QUOTED_RUNNER
         name = _exec_name(exec_piece.text)
         if name in _SHELL_EXECS or name in _EVAL_EXECS:
             for p in segment:
@@ -2252,5 +2283,5 @@ def match_critical_pattern(command: str) -> str | None:
     variants = _critical_variants(_match_variants(command))
     for p in CRITICAL_PATTERNS:
         if any(re.search(p, v, re.IGNORECASE) for v in variants):
-            return p
+            return p.replace(_DISK_TOOL_NAMED, "")
     return None

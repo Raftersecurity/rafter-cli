@@ -284,7 +284,35 @@ const EVAL_EXECS = new Set([
  * backslash (`e'v'al`, `"bash"`, `\eval`) changes nothing for the shell, so
  * it only serves to hide the word from a reader.
  */
-const QUOTED_RUNNERS = new Set(["eval", "source", ".", "bash", "sh", "zsh", "dash", "ksh"]);
+const QUOTED_RUNNERS = new Set(["eval", "source", ".", "bash", "sh", "zsh", "dash", "ksh", "ash", "fish", "su"]);
+/** Of those, the ones that run nothing without an argument (`'.'||` in SQL). */
+const RUNNERS_NEEDING_AN_ARGUMENT = new Set(["eval", "source", "."]);
+
+/**
+ * True if a command word from QUOTED_RUNNERS is quoted or escaped. A data
+ * heredoc body is left out: a quoted `'.'` on a line of SQL is not a command.
+ */
+function namesQuotedRunner(s: string): boolean {
+  const { pieces, unterminated } = tokenize(stripHeredocBodies(s));
+  if (unterminated) return false;
+  let seg: Piece[] = [];
+  const check = () => {
+    const exec = resolveExecPiece(seg);
+    if (exec === null || !(exec.quoted || exec.escaped === true)) return false;
+    const name = execName(exec.text);
+    if (!QUOTED_RUNNERS.has(name)) return false;
+    return !RUNNERS_NEEDING_AN_ARGUMENT.has(name) || seg.slice(seg.indexOf(exec) + 1).some((p) => p.op === null);
+  };
+  for (const p of pieces) {
+    if (p.op !== null && CHAIN_OPS.has(p.op)) {
+      if (check()) return true;
+      seg = [];
+      continue;
+    }
+    seg.push(p);
+  }
+  return check();
+}
 
 /** Flags carrying an executable string (`bash -c`, `python -c`, `mysql -e`, `find -exec`). */
 const EVAL_FLAGS = new Set(["-c", "-e", "--command", "--execute", "--eval", "-exec", "--exec"]);
@@ -1999,6 +2027,7 @@ export function evasionConstruct(command: string): string | null {
   if (/\$\{IFS\}|\$IFS\b/.test(s)) return EVASION.ifs;
   if (ansiCHidesWordBoundary(s)) return EVASION.ansiC;
   if (/\bbase64\b[\s\S]*\|\s*(ba|z|da|k|a)?sh\b/i.test(s)) return EVASION.base64;
+  if (namesQuotedRunner(s)) return EVASION.quotedRunner;
 
   const { pieces, unterminated } = tokenize(s);
   if (unterminated) return null; // a broken parse already fails closed elsewhere
@@ -2014,7 +2043,6 @@ export function evasionConstruct(command: string): string | null {
     const exec = resolveExecPiece(segment);
     if (!exec) continue;
     if (exec.text && /^\{[^{}]*,[^{}]*\}/.test(exec.text)) return EVASION.brace;
-    if ((exec.quoted || exec.escaped) && QUOTED_RUNNERS.has(execName(exec.text))) return EVASION.quotedRunner;
     const name = execName(exec.text);
     if (SHELL_EXECS.has(name) || EVAL_EXECS.has(name)) {
       for (const p of segment) {
@@ -2122,7 +2150,7 @@ export function matchedCriticalPattern(command: string): string | null {
   // Mirror assessCommandRisk: a critical match may live in the normalized view.
   const variants = criticalVariants(matchVariants(command));
   for (const pattern of CRITICAL_PATTERNS) {
-    if (variants.some((v) => pattern.test(v))) return pattern.source;
+    if (variants.some((v) => pattern.test(v))) return pattern.source.replace(DISK_TOOL_NAMED, "");
   }
   return null;
 }
