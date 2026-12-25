@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `rafter agent install-hook` says when the hook will not run the stored Node or Python because others can change it, and names the file and `chmod o-w`. The hook then lets commits through unscanned when rafter is not on PATH, which install-hook did not mention. Both Node and Python.
 - The PreToolUse hook reads a long command that could commit in time linear in its length. Both Node and Python.
 
 ## [0.13.2] - 2026-12-25

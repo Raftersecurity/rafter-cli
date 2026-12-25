@@ -3274,6 +3274,47 @@ def _stored_paths() -> dict[str, str]:
 _STORED_PATH = re.compile(r"^(RAFTER_RUNTIME|RAFTER_RUNTIME_2|RAFTER_ENTRY)=.*$", re.MULTILINE)
 
 
+def _untrusted_stored_paths(
+    paths: dict[str, str], plat: str | None = None, uid: int | None = None,
+) -> list[tuple[str, str]]:
+    """The stored paths the installed hook will refuse to run, and why. A hook
+    runs a stored file only when you or root own it and nobody else can change
+    it (trusted() in the hook templates), so it needs one usable runtime and the
+    entry. A missing file is left to the hook, which reports it when it runs."""
+    if (plat or sys.platform) == "win32" or not hasattr(os, "getuid"):
+        return []
+    me = os.getuid() if uid is None else uid
+
+    def why(file: str) -> str | None:
+        try:
+            link, target = os.lstat(file), os.stat(file)
+        except OSError:
+            return None
+        if link.st_uid not in (0, me) or target.st_uid not in (0, me):
+            return "it is not yours or root's"
+        return "others can change it" if target.st_mode & 0o002 else None
+
+    runtimes = [(f, why(f)) for f in (paths["RAFTER_RUNTIME"], paths["RAFTER_RUNTIME_2"]) if f]
+    refused = runtimes if all(r for _, r in runtimes) else []
+    entry = why(paths["RAFTER_ENTRY"]) if paths["RAFTER_ENTRY"] else None
+    out = [(f, r) for f, r in refused if r]
+    return out + ([(paths["RAFTER_ENTRY"], entry)] if entry else [])
+
+
+def _warn_if_runtime_untrusted(hook_name: str, paths: dict[str, str]) -> None:
+    """Say now, not at the first unscanned commit, when the hook will not run the stored rafter."""
+    for file, reason in _untrusted_stored_paths(paths):
+        rprint(
+            fmt.warning(
+                f"When rafter is not on PATH, the {hook_name} hook will not run {file}, "
+                f"because {reason}, and lets the change through unscanned"
+            ),
+            file=sys.stderr,
+        )
+        fix = f"chmod o-w {_shell_quote(file)}" if reason == "others can change it" else "install rafter with a Python that you or root own"
+        print(f"   Fix: {fix}", file=sys.stderr)
+
+
 def _render_hook(template: str, paths: dict[str, str], plat: str | None = None) -> str:
     return _STORED_PATH.sub(lambda m: f"{m[1]}={_shell_quote(paths[m[1]], plat)}", template)
 
@@ -3333,7 +3374,8 @@ def _install_local_hook(hook_name: str = "pre-commit", quiet: bool = False) -> N
     hooks_dir.mkdir(parents=True, exist_ok=True)
 
     template = _get_hook_template(hook_name)
-    hook_content = _render_hook(template, _stored_paths())
+    paths = _stored_paths()
+    hook_content = _render_hook(template, paths)
 
     if hook_path.exists():
         existing = hook_path.read_bytes().decode("utf-8", errors="replace")
@@ -3364,6 +3406,7 @@ def _install_local_hook(hook_name: str = "pre-commit", quiet: bool = False) -> N
                         f"delete {hook_path} and run this again."
                     )
             _warn_if_hooks_path_elsewhere(hooks_dir, hook_name)
+            _warn_if_runtime_untrusted(hook_name, paths)
             return
         import time
         backup_path = hook_path.with_name(f"{hook_name}.backup-{int(time.time() * 1000)}")
@@ -3373,6 +3416,7 @@ def _install_local_hook(hook_name: str = "pre-commit", quiet: bool = False) -> N
 
     _write_hook(hook_path, hook_content)
     _warn_if_hooks_path_elsewhere(hooks_dir, hook_name)
+    _warn_if_runtime_untrusted(hook_name, paths)
 
     if quiet:
         return
@@ -3400,7 +3444,9 @@ def _install_global_hook(hook_name: str = "pre-commit", quiet: bool = False) -> 
 
     global_hooks_dir.mkdir(parents=True, exist_ok=True)
 
-    _write_hook(hook_path, _render_hook(_get_hook_template(hook_name), _stored_paths()))
+    paths = _stored_paths()
+    _write_hook(hook_path, _render_hook(_get_hook_template(hook_name), paths))
+    _warn_if_runtime_untrusted(hook_name, paths)
 
     try:
         subprocess.run(
