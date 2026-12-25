@@ -7,10 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- GitHub Action (`github-action/`): the log and the PR comment say which findings `severity-threshold` does not check: those with an unknown or missing severity, and with `severity-threshold: critical` those rated `error`, which count as high. The job's result does not change. The README explains how severities are counted.
+
 ### Fixed
 
 - GitHub Action (`github-action/`): an empty report, or a reply that is not one JSON document, is `status: unreadable` and fails the job with any jq version. A scan that fails before its report is read has `status: failed` and gives the reason.
 - GitHub Action (`github-action/`): text from the server takes one line in the job log, without control characters.
+- GitHub Action (`github-action/`): the PR comment needs no checkout, fits GitHub's length limit and says when the end of the report is left out. The previous comment is deleted only after the new one is posted.
 
 ## [0.13.2] - Unreleased
 

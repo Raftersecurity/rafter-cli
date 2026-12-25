@@ -154,6 +154,8 @@ def main():
         _, _, out = run("Fetch results", **results)
         got = dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
         counts = {f"{k}_COUNT": got[f"{k.lower()}_count"] for k in ("CRITICAL", "HIGH", "MEDIUM", "LOW")}
+        for key in ("ERROR", "UNKNOWN"):
+            counts[f"{key}_COUNT"] = got.get(f"{key.lower()}_count", "")
         code, log, _ = run("Evaluate severity threshold", **counts, SEVERITY_THRESHOLD=threshold,
                            PARTIAL=got.get("partial", ""), ALLOW_PARTIAL=allow,
                            MISSING_SCANNERS=got.get("missing_scanners", ""))
@@ -184,6 +186,17 @@ def main():
     code, log = gate(finding, "high")
     check("a finding over the threshold is reported as a finding", code == 1 and "INCOMPLETE" not in log, log)
 
+    unrated = {"vulnerabilities": [{"rule_id": "a"}, {"rule_id": "b", "severity": "blocker"}]}
+    code, log = gate(unrated, "low")
+    check("findings without a known severity pass with a warning that counts them",
+          code == 0 and "::warning::Findings with an unknown or missing severity: 2." in log, log)
+    code, log = gate(finding, "critical")
+    check("threshold critical passes a finding rated error, with a warning that names high",
+          code == 0 and "::warning::Findings rated 'error': 1." in log and "severity-threshold: high" in log, log)
+    code, log = gate({"vulnerabilities": [{"severity": s} for s in ("critical", "high", "medium", "note")]}, "critical")
+    check("threshold critical fails a critical finding, and rated findings bring no warning",
+          code == 1 and "::warning::" not in log, log)
+
     with tempfile.TemporaryDirectory() as bin_dir:
         gh = Path(bin_dir, "gh")
         gh.write_text('#!/bin/sh\n[ "$1" = api ] && exit 0\nexit 1\n')
@@ -201,6 +214,44 @@ def main():
             SEVERITY_THRESHOLD="high", PARTIAL="true", ALLOW_PARTIAL="", SCAN_ID="s1",
             files={"rafter-results.md": '{"markdown": ""}'},
         )
+
+        def comment(report, post_exit=0):
+            """Post `report` over an earlier comment 77; return (exit, log, gh calls, body)."""
+            calls, posted = Path(bin_dir, "calls"), Path(bin_dir, "posted")
+            calls.write_text("")
+            gh.write_text(f'''#!/bin/sh
+echo "$@" >> {calls}
+if [ "$1" = api ]; then [ "$2" = -X ] || echo 77; exit 0; fi
+while [ $# -gt 0 ]; do [ "$1" = --body-file ] && cat "$2" > {posted}; shift; done
+exit {post_exit}
+''')
+            code, log, _ = run(
+                "Comment on PR", PATH=f"{bin_dir}:{os.environ['PATH']}", FINDINGS_COUNT="3",
+                CRITICAL_COUNT="0", HIGH_COUNT="1", MEDIUM_COUNT="0", LOW_COUNT="0",
+                ERROR_COUNT="1", UNKNOWN_COUNT="2", SEVERITY_THRESHOLD="critical",
+                PARTIAL="true", ALLOW_PARTIAL="", SCAN_ID="s1",
+                files={"rafter-results.md": json.dumps({"markdown": report})},
+            )
+            return code, log, calls.read_text().splitlines(), posted.read_text()
+
+        code, log, calls, body = comment("# Short report\n\nlast line")
+        verbs = [" ".join(c.split()[:3]) for c in calls]
+        check("the new comment is posted before the previous one is deleted",
+              code == 0 and verbs[1:] == ["pr comment 1", "api -X DELETE"] and calls[2].endswith("/77"), str(calls))
+        check("the comment is posted without needing a checkout", "--repo 1" in calls[1], str(calls))
+        check("the comment says which findings the threshold does not check",
+              "| Unknown | 2 |" in body and "unknown or missing severity: 2." in body
+              and "Findings rated 'error': 1." in body, body)
+        check("a short report is posted whole", "\nlast line\n" in body and "left out" not in body, body)
+        code, log, calls, _ = comment("x", post_exit=1)
+        check("a comment that cannot be posted leaves the previous one in place",
+              code == 0 and "::warning::" in log and not any("DELETE" in c for c in calls), str(calls))
+        code, _, _, body = comment("```\n" + "\u00e9 finding line\n" * 6000 + "```\nlast line")
+        shown = body.count("\u00e9 finding line\n")
+        check("a long report is cut to GitHub's limit, says so, and closes its code block",
+              code == 0 and 60000 < len(body) <= 65536 and f"lines left out: {6002 - shown}" in body
+              and "\u00e9 finding line\n```\n\n</details>" in body and "Scan ID: s1" in body,
+              f"length {len(body)}\n{body[-300:]}")
         check("the comment on a partial scan shows no check mark and names both choices",
               "allow-partial: false" in body and "allow-partial: true" in body and "Partial scan" in body and "white_check_mark" not in body and "No security findings" not in body, body)
         check("a comment the token cannot post is a warning, not a failure",

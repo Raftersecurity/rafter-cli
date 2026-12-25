@@ -43,7 +43,7 @@ jobs:
 |-------|-------------|---------|
 | `api-key` | Your Rafter API key (required) | — |
 | `scan-mode` | `fast` or `plus` | `fast` |
-| `severity-threshold` | Fail if findings at this level or above: `critical`, `high`, `medium`, `low`, `none`. Default `none` so first installs don't break builds — set to `high` once the baseline is triaged. | `none` |
+| `severity-threshold` | Fail if findings at this level or above: `critical`, `high`, `medium`, `low`, `none`. Default `none` so first installs don't break builds — set to `high` once the baseline is triaged. See [How severities are counted](#how-severities-are-counted). | `none` |
 | `allow-partial` | What to do when `severity-threshold` is set and a scan did not finish completely. `false` fails the check, `true` accepts the scan. Unset: the check still passes, with an error annotation; a coming release will fail it. | unset |
 | `comment-on-pr` | Post results as PR comment | `true` |
 | `upload-sarif` | Upload SARIF to GitHub Code Scanning | `true` |
@@ -57,7 +57,7 @@ jobs:
 | `scan-id` | The Rafter scan ID |
 | `partial` | `true` when some scanners did not finish, so findings may be missing. Empty otherwise |
 | `findings-count` | Total findings. Empty, never `0`, when the report could not be read (see `status`) |
-| `critical-count` | Critical severity findings |
+| `critical-count` | Findings rated `critical`. Findings rated `error` are in `high-count` |
 | `high-count` | High severity findings |
 | `medium-count` | Medium severity findings |
 | `low-count` | Low severity findings |
@@ -74,15 +74,6 @@ The default install is report-only — findings show up in PR comments and the S
   with:
     api-key: ${{ secrets.RAFTER_API_KEY }}
     severity-threshold: high      # fail on critical/high
-```
-
-### Block PRs with critical findings only
-
-```yaml
-- uses: Raftersecurity/rafter-cli/github-action@main
-  with:
-    api-key: ${{ secrets.RAFTER_API_KEY }}
-    severity-threshold: critical
 ```
 
 ### Plus scan without PR comments
@@ -105,6 +96,17 @@ The default install is report-only — findings show up in PR comments and the S
 
 - run: echo "Found ${{ steps.rafter.outputs.findings-count }} issues"
 ```
+
+## How severities are counted
+
+Rafter rates a finding `error`, `warning` or `note`. The action counts these as high, medium and low.
+
+- `error` is the rating of the most serious findings, critical ones included, so use `severity-threshold: high` to fail on them. With `severity-threshold: critical` they pass, with a warning in the log and a line in the PR comment.
+- A finding with an unknown or missing severity is in `findings-count` but in no severity count, and no threshold checks it. The log has a warning and the PR comment says how many there are.
+
+## PR comments
+
+Each run posts a new comment and then deletes the previous one. If the comment cannot be posted, the previous one stays and the job goes on with a warning. GitHub limits the length of a comment, so the end of a very long report is left out and the comment says so; the `rafter-security-results` artifact has the complete report. Commenting does not need a checkout.
 
 ## Setup
 

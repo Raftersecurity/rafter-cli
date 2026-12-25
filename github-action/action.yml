@@ -15,7 +15,7 @@ inputs:
     required: false
     default: 'fast'
   severity-threshold:
-    description: 'Fail the check if findings at this severity or above are found. Options: critical, high, medium, low, none. Default "none" so first-install never breaks a build; once you''ve triaged the baseline, set to "high" to enforce.'
+    description: 'Fail the check if findings at this severity or above are found. Options: critical, high, medium, low, none. Rafter rates its most serious findings "error", which counts as high, so use "high" to fail on them. Default "none" so first-install never breaks a build; once you''ve triaged the baseline, set to "high" to enforce.'
     required: false
     default: 'none'
   allow-partial:
@@ -47,7 +47,7 @@ outputs:
     description: 'Total number of findings'
     value: ${{ steps.results.outputs.findings_count }}
   critical-count:
-    description: 'Number of critical/error findings'
+    description: 'Number of findings rated critical. Findings rated "error" are in high-count'
     value: ${{ steps.results.outputs.critical_count }}
   high-count:
     description: 'Number of high/error findings'
@@ -517,12 +517,16 @@ runs:
         HIGH_COUNT=$(jq '[.vulnerabilities[] | select(.severity == "error" or .severity == "high")] | length' "$RESULTS")
         MEDIUM_COUNT=$(jq '[.vulnerabilities[] | select(.severity == "warning" or .severity == "medium")] | length' "$RESULTS")
         LOW_COUNT=$(jq '[.vulnerabilities[] | select(.severity == "note" or .severity == "low")] | length' "$RESULTS")
+        ERROR_COUNT=$(jq '[.vulnerabilities[] | select(.severity == "error")] | length' "$RESULTS")
+        UNKNOWN_COUNT=$(( FINDINGS_COUNT - CRITICAL_COUNT - HIGH_COUNT - MEDIUM_COUNT - LOW_COUNT ))
 
         echo "findings_count=${FINDINGS_COUNT}" >> "$GITHUB_OUTPUT"
         echo "critical_count=${CRITICAL_COUNT}" >> "$GITHUB_OUTPUT"
         echo "high_count=${HIGH_COUNT}" >> "$GITHUB_OUTPUT"
         echo "medium_count=${MEDIUM_COUNT}" >> "$GITHUB_OUTPUT"
         echo "low_count=${LOW_COUNT}" >> "$GITHUB_OUTPUT"
+        echo "error_count=${ERROR_COUNT}" >> "$GITHUB_OUTPUT"
+        echo "unknown_count=${UNKNOWN_COUNT}" >> "$GITHUB_OUTPUT"
         echo "status=completed" >> "$GITHUB_OUTPUT"
         if jq -e '.partial == true or .warning_code == "SCAN_PARTIAL"' "$RESULTS" >/dev/null; then
           echo "partial=true" >> "$GITHUB_OUTPUT"
@@ -531,7 +535,7 @@ runs:
           echo "::warning::PARTIAL SCAN: some scanners did not finish${MISSING:+ (${MISSING})}, so findings may be missing. Do not treat this result as clean."
         fi
 
-        echo "Found ${FINDINGS_COUNT} findings (critical: ${CRITICAL_COUNT}, high: ${HIGH_COUNT}, medium: ${MEDIUM_COUNT}, low: ${LOW_COUNT})"
+        echo "Found ${FINDINGS_COUNT} findings (critical: ${CRITICAL_COUNT}, high: ${HIGH_COUNT}, medium: ${MEDIUM_COUNT}, low: ${LOW_COUNT}, unknown: ${UNKNOWN_COUNT})"
 
     - name: Upload SARIF to GitHub Code Scanning
       id: sarif
@@ -559,6 +563,8 @@ runs:
         HIGH_COUNT: ${{ steps.results.outputs.high_count }}
         MEDIUM_COUNT: ${{ steps.results.outputs.medium_count }}
         LOW_COUNT: ${{ steps.results.outputs.low_count }}
+        ERROR_COUNT: ${{ steps.results.outputs.error_count }}
+        UNKNOWN_COUNT: ${{ steps.results.outputs.unknown_count }}
         SEVERITY_THRESHOLD: ${{ inputs.severity-threshold }}
         PARTIAL: ${{ steps.results.outputs.partial }}
         ALLOW_PARTIAL: ${{ inputs.allow-partial }}
@@ -567,6 +573,11 @@ runs:
         source "${{ github.action_path }}/lib/severity.sh"
 
         MD_REPORT=$(jq -r '.markdown // empty' "${{ runner.temp }}/rafter-results.md" 2>/dev/null || cat "${{ runner.temp }}/rafter-results.md")
+
+        # GitHub takes 65536 characters; the rest of the comment needs under 2500.
+        MD_REPORT=$(printf '%s\n' "$MD_REPORT" | rafter_fit_report 63000)
+        LINES_CUT="${MD_REPORT##*$'\n'}"
+        MD_REPORT="${MD_REPORT%$'\n'*}"
 
         if [ "$FINDINGS_COUNT" -eq 0 ]; then
           ICON="white_check_mark"
@@ -602,7 +613,13 @@ runs:
           echo "| High | ${HIGH_COUNT} |"
           echo "| Medium | ${MEDIUM_COUNT} |"
           echo "| Low | ${LOW_COUNT} |"
+          if [ "${UNKNOWN_COUNT:-0}" -gt 0 ]; then echo "| Unknown | ${UNKNOWN_COUNT} |"; fi
           echo ""
+          rafter_uncounted "$SEVERITY_THRESHOLD" "$UNKNOWN_COUNT" "$ERROR_COUNT" | sed G
+          if [ "$LINES_CUT" -gt 0 ]; then
+            echo "The full report is too long for a comment, so its end is left out here (lines left out: ${LINES_CUT}). The complete report is in this run's \`rafter-security-results\` artifact."
+            echo ""
+          fi
           echo "<details>"
           echo "<summary>Full Report</summary>"
           echo ""
@@ -612,21 +629,24 @@ runs:
         {
           echo ""
           echo "</details>"
-        for COMMENT_ID in $EXISTING; do
-          gh api -X DELETE "repos/${{ github.repository }}/issues/comments/${COMMENT_ID}" 2>/dev/null || true
-        done
           echo ""
           rafter_report_only_tip "$FINDINGS_COUNT" "$SEVERITY_THRESHOLD"
           echo "---"
           echo "<sub>Scan ID: ${SCAN_ID} | Powered by [Rafter](https://rafter.so)</sub>"
         } >> "$COMMENT_FILE"
 
-        # Delete previous Rafter comments to avoid spam
+        # Listed before posting so the new comment is not in it, and deleted only
+        # after posting so a failure leaves the previous comment in place.
         EXISTING=$(gh api "repos/${{ github.repository }}/issues/${{ github.event.pull_request.number }}/comments" \
           --jq '.[] | select(.body | contains("Rafter Security Scan")) | .id' 2>/dev/null || true)
 
         # Fork, Dependabot and read-only tokens cannot comment; that is not a finding.
-        if ! gh pr comment "${{ github.event.pull_request.number }}" --body-file "$COMMENT_FILE"; then
+        # --repo: without it gh looks for a checkout, which the job may not have.
+        if gh pr comment "${{ github.event.pull_request.number }}" --repo "${{ github.repository }}" --body-file "$COMMENT_FILE"; then
+          for COMMENT_ID in $EXISTING; do
+            gh api -X DELETE "repos/${{ github.repository }}/issues/comments/${COMMENT_ID}" 2>/dev/null || true
+          done
+        else
           echo "::warning::The scan ran, but the PR comment could not be posted. Give the job 'pull-requests: write', or set 'comment-on-pr: false'."
         fi
 
@@ -650,6 +670,8 @@ runs:
         HIGH_COUNT: ${{ steps.results.outputs.high_count }}
         MEDIUM_COUNT: ${{ steps.results.outputs.medium_count }}
         LOW_COUNT: ${{ steps.results.outputs.low_count }}
+        ERROR_COUNT: ${{ steps.results.outputs.error_count }}
+        UNKNOWN_COUNT: ${{ steps.results.outputs.unknown_count }}
         PARTIAL: ${{ steps.results.outputs.partial }}
         MISSING_SCANNERS: ${{ steps.results.outputs.missing_scanners }}
         ALLOW_PARTIAL: ${{ inputs.allow-partial }}
@@ -657,6 +679,8 @@ runs:
         # The case statement lives in lib/severity.sh so the unit tests under
         # tests/ run the same code, not a transcription of it (sable-1drb).
         source "${{ github.action_path }}/lib/severity.sh"
+
+        rafter_uncounted "$SEVERITY_THRESHOLD" "$UNKNOWN_COUNT" "$ERROR_COUNT" | sed 's/^/::warning::/'
 
         if rafter_threshold_fails "$SEVERITY_THRESHOLD" "$CRITICAL_COUNT" "$HIGH_COUNT" "$MEDIUM_COUNT" "$LOW_COUNT"; then
           echo "::error::Security findings exceed severity threshold '${SEVERITY_THRESHOLD}'"

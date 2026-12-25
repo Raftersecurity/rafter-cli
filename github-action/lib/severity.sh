@@ -16,6 +16,45 @@ rafter_clean() {
   LC_ALL=C tr -d '\000-\037\177' | cut -c1-"$1"
 }
 
+# rafter_fit_report MAX_CHARS < MARKDOWN
+#
+# Prints the leading lines that fit in MAX_CHARS, closing a code block that the
+# cut leaves open, then one last line with the number of lines left out.
+rafter_fit_report() {
+  LC_ALL=C awk -v max="$1" '
+    left { left++; next }
+    {
+      # Without UTF-8 continuation bytes, length() counts characters.
+      chars = $0
+      gsub(/[\200-\277]/, "", chars)
+      size += length(chars) + 1
+      if (size > max) { left = 1; next }
+      print
+      if (match($0, /^ *(```+|~~~+)/)) {
+        mark = substr($0, 1, RLENGTH)
+        gsub(/ /, "", mark)
+        if (fence == "") fence = mark
+        else if (index(mark, fence) == 1 && substr($0, RLENGTH + 1) ~ /^[ \t\r]*$/) fence = ""
+      }
+    }
+    END {
+      if (left && fence != "") print fence
+      print left + 0
+    }'
+}
+
+# rafter_uncounted THRESHOLD UNKNOWN ERROR_RATED
+#
+# Prints a line for each group of findings that THRESHOLD does not check.
+rafter_uncounted() {
+  if [ "${2:-0}" -gt 0 ]; then
+    echo "Findings with an unknown or missing severity: $2. They are in the total but in no severity count, and severity-threshold does not check them. Review them in the full report."
+  fi
+  if [ "$1" = "critical" ] && [ "${3:-0}" -gt 0 ]; then
+    echo "Findings rated 'error': $3. Rafter uses that rating for its most serious findings and this action counts it as high, so severity-threshold: critical does not check them. To fail on them, set severity-threshold: high."
+  fi
+}
+
 # rafter_threshold_fails THRESHOLD CRITICAL HIGH MEDIUM LOW
 #
 # Returns 0 when the findings exceed THRESHOLD (the build should fail) and 1
