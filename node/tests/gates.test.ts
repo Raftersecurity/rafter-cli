@@ -4,6 +4,7 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 import { GATES_FIXTURE, UNICODE_FIXTURE, hostileFixture, writeFixture } from "./fixtures/gates-fixture.js";
+import { JAVA_METHOD } from "../src/scanners/gate-scanner.js";
 
 /**
  * `rafter gates` end to end: a small multi-language tree with gates, a
@@ -105,5 +106,14 @@ describe("rafter gates", () => {
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it("java method pattern is linear on a long whitespace run", () => {
+    expect("    public static <T> List<T> checkAuth(String user) {".match(JAVA_METHOD)?.[5]).toBe("checkAuth");
+    const line = " ".repeat(120_000) + "(";
+    const start = performance.now();
+    expect(JAVA_METHOD.test(line)).toBe(false);
+    const elapsed = (performance.now() - start) / 1000;
+    expect(elapsed, `took ${elapsed.toFixed(1)}s`).toBeLessThan(3);
   });
 });

@@ -237,7 +237,9 @@ JS_EXPORTS = re.compile(r"^\s*(module\.)?exports\.([A-Za-z_$][\w$]*)\s*=\s*(asyn
 JS_PROTO = re.compile(r"^\s*[\w$.]+\.prototype\.([A-Za-z_$][\w$]*)\s*=\s*(async\s+)?function\b", A)
 JS_METHOD = re.compile(r"^\s+((public|private|protected|static|async|override|readonly)\s+)*([A-Za-z_$][\w$]*)\s*(<[^>]*>)?\s*\(.*\)\s*(:[^{;=]+)?\{\s*\Z", A)
 JS_CLASS = re.compile(r"^\s*(export\s+)?(default\s+)?(abstract\s+)?class\s+([A-Za-z_$][\w$]*)", A)
-JAVA_METHOD = re.compile(r"^\s*(@\w+\s+)*((public|private|protected|static|final|synchronized|abstract|default|native)\s+)*(<[^>]+>\s+)?[\w$.<>\[\],? ]*?[\w$>\]]\s+([a-z_$][\w$]*)\s*\(", A)
+# The lookaheads keep a failed match from retrying the same text with a
+# shorter whitespace run or one modifier fewer, which made long lines quadratic.
+JAVA_METHOD = re.compile(r"^\s*(?!\s)(@\w+\s+(?!\s))*((public|private|protected|static|final|synchronized|abstract|default|native)\s+(?!\s))*(?!(?:public|private|protected|static|final|synchronized|abstract|default|native)\s)(<[^>]+>\s+(?!\s))?[\w$.<>\[\],? ]*?[\w$>\]]\s+([a-z_$][\w$]*)\s*\(", A)
 JAVA_CLASS = re.compile(r"^\s*((public|private|protected|static|final|abstract)\s+)*(class|interface|enum|record)\s+([A-Za-z_$][\w$]*)", A)
 RB_DEF = re.compile(r"^\s*def\s+(self\.)?([A-Za-z_]\w*[?!]?)", A)
 RB_CLASS = re.compile(r"^\s*class\s+([A-Z]\w*)", A)
