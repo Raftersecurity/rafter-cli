@@ -61,7 +61,7 @@ interface BaselineEntry {
 }
 
 function loadBaselineEntries(): BaselineEntry[] {
-  const baselinePath = path.join(os.homedir(), ".rafter", "baseline.json");
+  const baselinePath = baselineFile();
   if (!fs.existsSync(baselinePath)) return [];
   try {
     const data = JSON.parse(fs.readFileSync(baselinePath, "utf-8"));
@@ -146,19 +146,31 @@ export function applyExcludePaths(
   });
 }
 
-function applyBaseline(results: ScanResult[], entries: BaselineEntry[]): ScanResult[] {
+function baselineFile(): string {
+  return path.join(os.homedir(), ".rafter", "baseline.json");
+}
+
+function applyBaseline(results: ScanResult[], entries: BaselineEntry[], hidden?: SuppressedFinding[]): ScanResult[] {
   if (entries.length === 0) return results;
   return results
     .map((r) => ({
       ...r,
       matches: r.matches.filter(
-        (m) =>
-          !entries.some(
+        (m) => {
+          const known = entries.some(
             (e) =>
               e.file === r.file &&
               e.pattern === m.pattern.name &&
               (e.line == null || e.line === (m.line ?? null)),
-          ),
+          );
+          if (known) {
+            hidden?.push({
+              file: r.file, line: m.line ?? null, column: m.column ?? null, rule: m.pattern.name,
+              severity: m.pattern.severity, reason: null, source: BASELINE,
+            });
+          }
+          return !known;
+        },
       ),
     }))
     // Keep a read-error entry even with no matches (sable-ilbx), so an
@@ -302,7 +314,7 @@ export function createScanCommand(): Command {
       }
 
       countScan(report, Date.now() - scanStart);
-      outputScanResults(applyBaseline(allResults, baselineEntries), opts, undefined, true, suppressions, report);
+      outputScanResults(applyBaseline(allResults, baselineEntries, report.exclusions?.findings), opts, undefined, true, suppressions, report);
     });
 }
 
@@ -355,6 +367,7 @@ function writeJsonOutput(text: string, outPath: string | undefined, quiet: boole
 }
 
 const EXCLUDE_PATHS = "scan.exclude_paths";
+const BASELINE = "baseline";
 
 interface Exclusions {
   findings: SuppressedFinding[];
@@ -382,6 +395,10 @@ function hiddenBySource(suppressed: SuppressedFinding[], suppressions: Suppressi
   const counts = new Map<string, number>();
   for (const s of suppressed) counts.set(s.source, (counts.get(s.source) ?? 0) + 1);
   return [...counts].map(([source, count]) => {
+    if (source === BASELINE) {
+      // Never committed, so nobody else can see what it hides.
+      return { source, count, file: baselineFile(), state: "outside the repository" };
+    }
     const ignoreDir = suppressions.find((s) => s.source === ".rafterignore")?.baseDir;
     const file = source === EXCLUDE_PATHS ? exclusions?.pathsFile
       : source === ".rafterignore" ? ignoreDir && path.join(ignoreDir, ".rafterignore")
@@ -840,7 +857,7 @@ async function runGitAddedLineScan(
 
     const allResults = scanAddedDiffLines(addedLines, repoRoot, scanCfg?.customPatterns);
     const filtered = applyExcludePaths(allResults, scanCfg?.excludePaths, repoRoot, diffReport.exclusions?.findings);
-    outputScanResults(applyBaseline(filtered, baselineEntries), opts, contextLabel, true, suppressions, diffReport);
+    outputScanResults(applyBaseline(filtered, baselineEntries, diffReport.exclusions?.findings), opts, contextLabel, true, suppressions, diffReport);
   } catch (error: any) {
     // 128 is git's own "fatal: not a repository / bad ref". 129 is git's
     // usage-error code, which is what `git diff --cached`/`--diff-filter`

@@ -1,5 +1,6 @@
 """What ``rafter secrets`` says about findings an exclusion hides (sable-z5vd, sable-pgjf)."""
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -94,3 +95,27 @@ def test_mcp_result_names_uncommitted_rules(repo):
     rules = _uncommitted_rules(str(repo[0]), [{"source": ".rafterignore"}, {"source": ".rafter.yml"}])
     assert [r["state"] for r in rules["_uncommitted_rules"]] == ["not committed"] * 2
     assert _uncommitted_rules(str(repo[0]), []) == {}
+
+
+def test_baseline_is_counted_and_named_as_outside_the_repository(repo, tmp_path_factory):
+    root, _ = repo
+    home = tmp_path_factory.mktemp("home")
+    (home / ".rafter").mkdir()
+    for f in (".rafter.yml", ".rafterignore"):
+        (root / f).unlink()
+    baseline = home / ".rafter" / "baseline.json"
+    baseline.write_text(json.dumps({"entries": [
+        {"file": str(root / f), "pattern": "AWS Access Key ID", "line": 1} for f in ("a.txt", "b.txt", "c.txt")]}))
+
+    def run(*args):
+        return subprocess.run([sys.executable, "-m", "rafter_cli", "secrets", "--engine", "patterns", "--baseline", *args],
+                              cwd=root, capture_output=True, text=True, env={**os.environ, "HOME": str(home)})
+
+    for args in ([], ["--staged"]):
+        r = run(*args)
+        assert r.returncode == 0
+        assert "(3 finding(s) hidden by baseline)" in r.stderr and "(3 hidden by exclusions)" in " ".join(r.stdout.split())
+        assert "hides 3 finding(s), and the file is outside the repository" in _line(run(*args, "--quiet"))
+    out = json.loads(run("--staged", "--json").stdout)
+    assert [s["source"] for s in out["_suppressed"]] == ["baseline"] * 3
+    assert out["_uncommitted_rules"] == [{"source": "baseline", "file": str(baseline), "state": "outside the repository"}]

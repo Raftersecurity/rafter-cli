@@ -81,3 +81,28 @@ it("lists what a directory scan leaves out, and says nothing when nothing is hid
   expect(plain.status).toBe(1);
   expect(plain.stderr).not.toMatch(/hidden|hides|not scanned/);
 });
+
+it("counts what the baseline hides, and says it is outside the repository", () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "rafter-home-"));
+  fs.mkdirSync(path.join(home, ".rafter"));
+  fs.rmSync(path.join(repo, ".rafter.yml"));
+  fs.rmSync(path.join(repo, ".rafterignore"));
+  const files = ["a.txt", "b.txt", "c.txt"];
+  fs.writeFileSync(path.join(home, ".rafter", "baseline.json"), JSON.stringify({
+    entries: files.map((f) => ({ file: path.join(repo, f), pattern: "AWS Access Key ID", line: 1 })),
+  }));
+  const run = (...args: string[]) => spawnSync("node", [CLI, "secrets", "--engine", "patterns", "--baseline", ...args], {
+    cwd: repo, encoding: "utf-8", env: { ...process.env, HOME: home },
+  });
+  for (const args of [["."], ["--staged"]]) {
+    const r = run(...args);
+    expect(r.status).toBe(0);
+    expect(r.stderr).toContain("(3 finding(s) hidden by baseline)");
+    expect(r.stdout).toContain("(3 hidden by exclusions)");
+    expect(run(...args, "--quiet").stderr).toMatch(/baseline.* hides 3 finding\(s\), and the file is outside the repository/);
+  }
+  const out = JSON.parse(run("--staged", "--json").stdout);
+  expect(out._suppressed.map((s: any) => s.source)).toEqual(files.map(() => "baseline"));
+  expect(out._uncommitted_rules).toEqual([{ source: "baseline", file: path.join(home, ".rafter", "baseline.json"), state: "outside the repository" }]);
+  fs.rmSync(home, { recursive: true, force: true });
+});

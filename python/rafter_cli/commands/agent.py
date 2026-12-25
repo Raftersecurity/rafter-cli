@@ -1845,6 +1845,7 @@ class EngineReport:
 
 
 _EXCLUDE_PATHS = "scan.exclude_paths"
+_BASELINE = "baseline"
 
 
 def _hidden_by_source(suppressed: list, suppressions: list, report: EngineReport | None) -> list[dict]:
@@ -1856,6 +1857,10 @@ def _hidden_by_source(suppressed: list, suppressions: list, report: EngineReport
         counts[s.source] = counts.get(s.source, 0) + 1
     out = []
     for source, count in counts.items():
+        if source == _BASELINE:
+            # Never committed, so nobody else can see what it hides.
+            out.append({"source": source, "count": count, "file": str(_BASELINE_PATH), "state": "outside the repository"})
+            continue
         if source == _EXCLUDE_PATHS:
             file = report.exclude_paths_file if report else None
         elif source == ".rafterignore":
@@ -2110,7 +2115,7 @@ def _run_git_added_line_scan(
     all_results = scan_added_diff_lines(added, repo_root, custom_patterns)
     exclude = scan_cfg.exclude_paths if scan_cfg else None
     all_results = _apply_exclude_paths(all_results, exclude, repo_root, report.excluded)
-    filtered = _apply_baseline(all_results, baseline_entries)
+    filtered = _apply_baseline(all_results, baseline_entries, report.excluded)
     _output_scan_results(
         filtered, json_output, quiet, context_label, format=format, suppressions=suppressions, report=report, out=out
     )
@@ -2767,7 +2772,7 @@ def scan(
         results = _scan_file(resolved_path, eng, custom_patterns, report=report)
 
     count_scan(report, time.monotonic() - scan_start)
-    filtered = _apply_baseline(results, baseline_entries)
+    filtered = _apply_baseline(results, baseline_entries, report.excluded)
     _output_scan_results(filtered, json_output, quiet, format=format, suppressions=suppressions, report=report)
 
 
@@ -4626,20 +4631,24 @@ def _load_baseline_entries() -> list[dict]:
     return _load_baseline().get("entries", [])
 
 
-def _apply_baseline(results: list[ScanResult], entries: list[dict]) -> list[ScanResult]:
+def _apply_baseline(results: list[ScanResult], entries: list[dict], hidden: list | None = None) -> list[ScanResult]:
+    from ..core.custom_patterns import SuppressedFinding
+
     if not entries:
         return results
     filtered = []
     for r in results:
-        kept = [
-            m for m in r.matches
+        kept = []
+        for m in r.matches:
             if not any(
                 e["file"] == r.file
                 and e["pattern"] == m.pattern.name
                 and (e.get("line") is None or e.get("line") == m.line)
                 for e in entries
-            )
-        ]
+            ):
+                kept.append(m)
+            elif hidden is not None:
+                hidden.append(SuppressedFinding(r.file, m.line, m.column, m.pattern.name, m.pattern.severity, None, _BASELINE))
         if kept:
             filtered.append(ScanResult(file=r.file, matches=kept))
         elif r.read_error:

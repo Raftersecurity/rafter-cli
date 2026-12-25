@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `rafter agent install-hook` stores how to start rafter in the git hooks, so they also work where git runs with a short `PATH`. Run it again to update an existing hook. The hooks now say why they block: a secret, a scan that did not finish, or a rafter that could not start. A stored rafter that starts and then fails blocks the commit. Both Node and Python.
 - `rafter agent install-hook` works from a linked worktree, and says so when `core.hooksPath` keeps the hook from running.
+- `rafter secrets --baseline` says how many findings the baseline hides, in the text and in JSON. Both Node and Python.
 - `rafter secrets` says how many findings `scan.exclude_paths` hides, also in JSON under `_suppressed`, names the file each hidden finding's rule comes from, and warns when that file is not committed. Both Node and Python.
 
 ### Security

@@ -257,7 +257,7 @@ def scan_local(
             all_results.extend(_scan_file(p, eng, custom_patterns, report=report))
 
     count_scan(report, time.monotonic() - scan_start)
-    filtered = _apply_baseline(all_results, baseline_entries)
+    filtered = _apply_baseline(all_results, baseline_entries, report.excluded)
     _output_scan_results(filtered, json_output, quiet, format=format, suppressions=suppressions, report=report, out=out)
 
 
