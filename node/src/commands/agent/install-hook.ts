@@ -5,6 +5,7 @@ import path from "path";
 import { execFileSync, execSync } from "child_process";
 import { fileURLToPath } from 'url';
 import { fmt } from "../../utils/formatter.js";
+import { isShipped } from "./install-files.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -41,33 +42,125 @@ function getTemplatePath(templateName: string): string {
   return templatePath;
 }
 
+/** Single-quoted for the hook's bash, with forward slashes on Windows (Git Bash reads `C:/…`). */
+export function shellQuote(p: string, platform: NodeJS.Platform = process.platform): string {
+  // A line of the hook cannot hold a newline; without the path, the hook uses PATH.
+  if (p === "" || /[\r\n]/.test(p)) return "";
+  const value = platform === "win32" ? p.replace(/\\/g, "/") : p;
+  return `'${value.replace(/'/g, `'\\''`)}'`;
+}
+
+/**
+ * How the hook starts this rafter without PATH. git runs hooks from editors,
+ * GUIs and cron with a short PATH, and dist/index.js starts through
+ * `#!/usr/bin/env node`, so node's path is stored too. The node found on PATH is
+ * kept as a second choice: Homebrew's `bin/node` survives an upgrade that
+ * removes the versioned directory process.execPath points into.
+ */
+function storedPaths(): { runtime: string; runtime2: string; entry: string } {
+  const names = process.platform === "win32" ? ["node.exe"] : ["node"];
+  const onPath = (process.env.PATH ?? "").split(path.delimiter)
+    .filter((dir) => path.isAbsolute(dir))
+    .flatMap((dir) => names.map((name) => path.join(dir, name)))
+    .find((file) => {
+      try { fs.accessSync(file, fs.constants.X_OK); return fs.statSync(file).isFile(); } catch { return false; }
+    }) ?? "";
+  return {
+    runtime: process.execPath,
+    runtime2: onPath === process.execPath ? "" : onPath,
+    entry: path.join(__dirname, "..", "..", "index.js"),
+  };
+}
+
+const STORED_PATH = /^(RAFTER_RUNTIME|RAFTER_RUNTIME_2|RAFTER_ENTRY)=.*$/gm;
+
+export function renderHook(
+  template: string,
+  paths: { runtime: string; runtime2: string; entry: string },
+  platform: NodeJS.Platform = process.platform,
+): string {
+  const values: Record<string, string> = {
+    RAFTER_RUNTIME: paths.runtime, RAFTER_RUNTIME_2: paths.runtime2, RAFTER_ENTRY: paths.entry,
+  };
+  return template.replace(STORED_PATH, (_line, name: string) => `${name}=${shellQuote(values[name], platform)}`);
+}
+
+/** Is this one of our hooks with nothing changed but the stored paths? */
+function isUnmodifiedHook(existing: string, template: string, templateName: string): boolean {
+  const blank = existing.replace(/\r\n/g, "\n").replace(STORED_PATH, "$1=");
+  return blank === template || isShipped(templateName, Buffer.from(blank, "utf-8"));
+}
+
+/** Where git looks for this repository's hooks by default; linked worktrees share the main one. */
+function defaultHooksDir(): string {
+  return path.resolve(execFileSync("git", ["rev-parse", "--git-common-dir"], { encoding: "utf-8" }).trim(), "hooks");
+}
+
+/** core.hooksPath (husky sets it, and `install-hook --global`) makes git ignore .git/hooks. */
+function warnIfHooksPathElsewhere(hooksDir: string, hookName: string): void {
+  let active: string;
+  try {
+    active = path.resolve(execFileSync("git", ["rev-parse", "--git-path", "hooks"], { encoding: "utf-8" }).trim());
+  } catch {
+    return;
+  }
+  const real = (p: string) => { try { return fs.realpathSync(p); } catch { return p; } };
+  if (real(active) === real(hooksDir)) return;
+  if (real(active) === real(path.join(os.homedir(), ".rafter", "git-hooks")) && fs.existsSync(path.join(active, hookName))) return;
+  const husky = active.split(path.sep).includes(".husky");
+  // Runs the hook just installed, so it works without rafter on PATH, and does
+  // nothing for people who share the file but have not installed the hook.
+  const command = `h="$(git rev-parse --git-common-dir)/hooks/${hookName}"; [ ! -x "$h" ] || "$h" "$@"`;
+  console.error(fmt.warning(`git runs this repository's hooks from ${active} (core.hooksPath), so this hook will not run`));
+  console.error(`   Add this line to ${husky ? `.husky/${hookName}` : path.join(active, hookName)}: ${command}`);
+}
+
 /**
  * Install hook for current repository
  */
 async function installLocalHook(hookName: string, templateName: string, quiet: boolean): Promise<void> {
+  let hooksDir: string;
   try {
     execSync("git rev-parse --git-dir", { stdio: "pipe" });
+    hooksDir = defaultHooksDir();
   } catch (e) {
     console.error(fmt.error("Not in a git repository"));
     console.error("   Run this command from inside a git repository");
     process.exit(1);
   }
 
-  const gitDir = execSync("git rev-parse --git-dir", { encoding: "utf-8" }).trim();
-  const hooksDir = path.resolve(gitDir, "hooks");
   const hookPath = path.join(hooksDir, hookName);
 
   if (!fs.existsSync(hooksDir)) {
     fs.mkdirSync(hooksDir, { recursive: true });
   }
 
+  const template = fs.readFileSync(getTemplatePath(templateName), "utf-8");
+  const hookContent = renderHook(template, storedPaths());
+
   if (fs.existsSync(hookPath)) {
     const existing = fs.readFileSync(hookPath, "utf-8");
     const marker = hookName === "pre-push" ? "Rafter Security Pre-Push Hook" : "Rafter Security Pre-Commit Hook";
     if (existing.includes(marker)) {
-      if (!quiet) {
+      const unmodified = isUnmodifiedHook(existing, template, templateName);
+      if (unmodified && existing !== hookContent) {
+        // The stored paths may have been set by hand, so they are not lost.
+        const stored = (text: string) => (text.replace(/\r\n/g, "\n").match(STORED_PATH) ?? []).filter((l) => !l.endsWith("=")).join("\n");
+        const backup = stored(existing) && stored(existing) !== stored(hookContent) ? `${hookPath}.backup-${Date.now()}` : "";
+        if (backup) fs.copyFileSync(hookPath, backup);
+        fs.writeFileSync(hookPath, hookContent, "utf-8");
+        fs.chmodSync(hookPath, 0o755);
+        if (!quiet) {
+          console.log(fmt.success(`Updated Rafter ${hookName} hook`));
+          if (backup) console.log(`   Its stored paths changed. The previous hook is saved as ${path.basename(backup)}`);
+        }
+      } else if (!quiet) {
         console.log(fmt.success(`Rafter ${hookName} hook already installed`));
+        if (!unmodified) {
+          console.log(`   It was changed by hand, so it was not updated. For the current version, delete ${hookPath} and run this again.`);
+        }
       }
+      warnIfHooksPathElsewhere(hooksDir, hookName);
       return;
     }
     const backupPath = `${hookPath}.backup-${Date.now()}`;
@@ -77,9 +170,9 @@ async function installLocalHook(hookName: string, templateName: string, quiet: b
     }
   }
 
-  const hookContent = fs.readFileSync(getTemplatePath(templateName), "utf-8");
   fs.writeFileSync(hookPath, hookContent, "utf-8");
   fs.chmodSync(hookPath, 0o755);
+  warnIfHooksPathElsewhere(hooksDir, hookName);
 
   if (quiet) {
     return;
@@ -119,8 +212,8 @@ async function installGlobalHook(hookName: string, templateName: string, quiet: 
     fs.mkdirSync(globalHooksDir, { recursive: true });
   }
 
-  const hookContent = fs.readFileSync(getTemplatePath(templateName), "utf-8");
-  fs.writeFileSync(hookPath, hookContent, "utf-8");
+  const template = fs.readFileSync(getTemplatePath(templateName), "utf-8");
+  fs.writeFileSync(hookPath, renderHook(template, storedPaths()), "utf-8");
   fs.chmodSync(hookPath, 0o755);
 
   try {

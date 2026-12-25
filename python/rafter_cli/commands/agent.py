@@ -3035,29 +3035,130 @@ def install_hook(
         _install_local_hook(hook_name, quiet=quiet)
 
 
+def _shell_quote(p: str, plat: str | None = None) -> str:
+    """Single-quoted for the hook's bash, with forward slashes on Windows (Git Bash reads ``C:/...``)."""
+    # A line of the hook cannot hold a newline; without the path, the hook uses PATH.
+    if not p or re.search(r"[\r\n]", p):
+        return ""
+    value = p.replace("\\", "/") if (plat or sys.platform) == "win32" else p
+    return "'" + value.replace("'", "'\\''") + "'"
+
+
+def _stored_paths() -> dict[str, str]:
+    """How the hook starts this rafter without PATH.
+
+    git runs hooks from editors, GUIs and cron with a short PATH. The console
+    script is run with this interpreter, never ``-m rafter_cli``: that would
+    import from the repository being committed to. On Windows the script is an
+    .exe and runs by itself.
+    """
+    import sysconfig
+
+    name = "rafter.exe" if sys.platform == "win32" else "rafter"
+    candidates = [Path(sys.executable).parent / name, Path(sysconfig.get_path("scripts")) / name]
+    if Path(sys.argv[0]).name == name:
+        candidates.insert(0, Path(os.path.abspath(sys.argv[0])))
+    entry = next((str(c) for c in candidates if c.is_file()), "")
+    if not entry:
+        return {"RAFTER_RUNTIME": "", "RAFTER_RUNTIME_2": "", "RAFTER_ENTRY": ""}
+    if sys.platform == "win32":
+        return {"RAFTER_RUNTIME": entry, "RAFTER_RUNTIME_2": "", "RAFTER_ENTRY": ""}
+    return {"RAFTER_RUNTIME": sys.executable, "RAFTER_RUNTIME_2": "", "RAFTER_ENTRY": entry}
+
+
+_STORED_PATH = re.compile(r"^(RAFTER_RUNTIME|RAFTER_RUNTIME_2|RAFTER_ENTRY)=.*$", re.MULTILINE)
+
+
+def _render_hook(template: str, paths: dict[str, str], plat: str | None = None) -> str:
+    return _STORED_PATH.sub(lambda m: f"{m[1]}={_shell_quote(paths[m[1]], plat)}", template)
+
+
+def _write_hook(hook_path: Path, content: str) -> None:
+    # Bytes, so Windows does not write CRLF: bash cannot run "#!/bin/bash\r".
+    hook_path.write_bytes(content.encode("utf-8"))
+    hook_path.chmod(hook_path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+
+
+def _is_unmodified_hook(existing: str, template: str, hook_name: str) -> bool:
+    """Is this one of our hooks with nothing changed but the stored paths?"""
+    from .install_files import is_shipped
+
+    blank = _STORED_PATH.sub(r"\1=", existing.replace("\r\n", "\n"))
+    return blank == template or is_shipped(f"{hook_name}-hook.sh", blank.encode("utf-8"))
+
+
+def _git_path(*args: str) -> Path:
+    out = subprocess.run(["git", "rev-parse", *args], capture_output=True, text=True, check=True).stdout
+    return Path(os.path.abspath(out.strip()))
+
+
+def _warn_if_hooks_path_elsewhere(hooks_dir: Path, hook_name: str) -> None:
+    """core.hooksPath (husky sets it, and ``install-hook --global``) makes git ignore .git/hooks."""
+    try:
+        active = _git_path("--git-path", "hooks")
+    except subprocess.CalledProcessError:
+        return
+    if active.resolve() == hooks_dir.resolve():
+        return
+    if active.resolve() == (Path.home() / ".rafter" / "git-hooks").resolve() and (active / hook_name).exists():
+        return
+    where = f".husky/{hook_name}" if ".husky" in active.parts else active / hook_name
+    # Runs the hook just installed, so it works without rafter on PATH, and does
+    # nothing for people who share the file but have not installed the hook.
+    command = f'h="$(git rev-parse --git-common-dir)/hooks/{hook_name}"; [ ! -x "$h" ] || "$h" "$@"'
+    print(
+        fmt.warning(f"git runs this repository's hooks from {active} (core.hooksPath), so this hook will not run"),
+        file=sys.stderr,
+    )
+    print(f"   Add this line to {where}: {command}", file=sys.stderr)
+
+
 def _install_local_hook(hook_name: str = "pre-commit", quiet: bool = False) -> None:
     """Install hook for the current repository."""
     try:
-        git_dir = subprocess.run(
-            ["git", "rev-parse", "--git-dir"],
-            capture_output=True, text=True, check=True,
-        ).stdout.strip()
+        # Linked worktrees share the main repository's hooks.
+        hooks_dir = _git_path("--git-common-dir") / "hooks"
     except subprocess.CalledProcessError:
         rprint(fmt.error("Not in a git repository"), file=sys.stderr)
         print("   Run this command from inside a git repository", file=sys.stderr)
         raise typer.Exit(code=1)
 
-    hooks_dir = Path(git_dir).resolve() / "hooks"
     hook_path = hooks_dir / hook_name
 
     hooks_dir.mkdir(parents=True, exist_ok=True)
 
+    template = _get_hook_template(hook_name)
+    hook_content = _render_hook(template, _stored_paths())
+
     if hook_path.exists():
-        existing = hook_path.read_text(encoding="utf-8")
+        existing = hook_path.read_bytes().decode("utf-8", errors="replace")
         marker = f"Rafter Security Pre-{'Push' if hook_name == 'pre-push' else 'Commit'} Hook"
         if marker in existing:
-            if not quiet:
+            unmodified = _is_unmodified_hook(existing, template, hook_name)
+            if unmodified and existing != hook_content:
+                import time
+
+                # The stored paths may have been set by hand, so they are not lost.
+                def stored(text: str) -> list[str]:
+                    return [m[0] for m in _STORED_PATH.finditer(text.replace("\r\n", "\n")) if not m[0].endswith("=")]
+
+                backup = None
+                if stored(existing) and stored(existing) != stored(hook_content):
+                    backup = hook_path.with_name(f"{hook_name}.backup-{int(time.time() * 1000)}")
+                    backup.write_bytes(hook_path.read_bytes())
+                _write_hook(hook_path, hook_content)
+                if not quiet:
+                    rprint(fmt.success(f"Updated Rafter {hook_name} hook"))
+                    if backup:
+                        print(f"   Its stored paths changed. The previous hook is saved as {backup.name}")
+            elif not quiet:
                 rprint(fmt.success(f"Rafter {hook_name} hook already installed"))
+                if not unmodified:
+                    print(
+                        "   It was changed by hand, so it was not updated. For the current version, "
+                        f"delete {hook_path} and run this again."
+                    )
+            _warn_if_hooks_path_elsewhere(hooks_dir, hook_name)
             return
         import time
         backup_path = hook_path.with_name(f"{hook_name}.backup-{int(time.time() * 1000)}")
@@ -3065,9 +3166,8 @@ def _install_local_hook(hook_name: str = "pre-commit", quiet: bool = False) -> N
         if not quiet:
             rprint(fmt.info(f"Backed up existing hook to: {backup_path.name}"))
 
-    hook_content = _get_hook_template(hook_name)
-    hook_path.write_text(hook_content, encoding="utf-8")
-    hook_path.chmod(hook_path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    _write_hook(hook_path, hook_content)
+    _warn_if_hooks_path_elsewhere(hooks_dir, hook_name)
 
     if quiet:
         return
@@ -3095,9 +3195,7 @@ def _install_global_hook(hook_name: str = "pre-commit", quiet: bool = False) -> 
 
     global_hooks_dir.mkdir(parents=True, exist_ok=True)
 
-    hook_content = _get_hook_template(hook_name)
-    hook_path.write_text(hook_content, encoding="utf-8")
-    hook_path.chmod(hook_path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    _write_hook(hook_path, _render_hook(_get_hook_template(hook_name), _stored_paths()))
 
     try:
         subprocess.run(

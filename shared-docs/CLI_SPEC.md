@@ -1023,6 +1023,18 @@ Install git pre-commit hook for automatic secret scanning.
 - `--push` — install pre-push hook instead of pre-commit
 - `--quiet` — suppress informational and success output while installing the Git hook; errors remain visible on stderr and retain a nonzero exit code. Works with local, `--global`, and `--push` installation.
 
+The hook runs the `rafter` on `PATH`. If there is none, or it cannot start, the hook starts the rafter that installed it from paths stored in the hook: Node plus the CLI's `index.js`, or Python plus the console script. git runs hooks from editors, GUIs and cron, where `PATH` is often short. A stored file runs only if you or root own it and nobody else can change it (not checked on Windows). The hook chooses the rafter before it scans; once a scan has started, only a clean result lets git continue.
+
+| Outcome | Hook |
+|---------|------|
+| No secret found | passes |
+| Secret found | blocks |
+| The scan did not finish (an exit code above 1, or rafter was killed), or git cannot list the staged files or the commits | blocks, and says that this does not mean a secret was found |
+| rafter is on `PATH`, but neither it nor the stored one can start | blocks, and says that nothing was scanned |
+| No rafter on `PATH`, and the stored one is gone, cannot start or is not safe to run | warns that nothing was scanned and why, and passes |
+
+Running `install-hook` again updates a hook that rafter wrote and nobody edited; an edited one is kept. When the stored paths change, the previous hook is saved beside it. From a linked worktree the hook goes into the main repository's hooks directory, where git looks. When `core.hooksPath` points somewhere else (husky does this), a warning on stderr names the file to edit instead.
+
 ### rafter agent config SUBCOMMAND
 
 Manage agent configuration (dot-notation paths).
