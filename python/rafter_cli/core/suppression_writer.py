@@ -4,10 +4,13 @@ Mirrors node/src/core/suppression-writer.ts — keep both in sync.
 """
 from __future__ import annotations
 
+import copy
 import json
 from pathlib import Path
 
 from ..utils.git import get_git_root
+from ..utils.user_file import write_user_file
+from ..utils.yaml_edit import edit_yaml
 from .policy_loader import find_policy_file
 
 
@@ -65,6 +68,8 @@ def write_suppression(
         if parsed is not None and not isinstance(parsed, dict):
             raise ValueError(f"Left {target} unchanged: its YAML is not a mapping of keys to values.")
         raw = parsed or {}
+        if not isinstance(raw.get("ignore"), (list, type(None))):
+            raise ValueError(f'Left {target} unchanged: "ignore" is not a list.')
         action = "appended"
     else:
         root = get_git_root() or base_dir
@@ -72,7 +77,7 @@ def write_suppression(
         action = "created"
 
     target = Path(target)
-    ignore_list = raw.get("ignore") if isinstance(raw.get("ignore"), list) else []
+    ignore_list = copy.deepcopy(raw.get("ignore") or [])
 
     new_entry: dict = {"paths": norm_paths}
     if norm_rules:
@@ -108,8 +113,11 @@ def write_suppression(
 
     raw["ignore"] = ignore_list
 
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(yaml.safe_dump(raw, sort_keys=False, default_flow_style=False), encoding="utf-8", newline="\n")
+    old = target.read_bytes().decode("utf-8") if target.exists() else ""
+    text = edit_yaml(old, raw)
+    if text is None:
+        raise ValueError(f"Left {target} unchanged: it has comments that rewriting it would drop. Add the ignore entry by hand.")
+    write_user_file(target, text)
 
     return {
         "file": str(target),

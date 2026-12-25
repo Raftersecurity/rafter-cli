@@ -25,7 +25,7 @@ import path from "path";
 import { createRequire } from "module";
 import { fileURLToPath } from "url";
 import { fmt } from "../../utils/formatter.js";
-import { KNOWN_SKILL_NAMES, RETIRED_SKILL_NAMES, isRafterAuthoredSkillDir, removeRetiredSkills } from "../skill/registry.js";
+import { KNOWN_SKILL_NAMES, RETIRED_SKILL_NAMES, isRafterAuthoredSkillDir, removeRetiredSkills, setOwnershipCheck } from "../skill/registry.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -154,6 +154,21 @@ function writeNoFollow(p: string, content: string | Buffer): void {
     throw e;
   }
 }
+
+/** True when the file holds content rafter shipped, so deleting it loses nothing. */
+export function isRafters(file: string): boolean {
+  let data: Buffer;
+  try {
+    data = fs.readFileSync(file);
+  } catch {
+    return false;
+  }
+  const lf = Buffer.from(data.toString("latin1").replace(/\r\n/g, "\n"), "latin1");
+  const digests = [sha256(data), sha256(lf)];
+  return [...shippedHashes().values()].some((shas) => digests.some((d) => shas.has(d)));
+}
+
+setOwnershipCheck(isRafters);
 
 export function manifestPath(root: string): string {
   return path.join(root, ".rafter", "installed.json");

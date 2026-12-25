@@ -10,6 +10,7 @@ from pathlib import Path
 import typer
 from rich import print as rprint
 
+from ..utils.user_file import LeftAlone, write_user_file
 from ..utils.formatter import fmt
 from ..utils.git import _run
 
@@ -244,8 +245,11 @@ def ci_init(
     use_main = main_path is not None and _is_ours_or_absent(Path(main_path))
     out_path = Path(output or (main_path if use_main else default_path))
 
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(content, encoding="utf-8", newline="\n")
+    try:
+        write_user_file(out_path, content)
+    except LeftAlone as e:
+        rprint(fmt.error(str(e)), file=sys.stderr)
+        raise typer.Exit(code=1)
 
     rprint(fmt.success(f"Generated {plat} CI config at {out_path}"))
     if main_path and out_path.resolve() != Path(main_path).resolve():

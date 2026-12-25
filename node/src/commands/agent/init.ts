@@ -11,7 +11,9 @@ import { fileURLToPath } from "url";
 import { createRequire } from "module";
 import { askYesNo } from "../../utils/prompt.js";
 import { fmt } from "../../utils/formatter.js";
-import { loadConfig, UnusableConfig } from "../../utils/config-file.js";
+import { loadConfig, readConfigText, UnusableConfig, writeYaml } from "../../utils/config-file.js";
+import { LeftAlone, setQuiet, writeUserFile } from "../../utils/user-file.js";
+import { editYaml } from "../../utils/yaml-edit.js";
 import { injectInstructionFile, injectAiderNote, retireInstructionFile } from "./instruction-block.js";
 import { KNOWN_SKILL_NAMES } from "../skill/registry.js";
 import {
@@ -485,7 +487,7 @@ function configStep<T>(step: () => T): T | null {
   try {
     return step();
   } catch (e) {
-    if (!(e instanceof UnusableConfig)) throw e;
+    if (!(e instanceof LeftAlone)) throw e;
     console.error(fmt.error(e.message));
     return null;
   }
@@ -570,7 +572,7 @@ function installClaudeCodeHooks(root: string, out: InitOutput): ClaudeHookInstal
     { matcher: "Bash|Write|Edit|MultiEdit", hooks: [postHook] },
   );
 
-  fs.writeFileSync(settingsPath, JSON.stringify(settings, null, 2), "utf-8");
+  writeUserFile(settingsPath, JSON.stringify(settings, null, 2));
   out.info(fmt.success(`Installed PreToolUse hooks to ${settingsPath}`));
   out.info(fmt.success(`Installed PostToolUse hooks to ${settingsPath}`));
   return { freshPre: fresh.pre, probe, keptPrior: chosen.keptPrior ? preCommand : null };
@@ -618,7 +620,7 @@ function installCodexHooks(root: string, out: InitOutput): void {
     { matcher: "Bash|apply_patch", hooks: [postHook] },
   );
 
-  fs.writeFileSync(hooksPath, JSON.stringify(config, null, 2), "utf-8");
+  writeUserFile(hooksPath, JSON.stringify(config, null, 2));
   out.info(fmt.success(`Installed hooks to ${hooksPath}`));
 }
 
@@ -662,7 +664,7 @@ function installCursorHooks(root: string, out: InitOutput): void {
     config.hooks[event].push({ command, type: "command", timeout: 5000 });
   }
 
-  fs.writeFileSync(hooksPath, JSON.stringify(config, null, 2), "utf-8");
+  writeUserFile(hooksPath, JSON.stringify(config, null, 2));
   out.info(fmt.success(`Installed hooks to ${hooksPath}`));
 }
 
@@ -745,7 +747,7 @@ function installGeminiHooks(root: string, out: InitOutput): void {
     hooks: [{ type: "command", command: absoluteHookCommand("posttool --format gemini"), timeout: 5000 }],
   });
 
-  fs.writeFileSync(settingsPath, JSON.stringify(settings, null, 2), "utf-8");
+  writeUserFile(settingsPath, JSON.stringify(settings, null, 2));
   out.info(fmt.success(`Installed hooks to ${settingsPath}`));
 }
 
@@ -785,7 +787,7 @@ function installClaudeCodeMcp(root: string, out: InitOutput): boolean {
   if (!config.mcpServers) config.mcpServers = {};
   config.mcpServers.rafter = { ...RAFTER_MCP_ENTRY };
 
-  fs.writeFileSync(mcpPath, JSON.stringify(config, null, 2), "utf-8");
+  writeUserFile(mcpPath, JSON.stringify(config, null, 2));
   out.info(fmt.success(`Installed Rafter MCP server to ${mcpPath}`));
   return true;
 }
@@ -806,7 +808,7 @@ function installGeminiMcp(root: string, out: InitOutput): boolean {
   if (!settings.mcpServers) settings.mcpServers = {};
   settings.mcpServers.rafter = { ...RAFTER_MCP_ENTRY };
 
-  fs.writeFileSync(settingsPath, JSON.stringify(settings, null, 2), "utf-8");
+  writeUserFile(settingsPath, JSON.stringify(settings, null, 2));
   out.info(fmt.success(`Installed Rafter MCP server to ${settingsPath}`));
   return true;
 }
@@ -827,7 +829,7 @@ function installCursorMcp(root: string, out: InitOutput): boolean {
   if (!config.mcpServers) config.mcpServers = {};
   config.mcpServers.rafter = { ...RAFTER_MCP_ENTRY };
 
-  fs.writeFileSync(mcpPath, JSON.stringify(config, null, 2), "utf-8");
+  writeUserFile(mcpPath, JSON.stringify(config, null, 2));
   out.info(fmt.success(`Installed Rafter MCP server to ${mcpPath}`));
   return true;
 }
@@ -848,7 +850,7 @@ function installWindsurfMcp(root: string, out: InitOutput): boolean {
   if (!config.mcpServers) config.mcpServers = {};
   config.mcpServers.rafter = { ...RAFTER_MCP_ENTRY };
 
-  fs.writeFileSync(mcpPath, JSON.stringify(config, null, 2), "utf-8");
+  writeUserFile(mcpPath, JSON.stringify(config, null, 2));
   out.info(fmt.success(`Installed Rafter MCP server to ${mcpPath}`));
   return true;
 }
@@ -879,7 +881,7 @@ function installContinueDevMcp(root: string, out: InitOutput): boolean {
     fs.mkdirSync(continueDir, { recursive: true });
   }
 
-  const config = loadConfig(configPath);
+  const config = loadConfig(configPath, "JSON", { serverList: true });
 
   if (!config.mcpServers) config.mcpServers = [];
 
@@ -898,7 +900,7 @@ function installContinueDevMcp(root: string, out: InitOutput): boolean {
     config.mcpServers.rafter = { ...RAFTER_MCP_ENTRY };
   }
 
-  fs.writeFileSync(configPath, JSON.stringify(config, null, 2), "utf-8");
+  writeUserFile(configPath, JSON.stringify(config, null, 2));
   out.info(fmt.success(`Installed Rafter MCP server to ${configPath}`));
   return true;
 }
@@ -947,7 +949,7 @@ function installHermesMcp(root: string, out: InitOutput): boolean {
   }
   config.mcp_servers.rafter = { ...RAFTER_MCP_ENTRY };
 
-  fs.writeFileSync(configPath, yaml.dump(config), "utf-8");
+  writeYaml(configPath, config);
   out.info(fmt.success(`Installed Rafter MCP server to ${configPath}`));
   return true;
 }
@@ -989,7 +991,7 @@ function installOpenCodeMcp(root: string, out: InitOutput): boolean {
   }
   config.mcp.rafter = { ...RAFTER_OPENCODE_MCP_ENTRY };
 
-  fs.writeFileSync(configPath, JSON.stringify(config, null, 2), "utf-8");
+  writeUserFile(configPath, JSON.stringify(config, null, 2));
   out.info(fmt.success(`Installed Rafter MCP server to ${configPath}`));
   return true;
 }
@@ -1008,7 +1010,7 @@ function installAiderRead(root: string, out: InitOutput): boolean {
   // 2. Update .aider.conf.yml read: list.
   let raw = "";
   if (fs.existsSync(configPath)) {
-    raw = fs.readFileSync(configPath, "utf-8");
+    raw = readConfigText(configPath);
   }
 
   // 2a. Strip the legacy mcp-server-command line(s). Match a contiguous block
@@ -1029,6 +1031,9 @@ function installAiderRead(root: string, out: InitOutput): boolean {
       } else if (loaded !== null && loaded !== undefined) {
         throw new UnusableConfig(configPath, "its YAML is not a mapping of keys to values");
       }
+      if (![undefined, null].includes(parsed.read) && typeof parsed.read !== "string" && !Array.isArray(parsed.read)) {
+        throw new UnusableConfig(configPath, '"read" is not what rafter expects there');
+      }
     } catch (e) {
       if (e instanceof UnusableConfig) throw e;
       out.warn(fmt.warning(`Existing ${configPath} was not valid YAML — preserving raw content and appending read: entry`));
@@ -1037,7 +1042,7 @@ function installAiderRead(root: string, out: InitOutput): boolean {
       if (!new RegExp(`^read:\\s*\\[?[^\\n]*\\b${RAFTER_READ_ENTRY}\\b`, "m").test(raw)) {
         const sep = raw.length > 0 && !raw.endsWith("\n") ? "\n" : "";
         raw = `${raw}${sep}read:\n  - ${RAFTER_READ_ENTRY}\n`;
-        fs.writeFileSync(configPath, raw, "utf-8");
+        writeUserFile(configPath, raw);
       }
       out.info(fmt.success(`Installed Rafter read-only context to ${configPath}`));
       return true;
@@ -1057,7 +1062,12 @@ function installAiderRead(root: string, out: InitOutput): boolean {
   }
   parsed.read = reads;
 
-  fs.writeFileSync(configPath, yaml.dump(parsed), "utf-8");
+  // Edit the text with the legacy lines taken out, so its comments stay.
+  const text = editYaml(raw, parsed);
+  if (text === null) {
+    throw new UnusableConfig(configPath, `it has comments that rewriting it would drop; add ${RAFTER_READ_ENTRY} to read: by hand`);
+  }
+  writeUserFile(configPath, text);
   out.info(fmt.success(`Installed Rafter read-only context to ${rafterMdPath} + ${configPath}`));
   return true;
 }
@@ -1201,6 +1211,7 @@ export interface AgentInitOptions {
  */
 export async function runAgentInit(opts: AgentInitOptions): Promise<void> {
   const out = createInitOutput(opts.quiet === true);
+  setQuiet(opts.quiet === true);
   out.info(fmt.header(opts.mode === "update" ? "Rafter Agent Update" : "Rafter Agent Security Setup"));
   out.info(fmt.divider());
   out.info();

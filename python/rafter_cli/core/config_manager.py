@@ -7,6 +7,8 @@ import sys
 from dataclasses import asdict, fields as _fields
 from pathlib import Path
 
+from ..utils.config_file import load_config
+from ..utils.user_file import LeftAlone, write_user_file
 from .config_schema import (
     CONFIG_VERSION,
     RafterConfig,
@@ -84,7 +86,13 @@ class ConfigManager:
             self._path.parent.chmod(0o700)  # dir may hold credentials/audit log
         except OSError:
             pass
-        self._path.write_text(json.dumps(self._to_dict(config), indent=2), encoding="utf-8", newline="\n")
+        try:
+            load_config(self._path)
+            write_user_file(self._path, json.dumps(self._to_dict(config), indent=2), copy=False)
+        except LeftAlone as e:
+            # Defaults stand in for what could not be read; they must not replace it.
+            print(f"rafter: {e}", file=sys.stderr)
+            return
         # Config may hold a backend API key — keep it owner-only. write_text does
         # not set mode, and an existing file keeps its old perms, so chmod here.
         try:

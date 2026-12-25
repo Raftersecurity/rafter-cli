@@ -77,18 +77,17 @@ class TestInstallHermesMcp:
             _install_hermes_mcp(tmp_path)
         assert (hermes_dir / "config.yaml").read_text() == broken
 
-    def test_replaces_array_shape_mcp_servers(self, tmp_path, monkeypatch):
-        """If a user wrote `mcp_servers:` as a list (wrong shape), the
-        installer must coerce it to a dict rather than blow up."""
+    def test_leaves_array_shape_mcp_servers(self, tmp_path, monkeypatch):
+        """`mcp_servers:` as a list is a shape rafter does not know."""
         monkeypatch.setattr(Path, "home", lambda: tmp_path)
         hermes_dir = tmp_path / ".hermes"
         hermes_dir.mkdir()
-        (hermes_dir / "config.yaml").write_text(yaml.safe_dump({"mcp_servers": ["junk"]}))
+        written = yaml.safe_dump({"mcp_servers": ["junk"]})
+        (hermes_dir / "config.yaml").write_text(written)
 
-        assert _install_hermes_mcp(tmp_path)
-        config = yaml.safe_load((hermes_dir / "config.yaml").read_text())
-        assert isinstance(config["mcp_servers"], dict)
-        assert config["mcp_servers"]["rafter"]["command"] == "rafter"
+        with pytest.raises(UnusableConfig):
+            _install_hermes_mcp(tmp_path)
+        assert (hermes_dir / "config.yaml").read_text() == written
 
 
 class TestHermesDetection:
@@ -197,18 +196,16 @@ class TestInstallOpenCodeMcp:
             _install_opencode_mcp(tmp_path)
         assert (opencode_dir / "opencode.json").read_text() == "{ this is not valid json"
 
-    def test_replaces_array_shape_mcp(self, tmp_path, monkeypatch):
-        """If a user wrote `mcp:` as a list (wrong shape), the installer must
-        coerce it to a dict rather than blow up."""
+    def test_leaves_array_shape_mcp(self, tmp_path, monkeypatch):
+        """`mcp:` as a list is a shape rafter does not know."""
         monkeypatch.setattr(Path, "home", lambda: tmp_path)
         opencode_dir = tmp_path / ".config" / "opencode"
         opencode_dir.mkdir(parents=True)
         (opencode_dir / "opencode.json").write_text(json.dumps({"mcp": ["junk"]}))
 
-        assert _install_opencode_mcp(tmp_path)
-        config = json.loads((opencode_dir / "opencode.json").read_text())
-        assert isinstance(config["mcp"], dict)
-        assert config["mcp"]["rafter"]["command"] == ["rafter", "mcp", "serve"]
+        with pytest.raises(UnusableConfig):
+            _install_opencode_mcp(tmp_path)
+        assert json.loads((opencode_dir / "opencode.json").read_text()) == {"mcp": ["junk"]}
 
     def test_leaves_non_object_toplevel(self, tmp_path, monkeypatch):
         monkeypatch.setattr(Path, "home", lambda: tmp_path)

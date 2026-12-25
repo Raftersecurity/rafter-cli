@@ -26,6 +26,7 @@ import { installUsageCounters } from "./core/usage-counters.js";
 import { checkForUpdate } from "./utils/update-checker.js";
 import { setAgentMode } from "./utils/formatter.js";
 import { createRequire } from "module";
+import { LeftAlone } from "./utils/user-file.js";
 
 // Commands call process.exit() right after writing results. When stdout is a
 // pipe, Node writes asynchronously and exit drops whatever is still queued, so
@@ -155,5 +156,14 @@ checkForUpdate(VERSION).then((notice) => {
 });
 
 installUsageCounters(program);
+
+// A file left alone is an answer, not a crash: one line, no stack.
+const refuse = (e: unknown) => {
+  if (!(e instanceof LeftAlone)) throw e;
+  console.error(e.message);
+  process.exit(1);
+};
+process.on("uncaughtException", refuse);
+process.on("unhandledRejection", refuse);
 
 program.parse();

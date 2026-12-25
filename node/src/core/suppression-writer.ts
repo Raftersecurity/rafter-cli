@@ -3,6 +3,8 @@ import path from "path";
 import { execSync } from "child_process";
 import yaml from "js-yaml";
 import { findPolicyFile } from "./policy-loader.js";
+import { writeUserFile } from "../utils/user-file.js";
+import { editYaml } from "../utils/yaml-edit.js";
 
 export interface SuppressionInput {
   /** File path or glob to suppress findings in. Required, non-empty. */
@@ -99,6 +101,9 @@ export function writeSuppression(input: SuppressionInput): SuppressionResult {
   if (target && fs.existsSync(target)) {
     const parsed = readPolicyForRewrite(target);
     raw = parsed ?? {};
+    if (raw.ignore !== undefined && raw.ignore !== null && !Array.isArray(raw.ignore)) {
+      throw new Error(`Left ${target} unchanged: "ignore" is not a list.`);
+    }
     action = "appended";
   } else {
     const root = getGitRoot(baseDir) || baseDir;
@@ -106,7 +111,8 @@ export function writeSuppression(input: SuppressionInput): SuppressionResult {
     action = "created";
   }
 
-  const ignoreList: any[] = Array.isArray(raw.ignore) ? raw.ignore : [];
+  // A copy: the edit is checked against the file as it was.
+  const ignoreList: any[] = structuredClone(Array.isArray(raw.ignore) ? raw.ignore : []);
 
   const newEntry: { paths: string[]; rules?: string[]; reason?: string } = { paths };
   if (rules && rules.length > 0) newEntry.rules = rules;
@@ -131,7 +137,12 @@ export function writeSuppression(input: SuppressionInput): SuppressionResult {
   const dumped = yaml.dump(raw, { lineWidth: 100, noRefs: true, sortKeys: false });
   const dir = path.dirname(target);
   if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(target, dumped, "utf-8");
+  const before = fs.existsSync(target) ? fs.readFileSync(target, "utf-8") : "";
+  const text = editYaml(before, raw);
+  if (text === null) {
+    throw new Error(`Left ${target} unchanged: it has comments that rewriting it would drop. Add the ignore entry by hand.`);
+  }
+  writeUserFile(target, text);
 
   return {
     file: target,

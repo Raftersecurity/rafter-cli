@@ -7,20 +7,30 @@ from typing import Any
 
 import yaml
 
+from .user_file import LeftAlone, write_user_file
+from .yaml_edit import edit_yaml
 
-class UnusableConfig(RuntimeError):
+#: The events rafter adds hooks to; each holds a list of objects.
+_HOOK_EVENTS = (
+    "PreToolUse", "PostToolUse", "SessionStart", "BeforeTool", "AfterTool",
+    "preToolUse", "postToolUse", "beforeShellExecution",
+)
+
+
+class UnusableConfig(LeftAlone):
     """The file holds something that cannot be merged into, so it must be left alone."""
 
 
-def load_config(path: Path, kind: str = "JSON") -> dict[str, Any]:
+def load_config(path: Path, kind: str = "JSON", *, server_list: bool = False) -> dict[str, Any]:
     """The mapping in ``path``; empty when the file is missing or blank.
 
-    Raises rather than answering empty when there is content it cannot read:
-    the caller writes the answer back, which would replace the file.
+    Raises rather than answering empty when there is content it cannot read, or
+    a part rafter changes has a shape it does not know: the caller writes the
+    answer back. ``server_list`` allows Continue's list of MCP servers.
     """
     if not path.exists():
         return {}
-    text = path.read_text(encoding="utf-8-sig", errors="replace")
+    text = read_config_text(path).removeprefix("\ufeff")
     if not text.strip():
         return {}
     try:
@@ -31,7 +41,57 @@ def load_config(path: Path, kind: str = "JSON") -> dict[str, Any]:
         return {}
     if not isinstance(data, dict):
         raise unusable(path, f"its {kind} is not a mapping of keys to values")
+    _check_shape(path, data, server_list)
     return data
+
+
+def read_config_text(path: Path) -> str:
+    """The text of ``path``, byte order mark and line endings included.
+
+    Strict: a byte that is not UTF-8 would be lost when the file is written back.
+    """
+    try:
+        return path.read_bytes().decode("utf-8")
+    except UnicodeDecodeError:
+        raise unusable(path, "it is not UTF-8") from None
+
+
+def _check_shape(path: Path, data: dict, server_list: bool) -> None:
+    """An absent or null part is filled in; any other unexpected one is refused."""
+
+    def part(holder: dict, key: str, kinds: tuple, name: str) -> Any:
+        if key in holder and holder[key] is None:
+            del holder[key]
+        value = holder.get(key)
+        if value is not None and not isinstance(value, kinds):
+            raise unusable(path, f'"{name}" is not what rafter expects there')
+        return value
+
+    def objects(items: Any, name: str) -> None:
+        if any(not isinstance(i, dict) for i in items or []):
+            raise unusable(path, f'"{name}" holds an entry that is not an object')
+
+    for key in ("mcp", "mcp_servers"):
+        part(data, key, (dict,), key)
+    servers = part(data, "mcpServers", (dict, list) if server_list else (dict,), "mcpServers")
+    if isinstance(servers, list):
+        objects(servers, "mcpServers")
+    hooks = part(data, "hooks", (dict,), "hooks")
+    for event in _HOOK_EVENTS if hooks else ():
+        entries = part(hooks, event, (list,), f"hooks.{event}")
+        objects(entries, f"hooks.{event}")
+        for entry in entries or []:
+            inner = part(entry, "hooks", (list,), f"hooks.{event}[].hooks")
+            objects(inner, f"hooks.{event}[].hooks")
+
+
+def write_yaml(path: Path, data: dict) -> bool:
+    """Write ``data`` to a YAML file someone keeps by hand, keeping its comments."""
+    old = read_config_text(path) if path.exists() else ""
+    text = edit_yaml(old, data)
+    if text is None:
+        raise unusable(path, "it has comments that rewriting it would drop; make this change by hand")
+    return write_user_file(path, text)
 
 
 def unusable(path: Path, why: str) -> UnusableConfig:

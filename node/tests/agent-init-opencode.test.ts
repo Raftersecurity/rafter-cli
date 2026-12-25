@@ -123,19 +123,14 @@ describe("agent init --with-opencode", () => {
     expect(fs.readFileSync(openCodeConfigPath(home), "utf-8")).toBe("{ this is not valid json");
   });
 
-  it("coerces an array-shaped mcp block (wrong shape) into an object", () => {
-    fs.writeFileSync(
-      openCodeConfigPath(home),
-      JSON.stringify({ mcp: ["junk"] }, null, 2),
-      "utf-8",
-    );
+  it("leaves an array-shaped mcp block, a shape it does not know", () => {
+    const written = JSON.stringify({ mcp: ["junk"] }, null, 2);
+    fs.writeFileSync(openCodeConfigPath(home), written, "utf-8");
 
     const r = runCli(["agent", "init", "--with-opencode"], home);
     expect(r.exitCode).toBe(0);
-    const cfg = readOpenCodeConfig(home);
-    expect(typeof cfg.mcp).toBe("object");
-    expect(Array.isArray(cfg.mcp)).toBe(false);
-    expect(cfg.mcp.rafter?.type).toBe("local");
+    expect(r.stderr).toMatch(/unchanged/);
+    expect(fs.readFileSync(openCodeConfigPath(home), "utf-8")).toBe(written);
   });
 
   it.each([

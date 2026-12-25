@@ -24,8 +24,11 @@ import yaml
 
 from ..core.config_manager import ConfigManager
 from .skill import KNOWN_SKILL_NAMES
-from ..utils.config_file import UnusableConfig, load_config, unusable
+from ..utils.config_file import load_config, read_config_text, unusable, write_yaml
+from ..utils.user_file import LeftAlone, remove_user_file, write_user_file
+from ..utils.yaml_edit import edit_yaml
 from .install_files import (
+    is_rafters,
     RULE_SKILLS,
     InstallOutput,
     InstallSession,
@@ -94,16 +97,17 @@ def _read_keeping(path: Path) -> str:
 
 
 def _write_keeping(path: Path, text: str) -> None:
-    path.write_bytes(text.encode("utf-8", "surrogateescape"))
+    write_user_file(path, text)
 
 
 def _inject_marked_block(file_path: Path, block: str, start_marker: str, end_marker: str) -> None:
     """Shared idempotent marker-block injector: replace the block between the
     given markers if present, otherwise append it."""
-    file_path.parent.mkdir(parents=True, exist_ok=True)
     existing = _read_keeping(file_path) if file_path.exists() else ""
     start = existing.find(start_marker)
     end = existing.find(end_marker)
+    if (start == -1) != (end == -1) or end < start:
+        raise unusable(file_path, f"it holds only one of {start_marker} and {end_marker}, or in the wrong order")
     if start != -1 and end != -1:
         next_content = existing[:start] + block + existing[end + len(end_marker):]
     else:
@@ -141,7 +145,7 @@ def _strip_marker_block(
     content = _read_keeping(file_path)
     start = content.find(start_marker)
     end = content.find(end_marker)
-    if start == -1 or end == -1:
+    if start == -1 or end < start:
         return False
     before = content[:start].rstrip()
     if before == "\ufeff":
@@ -162,23 +166,27 @@ def _retire_instruction_file(file_path: Path) -> str | None:
         return None
     if _read_keeping(file_path).strip():
         return "stripped"
-    file_path.unlink()
+    remove_user_file(file_path)
     return "removed"
 
 
 # ── JSON helpers ──────────────────────────────────────────────────────
 
+def _remove_installed(path: Path) -> None:
+    """Delete a file rafter installed; one that was edited is copied first."""
+    remove_user_file(path, copy=not is_rafters(path))
+
+
 def _read_json(path: Path) -> dict[str, Any]:
     """For status checks only. Before writing a file back, use ``load_config``."""
     try:
         return load_config(path)
-    except (UnusableConfig, OSError):
+    except (LeftAlone, OSError):
         return {}
 
 
 def _write_json(path: Path, data: Any) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, indent=2), encoding="utf-8", newline="\n")
+    write_user_file(path, json.dumps(data, indent=2))
 
 
 def _hook_entry_has_rafter(entry: Any, prefix: str) -> bool:
@@ -360,7 +368,7 @@ def _skills_component(
     def uninstall() -> None:
         for p in dest_paths:
             if p.exists():
-                p.unlink()
+                _remove_installed(p)
                 try:
                     if p.parent.exists() and not any(p.parent.iterdir()):
                         p.parent.rmdir()
@@ -491,7 +499,7 @@ def _claude_code_mcp() -> ComponentSpec:
         if not servers:
             cfg.pop("mcpServers", None)
         if not cfg:
-            mcp_path.unlink()
+            remove_user_file(mcp_path)
         else:
             _write_json(mcp_path, cfg)
 
@@ -586,10 +594,10 @@ def _cursor_instructions() -> ComponentSpec:
         for name in RULE_SKILLS:
             p = rules_dir / f"{name}.mdc"
             if p.exists():
-                p.unlink()
+                _remove_installed(p)
         _retire_instruction_file(legacy_path)
         if agent_path.exists():
-            agent_path.unlink()
+            _remove_installed(agent_path)
 
     return ComponentSpec(
         id="cursor.instructions",
@@ -763,7 +771,7 @@ def _windsurf_rules() -> ComponentSpec:
         for name in _WINDSURF_RULE_SKILLS:
             p = rules_dir / f"{name}.md"
             if p.exists():
-                p.unlink()
+                _remove_installed(p)
 
     return ComponentSpec(
         id="windsurf.rules",
@@ -842,7 +850,7 @@ def _continue_rules() -> ComponentSpec:
         for name in _CONTINUE_RULE_SKILLS:
             p = rules_dir / f"{name}.md"
             if p.exists():
-                p.unlink()
+                _remove_installed(p)
 
     return ComponentSpec(
         id="continue.rules",
@@ -873,7 +881,7 @@ def _continue_mcp() -> ComponentSpec:
 
     def install() -> None:
         detect_dir.mkdir(parents=True, exist_ok=True)
-        cfg = load_config(config_path)
+        cfg = load_config(config_path, server_list=True)
         servers = cfg.get("mcpServers")
         if isinstance(servers, list):
             servers = [s for s in servers if not (isinstance(s, dict) and s.get("name") == "rafter")]
@@ -887,7 +895,7 @@ def _continue_mcp() -> ComponentSpec:
     def uninstall() -> None:
         if not config_path.exists():
             return
-        cfg = load_config(config_path)
+        cfg = load_config(config_path, server_list=True)
         servers = cfg.get("mcpServers")
         changed = False
         if isinstance(servers, list):
@@ -946,7 +954,7 @@ def _hermes_mcp() -> ComponentSpec:
             servers = {}
             cfg["mcp_servers"] = servers
         servers["rafter"] = dict(RAFTER_MCP_ENTRY)
-        config_path.write_text(yaml.safe_dump(cfg), encoding="utf-8", newline="\n")
+        write_yaml(config_path, cfg)
 
     def uninstall() -> None:
         if not config_path.exists():
@@ -955,7 +963,7 @@ def _hermes_mcp() -> ComponentSpec:
         servers = cfg.get("mcp_servers")
         if isinstance(servers, dict) and "rafter" in servers:
             del servers["rafter"]
-            config_path.write_text(yaml.safe_dump(cfg), encoding="utf-8", newline="\n")
+            write_yaml(config_path, cfg)
 
     return ComponentSpec(
         id="hermes.mcp",
@@ -1063,7 +1071,7 @@ def _aider_read() -> ComponentSpec:
     def install() -> None:
         _inject_instruction_file(rafter_md_path)
         _inject_aider_note(rafter_md_path)
-        raw = config_path.read_bytes().decode("utf-8", "replace") if config_path.exists() else ""
+        raw = read_config_text(config_path) if config_path.exists() else ""
         # Strip legacy mcp-server-command silent-no-op (rf-du2o migration).
         raw = _AIDER_LEGACY_MCP_BLOCK_RE.sub("\n", raw)
         raw = _AIDER_LEGACY_MCP_LINE_RE.sub("", raw)
@@ -1076,12 +1084,14 @@ def _aider_read() -> ComponentSpec:
                     parsed = loaded
                 elif loaded is not None:
                     raise unusable(config_path, "its YAML is not a mapping of keys to values")
+                if not isinstance(parsed.get("read"), (str, list, type(None))):
+                    raise unusable(config_path, '"read" is not what rafter expects there')
             except yaml.YAMLError:
                 if _AIDER_READ_ENTRY not in raw:
                     sep = "" if not raw or raw.endswith("\n") else "\n"
-                    config_path.write_text(f"{raw}{sep}read:\n  - {_AIDER_READ_ENTRY}\n", encoding="utf-8", newline="")
+                    write_user_file(config_path, f"{raw}{sep}read:\n  - {_AIDER_READ_ENTRY}\n")
                 else:
-                    config_path.write_text(raw, encoding="utf-8", newline="")
+                    write_user_file(config_path, raw)
                 return
 
         reads: list[str] = []
@@ -1093,7 +1103,10 @@ def _aider_read() -> ComponentSpec:
         if _AIDER_READ_ENTRY not in reads:
             reads.append(_AIDER_READ_ENTRY)
         parsed["read"] = reads
-        config_path.write_text(yaml.safe_dump(parsed, sort_keys=False), encoding="utf-8", newline="\n")
+        text = edit_yaml(raw, parsed)
+        if text is None:
+            raise unusable(config_path, f"it has comments that rewriting it would drop; add {_AIDER_READ_ENTRY} to read: by hand")
+        write_user_file(config_path, text)
 
     def uninstall() -> None:
         # Excise only the managed block; any user content in RAFTER.md survives.
@@ -1108,7 +1121,7 @@ def _aider_read() -> ComponentSpec:
         if rafter_md_path.exists() and (stripped_main or stripped_note):
             try:
                 if not _read_keeping(rafter_md_path).strip():
-                    rafter_md_path.unlink()
+                    remove_user_file(rafter_md_path)
             except OSError:
                 pass
         if not config_path.exists():
@@ -1126,7 +1139,7 @@ def _aider_read() -> ComponentSpec:
                 del parsed["read"]
         elif isinstance(reads, str) and reads == _AIDER_READ_ENTRY:
             del parsed["read"]
-        config_path.write_text(yaml.safe_dump(parsed, sort_keys=False), encoding="utf-8", newline="\n")
+        write_yaml(config_path, parsed)
 
     return ComponentSpec(
         id="aider.read",
@@ -1153,7 +1166,7 @@ def _openclaw_skill() -> ComponentSpec:
 
     def uninstall() -> None:
         if skill_path.exists():
-            skill_path.unlink()
+            _remove_installed(skill_path)
 
     return ComponentSpec(
         id="openclaw.skills",

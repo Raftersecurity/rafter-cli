@@ -27,6 +27,7 @@ from .commands.skill import skill_app
 from .commands.counters import counters_app
 from .core import usage_counters
 from .utils.formatter import set_agent_mode
+from .utils.user_file import LeftAlone
 
 app = typer.Typer(
     name="rafter",
@@ -192,7 +193,12 @@ def run() -> None:
     _never_fail_to_print()
     command = typer.main.get_command(app)
     _allow_agent_flag_at_any_depth(command)
-    usage_counters.run_app(command)
+    try:
+        usage_counters.run_app(command)
+    except LeftAlone as e:
+        # A file left alone is an answer, not a crash: one line, no traceback.
+        print(e, file=sys.stderr)
+        sys.exit(1)
 
 
 if __name__ == "__main__":

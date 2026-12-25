@@ -3,6 +3,7 @@ import path from "path";
 import { Command } from "commander";
 import { ConfigManager } from "../../core/config-manager.js";
 import { fmt } from "../../utils/formatter.js";
+import { writeUserFile } from "../../utils/user-file.js";
 
 type ExportFormat = "claude" | "codex";
 
@@ -29,7 +30,7 @@ export function createPolicyExportCommand(): Command {
         if (!fs.existsSync(dir)) {
           fs.mkdirSync(dir, { recursive: true });
         }
-        fs.writeFileSync(opts.output, content, "utf-8");
+        writeUserFile(opts.output, content);
         console.log(fmt.success(`Exported ${format} policy to ${opts.output}`));
       } else {
         process.stdout.write(content);

@@ -114,19 +114,15 @@ describe("agent init --with-hermes", () => {
     expect(fs.readFileSync(file, "utf-8")).toBe(broken);
   });
 
-  it("coerces an array-shaped mcp_servers (wrong shape) into a dict", () => {
-    fs.writeFileSync(
-      path.join(home, ".hermes", "config.yaml"),
-      yaml.dump({ mcp_servers: ["junk"] }),
-      "utf-8",
-    );
+  it("leaves an array-shaped mcp_servers, a shape it does not know", () => {
+    const file = path.join(home, ".hermes", "config.yaml");
+    const written = yaml.dump({ mcp_servers: ["junk"] });
+    fs.writeFileSync(file, written, "utf-8");
 
     const r = runCli(["agent", "init", "--with-hermes"], home);
     expect(r.exitCode).toBe(0);
-    const cfg = readHermesConfig(home);
-    expect(typeof cfg.mcp_servers).toBe("object");
-    expect(Array.isArray(cfg.mcp_servers)).toBe(false);
-    expect(cfg.mcp_servers.rafter?.command).toBe("rafter");
+    expect(r.stderr).toMatch(/unchanged/);
+    expect(fs.readFileSync(file, "utf-8")).toBe(written);
   });
 
   it("warns when --with-hermes is requested but ~/.hermes does not exist", () => {

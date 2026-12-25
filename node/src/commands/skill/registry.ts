@@ -3,6 +3,7 @@ import path from "path";
 import os from "os";
 import { fileURLToPath } from "url";
 import { ConfigManager } from "../../core/config-manager.js";
+import { keepCopy, note, removeUserFile, writeUserFile } from "../../utils/user-file.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -118,6 +119,7 @@ export function removeRetiredSkills(
     const dir = path.join(skillsBaseDir, name);
     if (!fs.existsSync(path.join(dir, "SKILL.md"))) continue;
     if (!isRafterAuthoredSkillDir(dir) && !(isOwned?.(dir, name) ?? false)) continue;
+    keepEdits(dir);
     fs.rmSync(dir, { recursive: true, force: true });
     removed.push(name);
   }
@@ -275,6 +277,23 @@ export function resolveExplicitDest(dest: string, skillName: string): string {
   return path.join(dest, skillName, "SKILL.md");
 }
 
+// install-files.ts knows what rafter shipped and imports this module, so it
+// hands the check in. Without it every file is copied.
+let isRafters: (file: string) => boolean = () => false;
+
+export function setOwnershipCheck(check: (file: string) => boolean): void {
+  isRafters = check;
+}
+
+/** Copy what was edited in a skill directory before it is deleted. */
+function keepEdits(dir: string): void {
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const file = path.join(dir, entry.name);
+    if (entry.isDirectory()) keepEdits(file);
+    else if (entry.isFile() && !isRafters(file)) note(`Removing ${file}; a copy is ${keepCopy(file, fs.readFileSync(file))}`);
+  }
+}
+
 function ensureParent(filePath: string): void {
   const dir = path.dirname(filePath);
   if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
@@ -283,13 +302,13 @@ function ensureParent(filePath: string): void {
 /** Write a skill's SKILL.md to `destPath`. Creates parent directories as needed. */
 export function writeSkillTo(skill: SkillMeta, destPath: string): void {
   ensureParent(destPath);
-  fs.copyFileSync(skill.sourcePath, destPath);
+  writeUserFile(destPath, fs.readFileSync(skill.sourcePath), { copy: !isRafters(destPath) });
 }
 
 /** Delete a skill file at `destPath`; prune the immediate parent dir if empty. */
 export function deleteSkillAt(destPath: string): boolean {
   if (!fs.existsSync(destPath)) return false;
-  fs.rmSync(destPath, { force: true });
+  removeUserFile(destPath, { copy: !isRafters(destPath) });
   const parent = path.dirname(destPath);
   try {
     if (fs.existsSync(parent) && fs.readdirSync(parent).length === 0) {

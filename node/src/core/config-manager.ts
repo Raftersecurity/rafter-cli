@@ -3,7 +3,8 @@ import path from "path";
 import { RafterConfig } from "./config-schema.js";
 import { getDefaultConfig, getConfigPath, getRafterDir, CONFIG_VERSION } from "./config-defaults.js";
 import { loadPolicy, findPolicyFile } from "./policy-loader.js";
-import { stripBom } from "../utils/config-file.js";
+import { loadConfig, stripBom } from "../utils/config-file.js";
+import { LeftAlone, writeUserFile } from "../utils/user-file.js";
 
 const VALID_RISK_LEVELS = new Set(["minimal", "moderate", "aggressive"]);
 const VALID_COMMAND_MODES = new Set(["allow-all", "approve-dangerous", "deny-list"]);
@@ -240,7 +241,15 @@ export class ConfigManager {
 
     // Write config 0600 — it may hold a backend API key. writeFileSync's `mode`
     // only applies when the file is *created*, so chmod existing files too.
-    fs.writeFileSync(this.configPath, JSON.stringify(config, null, 2), { encoding: "utf-8", mode: 0o600 });
+    try {
+      loadConfig(this.configPath);
+      writeUserFile(this.configPath, JSON.stringify(config, null, 2), { copy: false, mode: 0o600 });
+    } catch (e) {
+      if (!(e instanceof LeftAlone)) throw e;
+      // Defaults stand in for what could not be read; they must not replace it.
+      console.error(e.message);
+      return;
+    }
     try {
       fs.chmodSync(this.configPath, 0o600);
     } catch {

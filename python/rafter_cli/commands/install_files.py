@@ -126,6 +126,16 @@ def is_shipped(resource_key: str, data: bytes) -> bool:
     return lf != data and sha256(lf) in shas
 
 
+def is_rafters(path: Path) -> bool:
+    """True when the file holds content rafter shipped, so deleting it loses nothing."""
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return False
+    digests = {sha256(data), sha256(data.replace(b"\r\n", b"\n"))}
+    return any(digests & shas for shas in shipped_hashes().values())
+
+
 def manifest_path(root: Path) -> Path:
     return root / ".rafter" / "installed.json"
 

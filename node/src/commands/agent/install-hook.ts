@@ -6,6 +6,7 @@ import { execFileSync, execSync } from "child_process";
 import { fileURLToPath } from 'url';
 import { fmt } from "../../utils/formatter.js";
 import { isShipped } from "./install-files.js";
+import { keepCopy, LeftAlone, note, setQuiet, writeUserFile } from "../../utils/user-file.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -22,6 +23,7 @@ export function createInstallHookCommand(): Command {
 }
 
 async function installHook(opts: { global?: boolean; push?: boolean; quiet: boolean }): Promise<void> {
+  setQuiet(opts.quiet === true);
   const hookName = opts.push ? "pre-push" : "pre-commit";
   const templateName = opts.push ? "pre-push-hook.sh" : "pre-commit-hook.sh";
 
@@ -148,7 +150,7 @@ async function installLocalHook(hookName: string, templateName: string, quiet: b
         const stored = (text: string) => (text.replace(/\r\n/g, "\n").match(STORED_PATH) ?? []).filter((l) => !l.endsWith("=")).join("\n");
         const backup = stored(existing) && stored(existing) !== stored(hookContent) ? `${hookPath}.backup-${Date.now()}` : "";
         if (backup) fs.copyFileSync(hookPath, backup);
-        fs.writeFileSync(hookPath, hookContent, "utf-8");
+        writeUserFile(hookPath, hookContent);
         fs.chmodSync(hookPath, 0o755);
         if (!quiet) {
           console.log(fmt.success(`Updated Rafter ${hookName} hook`));
@@ -164,13 +166,19 @@ async function installLocalHook(hookName: string, templateName: string, quiet: b
       return;
     }
     const backupPath = `${hookPath}.backup-${Date.now()}`;
-    fs.copyFileSync(hookPath, backupPath);
+    fs.renameSync(hookPath, backupPath);
     if (!quiet) {
       console.log(fmt.info(`Backed up existing hook to: ${path.basename(backupPath)}`));
     }
+    try {
+      writeUserFile(hookPath, hookContent);
+    } catch (e) {
+      fs.renameSync(backupPath, hookPath);
+      throw e;
+    }
+  } else {
+    writeUserFile(hookPath, hookContent);
   }
-
-  fs.writeFileSync(hookPath, hookContent, "utf-8");
   fs.chmodSync(hookPath, 0o755);
   warnIfHooksPathElsewhere(hooksDir, hookName);
 
@@ -195,6 +203,20 @@ async function installLocalHook(hookName: string, templateName: string, quiet: b
   console.log();
 }
 
+/** Before replacing a global git setting: copy the file and say the old value. */
+function keepGitSetting(name: string, value: string): void {
+  let old: string;
+  try {
+    old = execFileSync("git", ["config", "--global", "--get", name], { stdio: "pipe", encoding: "utf-8" }).trim();
+  } catch {
+    return; // not set
+  }
+  if (old === value) return;
+  const config = process.env.GIT_CONFIG_GLOBAL || path.join(os.homedir(), ".gitconfig");
+  if (fs.existsSync(config)) keepCopy(config, fs.readFileSync(config));
+  note(`git's global ${name} was ${old}. To go back: git config --global ${name} '${old.replace(/'/g, "'\\''")}'`);
+}
+
 /**
  * Install hook globally for all repositories
  */
@@ -213,9 +235,10 @@ async function installGlobalHook(hookName: string, templateName: string, quiet: 
   }
 
   const template = fs.readFileSync(getTemplatePath(templateName), "utf-8");
-  fs.writeFileSync(hookPath, renderHook(template, storedPaths()), "utf-8");
+  writeUserFile(hookPath, renderHook(template, storedPaths()));
   fs.chmodSync(hookPath, 0o755);
 
+  keepGitSetting("core.hooksPath", globalHooksDir);
   try {
     execFileSync("git", ["config", "--global", "core.hooksPath", globalHooksDir], { stdio: "pipe" });
     if (quiet) {

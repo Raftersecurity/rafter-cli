@@ -7,6 +7,7 @@ import json
 import os
 import platform
 import re
+import shlex
 import shutil
 import stat
 import subprocess
@@ -39,7 +40,10 @@ from ..scanners.git_history_scan import git_repo_root, scan_git_history
 from ..scanners.regex_scanner import RegexScanner, ScanResult
 from ..scanners.secret_patterns import DEFAULT_SECRET_PATTERNS
 from ..scanners.union import union_scan_results
-from ..utils.config_file import UnusableConfig, load_config, unusable
+from ..utils.config_file import load_config, read_config_text, unusable, write_yaml
+from ..utils.user_file import LeftAlone, keep_copy, note, set_quiet, write_user_file
+from ..utils.yaml_edit import edit_yaml
+from ..core.config_schema import get_config_path
 from ..utils.formatter import fmt, is_agent_mode, print_stderr
 from ..utils.skill_manager import SkillManager
 from ..utils.binary_manager import BinaryManager, BETTERLEAKS_VERSION
@@ -103,6 +107,7 @@ def config_set(
     value: str = typer.Argument(..., help="Value to set"),
 ):
     """Set a configuration value."""
+    load_config(get_config_path())  # refused when it does not parse
     manager = ConfigManager()
     stored_key = canonical_config_key(key)
     try:
@@ -289,7 +294,7 @@ def _install_claude_code_hooks(root: Path, quiet: bool = False) -> None:
         {"matcher": "Bash|Write|Edit|MultiEdit", "hooks": [post_hook]},
     ])
 
-    settings_path.write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8", newline="\n")
+    write_user_file(settings_path, json.dumps(settings, indent=2) + "\n")
     _init_print(quiet, fmt.success(f"Installed PreToolUse hooks to {settings_path}"))
     _init_print(quiet, fmt.success(f"Installed PostToolUse hooks to {settings_path}"))
     if rafter_bin != "rafter":
@@ -705,7 +710,7 @@ def _install_claude_code_mcp(root: Path, quiet: bool = False) -> bool:
         config["mcpServers"] = {}
     config["mcpServers"]["rafter"] = {**_RAFTER_MCP_ENTRY}
 
-    mcp_path.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8", newline="\n")
+    write_user_file(mcp_path, json.dumps(config, indent=2) + "\n")
     _init_print(quiet, fmt.success(f"Installed Rafter MCP server to {mcp_path}"))
     return True
 
@@ -723,7 +728,7 @@ def _install_gemini_mcp(root: Path, quiet: bool = False) -> bool:
         settings["mcpServers"] = {}
     settings["mcpServers"]["rafter"] = {**_RAFTER_MCP_ENTRY}
 
-    settings_path.write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8", newline="\n")
+    write_user_file(settings_path, json.dumps(settings, indent=2) + "\n")
     _init_print(quiet, fmt.success(f"Installed Rafter MCP server to {settings_path}"))
     return True
 
@@ -761,7 +766,7 @@ def _install_codex_hooks(root: Path, quiet: bool = False) -> None:
         })
         hooks[event] = entries
 
-    hooks_path.write_text(json.dumps(config, indent=2), encoding="utf-8", newline="\n")
+    write_user_file(hooks_path, json.dumps(config, indent=2))
     _init_print(quiet, fmt.success(f"Installed PreToolUse hooks to {hooks_path}"))
     _init_print(quiet, fmt.success(f"Installed PostToolUse hooks to {hooks_path}"))
 
@@ -795,7 +800,7 @@ def _install_gemini_hooks(root: Path, quiet: bool = False) -> None:
         })
         hooks[event] = entries
 
-    settings_path.write_text(json.dumps(settings, indent=2), encoding="utf-8", newline="\n")
+    write_user_file(settings_path, json.dumps(settings, indent=2))
     _init_print(quiet, fmt.success(f"Installed hooks to {settings_path}"))
 
 
@@ -830,7 +835,7 @@ def _install_cursor_hooks(root: Path, quiet: bool = False) -> None:
         entries.append({"command": command, "type": "command", "timeout": 5000})
         config["hooks"][event] = entries
 
-    hooks_path.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8", newline="\n")
+    write_user_file(hooks_path, json.dumps(config, indent=2) + "\n")
     _init_print(quiet, fmt.success(f"Installed hooks to {hooks_path}"))
 
 
@@ -887,7 +892,7 @@ def _install_cursor_mcp(root: Path, quiet: bool = False) -> bool:
         config["mcpServers"] = {}
     config["mcpServers"]["rafter"] = {**_RAFTER_MCP_ENTRY}
 
-    mcp_path.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8", newline="\n")
+    write_user_file(mcp_path, json.dumps(config, indent=2) + "\n")
     _init_print(quiet, fmt.success(f"Installed Rafter MCP server to {mcp_path}"))
     return True
 
@@ -905,7 +910,7 @@ def _install_windsurf_mcp(root: Path, quiet: bool = False) -> bool:
         config["mcpServers"] = {}
     config["mcpServers"]["rafter"] = {**_RAFTER_MCP_ENTRY}
 
-    mcp_path.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8", newline="\n")
+    write_user_file(mcp_path, json.dumps(config, indent=2) + "\n")
     _init_print(quiet, fmt.success(f"Installed Rafter MCP server to {mcp_path}"))
     return True
 
@@ -951,7 +956,7 @@ def _install_continue_dev_mcp(root: Path, quiet: bool = False) -> bool:
 
     continue_dir.mkdir(parents=True, exist_ok=True)
 
-    config = load_config(config_path)
+    config = load_config(config_path, server_list=True)
 
     if "mcpServers" not in config:
         config["mcpServers"] = []
@@ -967,7 +972,7 @@ def _install_continue_dev_mcp(root: Path, quiet: bool = False) -> bool:
     else:
         config["mcpServers"]["rafter"] = {**_RAFTER_MCP_ENTRY}
 
-    config_path.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8", newline="\n")
+    write_user_file(config_path, json.dumps(config, indent=2) + "\n")
     _init_print(quiet, fmt.success(f"Installed Rafter MCP server to {config_path}"))
     return True
 
@@ -1006,7 +1011,7 @@ def _install_aider_read(root: Path, quiet: bool = False) -> bool:
     _inject_aider_note(rafter_md_path)
 
     # 2. Update .aider.conf.yml read: list.
-    raw = config_path.read_bytes().decode("utf-8", "replace") if config_path.exists() else ""
+    raw = read_config_text(config_path) if config_path.exists() else ""
 
     # 2a. Strip legacy mcp-server-command silent-no-op (rf-du2o migration).
     raw = _AIDER_LEGACY_MCP_BLOCK_RE.sub("\n", raw)
@@ -1020,13 +1025,15 @@ def _install_aider_read(root: Path, quiet: bool = False) -> bool:
                 parsed = loaded
             elif loaded is not None:
                 raise unusable(config_path, "its YAML is not a mapping of keys to values")
+            if not isinstance(parsed.get("read"), (str, list, type(None))):
+                raise unusable(config_path, '"read" is not what rafter expects there')
         except yaml.YAMLError:
             # Unparseable YAML — append a read: section without rewriting.
             if _AIDER_READ_ENTRY not in raw:
                 sep = "" if not raw or raw.endswith("\n") else "\n"
-                config_path.write_text(f"{raw}{sep}read:\n  - {_AIDER_READ_ENTRY}\n", encoding="utf-8", newline="")
+                write_user_file(config_path, f"{raw}{sep}read:\n  - {_AIDER_READ_ENTRY}\n")
             else:
-                config_path.write_text(raw, encoding="utf-8", newline="")
+                write_user_file(config_path, raw)
             _init_print(quiet, fmt.success(f"Installed Rafter read-only context to {config_path}"))
             return True
 
@@ -1042,7 +1049,11 @@ def _install_aider_read(root: Path, quiet: bool = False) -> bool:
         reads.append(_AIDER_READ_ENTRY)
     parsed["read"] = reads
 
-    config_path.write_text(yaml.safe_dump(parsed, sort_keys=False), encoding="utf-8", newline="\n")
+    # Edit the text with the legacy lines taken out, so its comments stay.
+    text = edit_yaml(raw, parsed)
+    if text is None:
+        raise unusable(config_path, f"it has comments that rewriting it would drop; add {_AIDER_READ_ENTRY} to read: by hand")
+    write_user_file(config_path, text)
     _init_print(quiet, fmt.success(
         f"Installed Rafter read-only context to {rafter_md_path} + {config_path}"
     ))
@@ -1075,7 +1086,7 @@ def _install_hermes_mcp(root: Path, quiet: bool = False) -> bool:
         config["mcp_servers"] = mcp_servers
     mcp_servers["rafter"] = {**_RAFTER_MCP_ENTRY}
 
-    config_path.write_text(yaml.safe_dump(config, sort_keys=False), encoding="utf-8", newline="\n")
+    write_yaml(config_path, config)
     _init_print(quiet, fmt.success(f"Installed Rafter MCP server to {config_path}"))
     return True
 
@@ -1107,7 +1118,7 @@ def _install_opencode_mcp(root: Path, quiet: bool = False) -> bool:
         config["mcp"] = mcp
     mcp["rafter"] = {**_RAFTER_OPENCODE_MCP_ENTRY}
 
-    config_path.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8", newline="\n")
+    write_user_file(config_path, json.dumps(config, indent=2) + "\n")
     _init_print(quiet, fmt.success(f"Installed Rafter MCP server to {config_path}"))
     return True
 
@@ -1118,7 +1129,7 @@ def _config_step(quiet: bool, install, root: Path) -> bool:
     try:
         install(root, quiet=quiet)
         return True
-    except UnusableConfig as e:
+    except LeftAlone as e:
         _init_alert(quiet, fmt.error(str(e)))
         return False
 
@@ -1252,6 +1263,7 @@ def _run_agent_init(
     marker blocks, hooks and MCP entries through one code path. `mode="update"`
     changes the header; `risk_level=None` leaves the configured level alone.
     """
+    set_quiet(quiet)
     _init_print(quiet, fmt.header("Rafter Agent Update" if mode == "update" else "Rafter Agent Security Setup"))
     _init_print(quiet, fmt.divider())
     _init_print(quiet)
@@ -3084,10 +3096,15 @@ def install_hook(
 ):
     """Install git hook to scan for secrets."""
     hook_name = "pre-push" if push else "pre-commit"
-    if global_:
-        _install_global_hook(hook_name, quiet=quiet)
-    else:
-        _install_local_hook(hook_name, quiet=quiet)
+    set_quiet(quiet)
+    try:
+        if global_:
+            _install_global_hook(hook_name, quiet=quiet)
+        else:
+            _install_local_hook(hook_name, quiet=quiet)
+    except LeftAlone as e:
+        print(fmt.error(str(e)), file=sys.stderr)
+        raise typer.Exit(code=1)
 
 
 def _shell_quote(p: str, plat: str | None = None) -> str:
@@ -3130,7 +3147,7 @@ def _render_hook(template: str, paths: dict[str, str], plat: str | None = None) 
 
 def _write_hook(hook_path: Path, content: str) -> None:
     # Bytes, so Windows does not write CRLF: bash cannot run "#!/bin/bash\r".
-    hook_path.write_bytes(content.encode("utf-8"))
+    write_user_file(hook_path, content)
     hook_path.chmod(hook_path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
 
 
@@ -3220,8 +3237,13 @@ def _install_local_hook(hook_name: str = "pre-commit", quiet: bool = False) -> N
         hook_path.rename(backup_path)
         if not quiet:
             rprint(fmt.info(f"Backed up existing hook to: {backup_path.name}"))
-
-    _write_hook(hook_path, hook_content)
+        try:
+            _write_hook(hook_path, hook_content)
+        except (LeftAlone, OSError):
+            backup_path.rename(hook_path)
+            raise
+    else:
+        _write_hook(hook_path, hook_content)
     _warn_if_hooks_path_elsewhere(hooks_dir, hook_name)
 
     if quiet:
@@ -3242,6 +3264,20 @@ def _install_local_hook(hook_name: str = "pre-commit", quiet: bool = False) -> N
     rprint()
 
 
+def _keep_git_setting(name: str, value: str) -> None:
+    """Before replacing a global git setting: copy the file and say the old value."""
+    r = subprocess.run(
+        ["git", "config", "--global", "--get", name], capture_output=True, text=True, encoding="utf-8", errors="replace",
+    )
+    old = r.stdout.strip()
+    if r.returncode != 0 or old == value:
+        return
+    config = Path(os.environ.get("GIT_CONFIG_GLOBAL") or Path.home() / ".gitconfig")
+    if config.is_file():
+        keep_copy(config, config.read_bytes())
+    note(f"git's global {name} was {old}. To go back: git config --global {name} {shlex.quote(old)}")
+
+
 def _install_global_hook(hook_name: str = "pre-commit", quiet: bool = False) -> None:
     """Install hook globally for all repositories."""
     home = Path.home()
@@ -3252,6 +3288,7 @@ def _install_global_hook(hook_name: str = "pre-commit", quiet: bool = False) -> 
 
     _write_hook(hook_path, _render_hook(_get_hook_template(hook_name), _stored_paths()))
 
+    _keep_git_setting("core.hooksPath", str(global_hooks_dir))
     try:
         subprocess.run(
             ["git", "config", "--global", "core.hooksPath", str(global_hooks_dir)],
@@ -4577,7 +4614,8 @@ def _load_baseline() -> dict:
 
 def _save_baseline(data: dict) -> None:
     _BASELINE_PATH.parent.mkdir(parents=True, exist_ok=True)
-    _BASELINE_PATH.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    load_config(_BASELINE_PATH)
+    write_user_file(_BASELINE_PATH, json.dumps(data, indent=2), copy=False)
 
 
 def _load_baseline_entries() -> list[dict]:
