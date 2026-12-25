@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Python MCP server: every request read before the input closes gets its answer. Requests sent through a pipe lost the last ones, with exit code 0. After 180 seconds without an answer the server reports what is left and exits 1. It keeps answering `ping` during a long scan. (sable-739a)
+
 ## [0.13.2] - 2026-12-25
 
 ### Changed

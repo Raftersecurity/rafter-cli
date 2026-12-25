@@ -1346,6 +1346,8 @@ Start MCP server over stdio transport. Exposes 11 tools and 3 resources.
 | `sites_list` | List Rafter Sites registered for monitoring, paginated | none (optional: `limit`, `offset`, `include_archived`) |
 | `sites_get` | Get a Rafter Site's status, latest scan run, and findings summary | `id` (string) |
 
+**End of input.** When stdin closes, the server first answers every request it has read, then exits `0`. The Python server waits up to 180 seconds for the next answer; when none comes, it answers what is left with a JSON-RPC error (`-32603`), says so on stderr and exits `1`. It runs one tool at a time: a call after a cancelled one waits up to 60 seconds for that one to end, and gets a tool error when it does not.
+
 **`scan_secrets` inputs:**
 - `path` (required) — file or directory path to scan
 - `engine` (optional) — `auto` (default), `betterleaks`, or `patterns`. As with the CLI, `auto` runs **both** engines and unions the findings (each match carries an `engines` attribution array); single-engine modes omit `engines`.

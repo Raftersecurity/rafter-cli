@@ -340,9 +340,9 @@ def handle_sites_get(id: str) -> dict:
 
 def create_mcp_server():
     """Build and return the FastMCP server instance."""
-    from mcp.server.fastmcp import FastMCP
+    from .mcp_runtime import RafterMCP
 
-    mcp = FastMCP("rafter")
+    mcp = RafterMCP("rafter")
 
     @mcp.tool()
     def scan_secrets(path: str, engine: str = "auto") -> list[str]:
