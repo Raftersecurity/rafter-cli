@@ -3,6 +3,8 @@ import path from "path";
 import crypto from "crypto";
 import { execSync } from "child_process";
 import yaml from "js-yaml";
+import { camelAliases, unknownKeyWarnings } from "./policy-keys.js";
+import { readingFile, warnOnce } from "./warn-once.js";
 
 export interface PolicyCustomPattern {
   name: string;
@@ -104,6 +106,16 @@ export function findPolicyFile(startDir: string = process.cwd()): string | null 
   return null;
 }
 
+let unknownKeysReported = true;
+
+/**
+ * For the agent hooks: nobody edits the policy there, and Windsurf shows the
+ * agent stderr as the reason for a block.
+ */
+export function leaveOutUnknownKeys(): void {
+  unknownKeysReported = false;
+}
+
 /**
  * Load and parse the policy file, returning null if not found
  */
@@ -115,49 +127,17 @@ export function loadPolicy(baseDir?: string): PolicyFile | null {
 
   try {
     const content = fs.readFileSync(policyPath, "utf-8");
+    readingFile(policyPath, content);
     const loaded = yaml.load(content) as Record<string, any>;
-    if (!loaded || typeof loaded !== "object") return null;
+    if (!isPlainObject(loaded)) return null;
+    if (unknownKeysReported) unknownKeyWarnings(loaded).forEach(warnOnce);
     const parsed = normalizeKeySpelling(loaded);
     return validatePolicy(mapPolicy(parsed), parsed);
   } catch (e: any) {
-    console.error(`Warning: Failed to parse policy file ${policyPath}: ${e.message}`);
+    warnOnce(`Warning: Failed to parse policy file ${policyPath}: ${e.message}`);
     return null;
   }
 }
-
-/**
- * camelCase spelling -> snake_case key, for every multi-word key the loader
- * reads, per nesting level (sable-req5). The hosted scanner accepts both
- * spellings with snake_case winning on collision; so do both CLIs. Keep this
- * table identical to _CAMEL_ALIASES in python/rafter_cli/core/policy_loader.py.
- */
-const CAMEL_ALIASES: Record<string, Record<string, string>> = {
-  top: {
-    riskLevel: "risk_level",
-    commandPolicy: "command_policy",
-    excludePaths: "exclude_paths",
-    customPatterns: "custom_patterns",
-  },
-  command_policy: {
-    blockedPatterns: "blocked_patterns",
-    requireApproval: "require_approval",
-    allowedPatterns: "allowed_patterns",
-  },
-  scan: {
-    excludePaths: "exclude_paths",
-    customPatterns: "custom_patterns",
-    autoUpdateBetterleaks: "auto_update_betterleaks",
-    plusRequiresApproval: "plus_requires_approval",
-  },
-  audit: {
-    retentionDays: "retention_days",
-    logLevel: "log_level",
-    logPath: "log_path",
-  },
-  "docs.cache": {
-    ttlSeconds: "ttl_seconds",
-  },
-};
 
 const isPlainObject = (v: unknown): v is Record<string, any> =>
   !!v && typeof v === "object" && !Array.isArray(v);
@@ -173,16 +153,19 @@ function snakeKeys(d: Record<string, any>, aliases: Record<string, string>): Rec
   return out;
 }
 
-/** Rewrite camelCase policy keys to the snake_case `mapPolicy` reads. */
+/**
+ * Rewrite camelCase policy keys to the snake_case `mapPolicy` reads. The hosted
+ * scanner accepts both spellings too, with snake_case winning (sable-req5).
+ */
 function normalizeKeySpelling(loaded: Record<string, any>): Record<string, any> {
-  const raw = snakeKeys(loaded, CAMEL_ALIASES.top);
+  const raw = snakeKeys(loaded, camelAliases(""));
   for (const section of ["command_policy", "scan", "audit"]) {
-    if (isPlainObject(raw[section])) raw[section] = snakeKeys(raw[section], CAMEL_ALIASES[section]);
+    if (isPlainObject(raw[section])) raw[section] = snakeKeys(raw[section], camelAliases(section));
   }
   if (Array.isArray(raw.docs)) {
     raw.docs = raw.docs.map((e: any) =>
       isPlainObject(e) && isPlainObject(e.cache)
-        ? { ...e, cache: snakeKeys(e.cache, CAMEL_ALIASES["docs.cache"]) }
+        ? { ...e, cache: snakeKeys(e.cache, camelAliases("docs[].cache")) }
         : e,
     );
   }
@@ -253,17 +236,17 @@ function mapPolicy(raw: Record<string, any>): PolicyFile {
     const rules: PolicyIgnoreRule[] = [];
     for (const entry of raw.ignore) {
       if (!entry || typeof entry !== "object") {
-        console.error(`Warning: skipping malformed ignore entry — must be an object with paths.`);
+        warnOnce(`Warning: skipping malformed ignore entry — must be an object with paths.`);
         continue;
       }
       const paths = entry.paths;
       if (!Array.isArray(paths) || paths.length === 0) {
-        console.error(`Warning: skipping ignore entry — "paths" must be a non-empty array of strings.`);
+        warnOnce(`Warning: skipping ignore entry — "paths" must be a non-empty array of strings.`);
         continue;
       }
       // Dropping a non-list `rules` would widen the entry to every pattern.
       if ("rules" in entry && !Array.isArray(entry.rules)) {
-        console.error(`Warning: skipping ignore entry — "rules" must be an array of strings.`);
+        warnOnce(`Warning: skipping ignore entry — "rules" must be an array of strings.`);
         continue;
       }
       const rule: PolicyIgnoreRule = { paths: paths.map((p: any) => String(p)) };
@@ -294,20 +277,20 @@ function mapPolicy(raw: Record<string, any>): PolicyFile {
     const seenIds = new Set<string>();
     for (const entry of raw.docs) {
       if (!entry || typeof entry !== "object") {
-        console.error(`Warning: skipping malformed docs entry — must be an object.`);
+        warnOnce(`Warning: skipping malformed docs entry — must be an object.`);
         continue;
       }
       const hasPath = typeof entry.path === "string" && entry.path.length > 0;
       const hasUrl = typeof entry.url === "string" && entry.url.length > 0;
       if (hasPath === hasUrl) {
-        console.error(`Warning: skipping docs entry — must have exactly one of "path" or "url".`);
+        warnOnce(`Warning: skipping docs entry — must have exactly one of "path" or "url".`);
         continue;
       }
       const id = typeof entry.id === "string" && entry.id.length > 0
         ? entry.id
         : deriveDocId(hasPath ? entry.path : entry.url, hasPath ? "path" : "url");
       if (seenIds.has(id)) {
-        console.error(`Warning: skipping docs entry with duplicate id "${id}".`);
+        warnOnce(`Warning: skipping docs entry with duplicate id "${id}".`);
         continue;
       }
       seenIds.add(id);
@@ -319,22 +302,16 @@ function mapPolicy(raw: Record<string, any>): PolicyFile {
       if (Array.isArray(entry.tags) && entry.tags.every((t: any) => typeof t === "string")) {
         doc.tags = entry.tags;
       } else if (entry.tags !== undefined) {
-        console.error(`Warning: docs entry "${id}" — tags must be a list of strings, ignoring.`);
+        warnOnce(`Warning: docs entry "${id}" — tags must be a list of strings, ignoring.`);
       }
       if (entry.cache && typeof entry.cache === "object") {
         const ttl = entry.cache.ttl_seconds;
         if (!hasUrl) {
-          console.error(`Warning: docs entry "${id}" — cache is only valid with url, ignoring.`);
+          warnOnce(`Warning: docs entry "${id}" — cache is only valid with url, ignoring.`);
         } else if (typeof ttl === "number" && ttl > 0 && Number.isFinite(ttl)) {
           doc.cache = { ttlSeconds: Math.floor(ttl) };
         } else {
-          console.error(`Warning: docs entry "${id}" — cache.ttl_seconds must be a positive number, ignoring.`);
-        }
-      }
-      const known = new Set(["id", "path", "url", "description", "tags", "cache"]);
-      for (const key of Object.keys(entry)) {
-        if (!known.has(key)) {
-          console.error(`Warning: docs entry "${id}" — unknown key "${key}", ignoring.`);
+          warnOnce(`Warning: docs entry "${id}" — cache.ttl_seconds must be a positive number, ignoring.`);
         }
       }
       policy.docs.push(doc);
@@ -353,58 +330,45 @@ function deriveDocId(source: string, kind: "path" | "url"): string {
   return crypto.createHash("sha256").update(source).digest("hex").slice(0, 8);
 }
 
-const VALID_TOP_LEVEL_KEYS = new Set([
-  "version", "risk_level", "command_policy", "scan", "ignore", "audit", "docs",
-  // sable-c1c — backend flat-shape compat keys.
-  "exclude_paths", "custom_patterns",
-]);
 const VALID_RISK_LEVELS = new Set(["minimal", "moderate", "aggressive"]);
 const VALID_COMMAND_MODES = new Set(["allow-all", "approve-dangerous", "deny-list"]);
 const VALID_LOG_LEVELS = new Set(["debug", "info", "warn", "error"]);
 
 /**
  * Validate a mapped policy, warn on stderr for invalid fields, strip them out.
- * `raw` is the original parsed YAML (snake_case keys) for unknown-key detection.
+ * `raw` is the parsed YAML with snake_case keys.
  */
 function validatePolicy(policy: PolicyFile, raw: Record<string, any>): PolicyFile {
-  // 1. Unknown top-level keys
-  for (const key of Object.keys(raw)) {
-    if (!VALID_TOP_LEVEL_KEYS.has(key)) {
-      console.error(`Warning: Unknown policy key "${key}" — ignoring.`);
-    }
-  }
-
-  // 2. Type checking + strip invalid
   if (policy.version !== undefined && typeof policy.version !== "string") {
-    console.error(`Warning: "version" must be a string — ignoring.`);
+    warnOnce(`Warning: "version" must be a string — ignoring.`);
     delete policy.version;
   }
 
   if (policy.riskLevel !== undefined && !VALID_RISK_LEVELS.has(policy.riskLevel)) {
-    console.error(`Warning: "risk_level" must be one of: minimal, moderate, aggressive — ignoring.`);
+    warnOnce(`Warning: "risk_level" must be one of: minimal, moderate, aggressive — ignoring.`);
     delete policy.riskLevel;
   }
 
   if (policy.commandPolicy) {
     if (policy.commandPolicy.mode !== undefined && !VALID_COMMAND_MODES.has(policy.commandPolicy.mode)) {
-      console.error(`Warning: "command_policy.mode" must be one of: allow-all, approve-dangerous, deny-list — ignoring.`);
+      warnOnce(`Warning: "command_policy.mode" must be one of: allow-all, approve-dangerous, deny-list — ignoring.`);
       delete policy.commandPolicy.mode;
     }
     if (policy.commandPolicy.blockedPatterns !== undefined) {
       if (!Array.isArray(policy.commandPolicy.blockedPatterns) || !policy.commandPolicy.blockedPatterns.every((v: any) => typeof v === "string")) {
-        console.error(`Warning: "command_policy.blocked_patterns" must be an array of strings — ignoring.`);
+        warnOnce(`Warning: "command_policy.blocked_patterns" must be an array of strings — ignoring.`);
         delete policy.commandPolicy.blockedPatterns;
       }
     }
     if (policy.commandPolicy.requireApproval !== undefined) {
       if (!Array.isArray(policy.commandPolicy.requireApproval) || !policy.commandPolicy.requireApproval.every((v: any) => typeof v === "string")) {
-        console.error(`Warning: "command_policy.require_approval" must be an array of strings — ignoring.`);
+        warnOnce(`Warning: "command_policy.require_approval" must be an array of strings — ignoring.`);
         delete policy.commandPolicy.requireApproval;
       }
     }
     if (policy.commandPolicy.allowedPatterns !== undefined) {
       if (!Array.isArray(policy.commandPolicy.allowedPatterns) || !policy.commandPolicy.allowedPatterns.every((v: any) => typeof v === "string")) {
-        console.error(`Warning: "command_policy.allowed_patterns" must be an array of strings — ignoring.`);
+        warnOnce(`Warning: "command_policy.allowed_patterns" must be an array of strings — ignoring.`);
         delete policy.commandPolicy.allowedPatterns;
       }
     }
@@ -413,25 +377,25 @@ function validatePolicy(policy: PolicyFile, raw: Record<string, any>): PolicyFil
   if (policy.scan) {
     if (policy.scan.excludePaths !== undefined) {
       if (!Array.isArray(policy.scan.excludePaths) || !policy.scan.excludePaths.every((v: any) => typeof v === "string")) {
-        console.error(`Warning: "scan.exclude_paths" must be an array of strings — ignoring.`);
+        warnOnce(`Warning: "scan.exclude_paths" must be an array of strings — ignoring.`);
         delete policy.scan.excludePaths;
       }
     }
     if (policy.scan.customPatterns !== undefined) {
       if (!Array.isArray(policy.scan.customPatterns)) {
-        console.error(`Warning: "scan.custom_patterns" must be an array — ignoring.`);
+        warnOnce(`Warning: "scan.custom_patterns" must be an array — ignoring.`);
         delete policy.scan.customPatterns;
       } else {
         const valid: PolicyCustomPattern[] = [];
         for (const v of policy.scan.customPatterns) {
           if (!v || typeof v !== "object" || typeof v.name !== "string" || !v.name || typeof v.regex !== "string" || !v.regex || typeof v.severity !== "string") {
-            console.error(`Warning: skipping malformed custom_patterns entry — must have name, regex, severity.`);
+            warnOnce(`Warning: skipping malformed custom_patterns entry — must have name, regex, severity.`);
             continue;
           }
           try {
             new RegExp(v.regex);
           } catch {
-            console.error(`Warning: skipping custom pattern "${v.name}" — invalid regex.`);
+            warnOnce(`Warning: skipping custom pattern "${v.name}" — invalid regex.`);
             continue;
           }
           valid.push(v);
@@ -448,37 +412,37 @@ function validatePolicy(policy: PolicyFile, raw: Record<string, any>): PolicyFil
     if (raw.scan && typeof raw.scan === "object" &&
         raw.scan.auto_update_betterleaks !== undefined &&
         typeof raw.scan.auto_update_betterleaks !== "boolean") {
-      console.error(`Warning: "scan.auto_update_betterleaks" must be a boolean — ignoring.`);
+      warnOnce(`Warning: "scan.auto_update_betterleaks" must be a boolean — ignoring.`);
     }
     // sable-9ddf — only a boolean reaches policy.scan (mapping guards the type).
     if (raw.scan && typeof raw.scan === "object" &&
         raw.scan.plus_requires_approval !== undefined &&
         typeof raw.scan.plus_requires_approval !== "boolean") {
-      console.error(`Warning: "scan.plus_requires_approval" must be a boolean — ignoring.`);
+      warnOnce(`Warning: "scan.plus_requires_approval" must be a boolean — ignoring.`);
     }
   }
 
   if (policy.ignore !== undefined) {
     if (!Array.isArray(policy.ignore)) {
-      console.error(`Warning: "ignore" must be an array — ignoring.`);
+      warnOnce(`Warning: "ignore" must be an array — ignoring.`);
       delete policy.ignore;
     } else {
       const valid: PolicyIgnoreRule[] = [];
       for (const entry of policy.ignore) {
         if (!entry || typeof entry !== "object") {
-          console.error(`Warning: skipping malformed ignore entry — must be an object with paths.`);
+          warnOnce(`Warning: skipping malformed ignore entry — must be an object with paths.`);
           continue;
         }
         if (!Array.isArray(entry.paths) || entry.paths.length === 0 || !entry.paths.every((p) => typeof p === "string" && p)) {
-          console.error(`Warning: skipping ignore entry — "paths" must be a non-empty array of strings.`);
+          warnOnce(`Warning: skipping ignore entry — "paths" must be a non-empty array of strings.`);
           continue;
         }
         if (entry.rules !== undefined && (!Array.isArray(entry.rules) || !entry.rules.every((r) => typeof r === "string"))) {
-          console.error(`Warning: skipping ignore entry — "rules" must be an array of strings.`);
+          warnOnce(`Warning: skipping ignore entry — "rules" must be an array of strings.`);
           continue;
         }
         if (entry.reason !== undefined && typeof entry.reason !== "string") {
-          console.error(`Warning: ignore entry "reason" must be a string — dropping reason.`);
+          warnOnce(`Warning: ignore entry "reason" must be a string — dropping reason.`);
           delete entry.reason;
         }
         valid.push(entry);
@@ -493,15 +457,15 @@ function validatePolicy(policy: PolicyFile, raw: Record<string, any>): PolicyFil
 
   if (policy.audit) {
     if (policy.audit.retentionDays !== undefined && (typeof policy.audit.retentionDays !== "number" || isNaN(policy.audit.retentionDays))) {
-      console.error(`Warning: "audit.retention_days" must be a number — ignoring.`);
+      warnOnce(`Warning: "audit.retention_days" must be a number — ignoring.`);
       delete policy.audit.retentionDays;
     }
     if (policy.audit.logLevel !== undefined && !VALID_LOG_LEVELS.has(policy.audit.logLevel)) {
-      console.error(`Warning: "audit.log_level" must be one of: debug, info, warn, error — ignoring.`);
+      warnOnce(`Warning: "audit.log_level" must be one of: debug, info, warn, error — ignoring.`);
       delete policy.audit.logLevel;
     }
     if (policy.audit.logPath !== undefined && typeof policy.audit.logPath !== "string") {
-      console.error(`Warning: "audit.log_path" must be a string — ignoring.`);
+      warnOnce(`Warning: "audit.log_path" must be a string — ignoring.`);
       delete policy.audit.logPath;
     }
   }

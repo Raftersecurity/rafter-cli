@@ -121,7 +121,7 @@ docs:
 `);
     const warnSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     await freshLoadPolicy();
-    expect(warnSpy.mock.calls.flat().some(s => typeof s === "string" && s.includes('unknown key "weird"'))).toBe(true);
+    expect(warnSpy.mock.calls.flat().some(s => typeof s === "string" && s.includes('Unknown policy key "docs[0].weird"'))).toBe(true);
   });
 });
 

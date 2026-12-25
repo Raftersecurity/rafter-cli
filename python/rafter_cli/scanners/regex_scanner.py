@@ -20,6 +20,8 @@ class ScanResult:
     # distinguishable from a clean scan — otherwise "no findings" silently means
     # "could not open". The scan command surfaces these separately.
     read_error: str | None = None
+    # `file` names a commit or tag message, so path rules do not apply to it.
+    not_a_file: bool = False
 
 
 BINARY_EXTENSIONS = frozenset([

@@ -222,7 +222,9 @@ def test_core_hooks_path_elsewhere_is_reported(repo):
     shim.parent.mkdir(parents=True)
     shim.write_text("husky\n")
     repo.git("config", "core.hooksPath", ".husky/_")
-    said = re.search(r"Add this line to \.husky/pre-commit: (.*)", repo.install("--quiet").stderr)
+    err = repo.install("--quiet").stderr
+    said = re.search(r"Add this line to \.husky/pre-commit: (.*)", err)
+    assert "so this hook will not run" in err and "[/" not in err
     assert shim.read_text() == "husky\n"
     # As husky runs it: with sh -e, here without rafter or Python on PATH.
     (repo.dir / ".husky" / "pre-commit").write_text(said[1] + "\n")

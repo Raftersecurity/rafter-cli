@@ -7,7 +7,8 @@ import { fmt } from "../../utils/formatter.js";
  * For hook/MCP entries, removes rafter's entries from the shared config file. For skills
  * and our own instruction files, deletes them. Other (non-rafter) entries are preserved.
  *
- * Exit codes: 0 success · 1 invalid id or uninstall failure.
+ * Exit codes: 0 success · 1 invalid id, uninstall failure, or a config file that
+ * could not record it.
  */
 export function createDisableCommand(): Command {
   return new Command("disable")
@@ -35,8 +36,11 @@ export function createDisableCommand(): Command {
         try {
           const wasInstalled = spec.isInstalled();
           spec.uninstall();
-          recordComponentState(spec.id, false);
-          if (wasInstalled) {
+          const recorded = recordComponentState(spec.id, false);
+          if (!recorded) {
+            console.error(fmt.error(`${spec.id} is removed, but could not be recorded as disabled: 'rafter agent init' may install it again`));
+            exitCode = 1;
+          } else if (wasInstalled) {
             console.log(fmt.success(`Disabled ${spec.id} (removed from ${spec.path})`));
           } else {
             console.log(fmt.info(`${spec.id} was not installed — no changes`));

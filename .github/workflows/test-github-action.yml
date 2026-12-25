@@ -61,6 +61,15 @@ jobs:
       - uses: actions/checkout@v4
       - name: Run the action's steps against a local stand-in API
         run: python3 github-action/tests/test-action-outcomes.py
+      # Debian 12 and Ubuntu 22.04 runners have jq 1.6, where `jq -e` reports
+      # success on empty input.
+      - name: Run them again with jq 1.6
+        run: |
+          mkdir "$RUNNER_TEMP/jq16"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/jq16/jq" https://github.com/jqlang/jq/releases/download/jq-1.6/jq-linux64
+          echo "af986793a515d500ab2d35f8d2aecd656e764504b789b66d7e1a0b727a124c44  $RUNNER_TEMP/jq16/jq" | sha256sum -c
+          chmod +x "$RUNNER_TEMP/jq16/jq"
+          PATH="$RUNNER_TEMP/jq16:$PATH" python3 github-action/tests/test-action-outcomes.py
 
   # sable-l10k — a paying customer's run died on a single transient 500 during
   # polling ("Failed to fetch report from storage: Object not found"). The

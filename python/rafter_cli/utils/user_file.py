@@ -5,6 +5,7 @@ is renamed into place, so the file holds the old bytes or the new ones.
 """
 from __future__ import annotations
 
+import errno
 import hashlib
 import os
 import re
@@ -24,6 +25,10 @@ _last_stamp = 0
 
 class LeftAlone(RuntimeError):
     """The file was not changed; the message names it and says why."""
+
+    def __init__(self, message: str, errno: int | None = None):
+        super().__init__(message)
+        self.errno = errno
 
 
 def set_quiet(quiet: bool) -> None:
@@ -162,12 +167,14 @@ def write_user_file(path: str | os.PathLike, content: str | bytes, *, copy: bool
     target = _target(path)
     old = _read(path, target)
     if old == data:
+        if mode is not None and stat.S_IMODE(target.stat().st_mode) != mode:
+            os.chmod(target, mode)
         return False
     before = None
     if old is not None:
         before = target.stat()
         if not before.st_mode & 0o222:
-            raise LeftAlone(f"Left {path} unchanged: it is read-only.")
+            raise LeftAlone(f"Left {path} unchanged: it is read-only.", errno.EACCES)
         if mode is None:
             mode = stat.S_IMODE(before.st_mode)
     saved = keep_copy(path, old) if old is not None and copy else None
@@ -184,7 +191,7 @@ def write_user_file(path: str | os.PathLike, content: str | bytes, *, copy: bool
             os.fsync(f.fileno())
         os.replace(tmp, target)
     except OSError as e:
-        raise LeftAlone(f"Left {path} unchanged: it could not be written ({e.strerror or e}).") from None
+        raise LeftAlone(f"Left {path} unchanged: it could not be written ({e.strerror or e}).", e.errno) from None
     finally:
         tmp.unlink(missing_ok=True)
     if saved:

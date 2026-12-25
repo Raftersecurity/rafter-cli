@@ -106,6 +106,15 @@ const COMMAND_WRAPPERS =
   "sudo|doas|env|command|time|exec|nohup|nice|ionice|timeout|stdbuf|strace|watch|xargs|sh|bash|zsh|dash|ash|ksh";
 
 /**
+ * The disk-tool pattern looks for a command start before the tool, and that
+ * search grows with the square of the line on long runs of short statements.
+ * It can only match where a disk tool is named, so it first checks that once,
+ * from the start of the text, and a long line without one is rejected in
+ * linear time.
+ */
+const DISK_TOOL_NAMED = String.raw`^(?=[\s\S]*(?:mkfs|fdisk|parted))[\s\S]*?`;
+
+/**
  * Start of a command: the beginning of the line, just after a shell operator or
  * a `then`/`do`/`else` keyword, or just after one of the wrappers above.
  * Leading VAR=value assignments and an absolute path (`/sbin/mkfs.ext4`) are
@@ -136,7 +145,7 @@ const CRITICAL_PATTERN_SOURCES: string[] = [
   `:\\s*\\(\\s*\\)\\s*\\{\\s*:\\s*\\|\\s*:\\s*&\\s*\\}\\s*;\\s*:`,   // fork bomb
   `\\bdd\\b[^|;&]{0,300}\\bof=/dev/(?:sd|nvme|vd|xvd|hd|mmcblk|disk|md\\d|dm-|mapper/)`,
   `>\\s*/dev/(?:sd|nvme|vd|xvd|hd|mmcblk|disk|md\\d|dm-|mapper/)`,
-  `${COMMAND_POSITION}${DISK_TOOLS}${PATH_END}`,
+  `${DISK_TOOL_NAMED}${COMMAND_POSITION}${DISK_TOOLS}${PATH_END}`,
   ...REVERSE_SHELL_PATTERN_SOURCES,
 ];
 
@@ -269,6 +278,41 @@ const EVAL_EXECS = new Set([
   "sshpass",
   "xargs",
 ]);
+
+/**
+ * Programs that run text, as the command word. Spelling one with quotes or a
+ * backslash (`e'v'al`, `"bash"`, `\eval`) changes nothing for the shell, so
+ * it only serves to hide the word from a reader.
+ */
+const QUOTED_RUNNERS = new Set(["eval", "source", ".", "bash", "sh", "zsh", "dash", "ksh", "ash", "fish", "su"]);
+/** Of those, the ones that run nothing without an argument (`'.'||` in SQL). */
+const RUNNERS_NEEDING_AN_ARGUMENT = new Set(["eval", "source", "."]);
+
+/**
+ * True if a command word from QUOTED_RUNNERS is quoted or escaped. A data
+ * heredoc body is left out: a quoted `'.'` on a line of SQL is not a command.
+ */
+function namesQuotedRunner(s: string): boolean {
+  const { pieces, unterminated } = tokenize(stripHeredocBodies(s));
+  if (unterminated) return false;
+  let seg: Piece[] = [];
+  const check = () => {
+    const exec = resolveExecPiece(seg);
+    if (exec === null || !(exec.quoted || exec.escaped === true)) return false;
+    const name = execName(exec.text);
+    if (!QUOTED_RUNNERS.has(name)) return false;
+    return !RUNNERS_NEEDING_AN_ARGUMENT.has(name) || seg.slice(seg.indexOf(exec) + 1).some((p) => p.op === null);
+  };
+  for (const p of pieces) {
+    if (p.op !== null && CHAIN_OPS.has(p.op)) {
+      if (check()) return true;
+      seg = [];
+      continue;
+    }
+    seg.push(p);
+  }
+  return check();
+}
 
 /** Flags carrying an executable string (`bash -c`, `python -c`, `mysql -e`, `find -exec`). */
 const EVAL_FLAGS = new Set(["-c", "-e", "--command", "--execute", "--eval", "-exec", "--exec"]);
@@ -1481,7 +1525,7 @@ const GREP_PATTERN_PREFIX =
   /^[ \t]*(?:(?:time|!|if|while|until|then|do|else|git|LC_ALL=C)[ \t]+)*[ef]?grep(?:[ \t]+-[A-Za-z0-9_-]+(?:[ \t]+[0-9]+)?)*[ \t]+$/;
 /** Ways a command can hand a finished command's arguments to a later one, or redefine grep. */
 const REPLAYS_ARGS =
-  /\$\{?_(?![A-Za-z0-9_])|(?<![A-Za-z0-9_])BASH_|(?<![A-Za-z0-9_])(?:eval|alias|trap|source|function|set|fc|history|hash|enable)(?![A-Za-z0-9_])|(?<![A-Za-z0-9_])PATH=|(?:^|[;&|\n({!]|(?<![A-Za-z0-9_])(?:if|while|until|then|do|else|time|command|builtin)(?=[ \t]))[ \t]*["']?\.["']?[ \t]|[ \t]["']?\.["']?[ \t]+(?![ \t]|[0-9]*[<>;&|)\n]|-[A-Za-z]|$)|[A-Za-z0-9_-]+[ \t]*\(\)[ \t\n]*[{(]/;
+  /\$\{?_(?![A-Za-z0-9_])|(?<![A-Za-z0-9_])BASH_|(?<![A-Za-z0-9_])(?:eval|alias|trap|source|function|set|fc|history|hash|enable)(?![A-Za-z0-9_])|(?<![A-Za-z0-9_])PATH=|(?:^|[;&|\n({!]|(?<![A-Za-z0-9_])(?:if|while|until|then|do|else|time|command|builtin)(?=[ \t]))[ \t]*["']?\.["']?[ \t]|[ \t]["']?\.["']?[ \t]+(?![ \t]|[0-9]*[<>;&|)\n]|-[A-Za-z]|$)|(?<![A-Za-z0-9_-])[A-Za-z0-9_-]+[ \t]*\(\)[ \t\n]*[{(]/;
 const MAX_GREP_PREFIX = 200;
 
 /**
@@ -1961,6 +2005,7 @@ const EVASION = {
   base64: "builtin: base64-decoded text piped into a shell",
   brace: "builtin: brace list as the command name (obfuscation)",
   procSubst: "builtin: process substitution run by a shell",
+  quotedRunner: "builtin: eval, source or a shell named with quotes or a backslash (obfuscation)",
 } as const;
 
 /**
@@ -1982,6 +2027,7 @@ export function evasionConstruct(command: string): string | null {
   if (/\$\{IFS\}|\$IFS\b/.test(s)) return EVASION.ifs;
   if (ansiCHidesWordBoundary(s)) return EVASION.ansiC;
   if (/\bbase64\b[\s\S]*\|\s*(ba|z|da|k|a)?sh\b/i.test(s)) return EVASION.base64;
+  if (namesQuotedRunner(s)) return EVASION.quotedRunner;
 
   const { pieces, unterminated } = tokenize(s);
   if (unterminated) return null; // a broken parse already fails closed elsewhere
@@ -2104,7 +2150,7 @@ export function matchedCriticalPattern(command: string): string | null {
   // Mirror assessCommandRisk: a critical match may live in the normalized view.
   const variants = criticalVariants(matchVariants(command));
   for (const pattern of CRITICAL_PATTERNS) {
-    if (variants.some((v) => pattern.test(v))) return pattern.source;
+    if (variants.some((v) => pattern.test(v))) return pattern.source.replace(DISK_TOOL_NAMED, "");
   }
   return null;
 }

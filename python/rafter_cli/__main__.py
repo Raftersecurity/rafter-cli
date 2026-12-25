@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import copy
 import io
+import os
 import sys
 from typing import Any
 
@@ -190,6 +191,10 @@ def run() -> None:
     with the any-depth `-a` flag first, since `app()` would rebuild an unpatched
     tree itself.
     """
+    if sys.stderr is None:
+        # Started with stderr closed: print(file=None) would write to stdout,
+        # where a hook's answer or --json output goes.
+        sys.stderr = open(os.devnull, "w", encoding="utf-8")
     _never_fail_to_print()
     command = typer.main.get_command(app)
     _allow_agent_flag_at_any_depth(command)

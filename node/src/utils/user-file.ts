@@ -16,7 +16,7 @@ let quiet = false;
 
 /** The file was not changed; the message names it and says why. */
 export class LeftAlone extends Error {
-  constructor(message: string) {
+  constructor(message: string, public code?: string) {
     super(message);
     this.name = "LeftAlone";
   }
@@ -179,11 +179,14 @@ export function writeUserFile(file: string, content: string | Buffer, opts: { co
   const data = typeof content === "string" ? Buffer.from(content, "utf-8") : content;
   const target = targetOf(file);
   const old = readOld(file, target);
-  if (old !== null && old.equals(data)) return false;
+  if (old !== null && old.equals(data)) {
+    if (opts.mode !== undefined && (fs.statSync(target).mode & 0o7777) !== opts.mode) fs.chmodSync(target, opts.mode);
+    return false;
+  }
   let mode = opts.mode;
   const before = old === null ? null : fs.statSync(target);
   if (before) {
-    if (!(before.mode & 0o222)) throw new LeftAlone(`Left ${file} unchanged: it is read-only.`);
+    if (!(before.mode & 0o222)) throw new LeftAlone(`Left ${file} unchanged: it is read-only.`, "EACCES");
     mode ??= before.mode & 0o7777;
   }
   const saved = old !== null && opts.copy !== false ? keepCopy(file, old) : null;
@@ -201,7 +204,7 @@ export function writeUserFile(file: string, content: string | Buffer, opts: { co
     }
     fs.renameSync(tmp, target);
   } catch (e) {
-    throw new LeftAlone(`Left ${file} unchanged: it could not be written (${why(e)}).`);
+    throw new LeftAlone(`Left ${file} unchanged: it could not be written (${why(e)}).`, why(e));
   } finally {
     fs.rmSync(tmp, { force: true });
   }

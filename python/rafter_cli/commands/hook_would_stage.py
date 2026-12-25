@@ -27,7 +27,7 @@ import shutil
 import subprocess
 import tempfile
 
-from ..utils.git_diff import decode_patch
+from ..utils.git_diff import DIFF_PREFIXES, decode_patch
 from ..utils.time_budget import TimeBudget
 
 _WHOLE_TREE = ":/"
@@ -173,7 +173,7 @@ def _plain_plan(command: str, cwd: str) -> dict | None:
         if words[1] == "commit":
             commits = True
             up_to_commit = len(steps)
-    return {"steps": steps[:up_to_commit], "staged": [directory] if commits else [], "unknown_dir": False, "wide": False}
+    return {"steps": steps[:up_to_commit], "staged": [directory] if commits else [], "unknown_dir": False, "wide": False, "commits": commits}
 
 
 # ── The wide scan ────────────────────────────────────────────────────
@@ -183,11 +183,16 @@ _GIT_WORD = re.compile(
 # An alias the command sets itself: git does not know it yet.
 _ALIAS_SET = re.compile(r"\balias\.", re.IGNORECASE)
 _SUBMODULE_COMMANDS = re.compile(r"\bsubmodule\b.*\bforeach\b", re.DOTALL)
+# Only horizontal space follows a separator: a newline is a separator itself, so a
+# run of newlines is not rescanned from each one.
 _UNKNOWN_PROGRAM = re.compile(
-    r"""(?:^|[\n;&|({!`]\s*|\b(?:then|do|else|sudo|env|exec|command|xargs)\s+)(?:["']?\$[\w{(]|`|eval\b)""", re.ASCII)
+    r"""(?:^|[\n;&|({!`][^\S\n]*|\b(?:then|do|else|sudo|env|exec|command|xargs)\s+)(?:["']?\$[\w{(]|`|eval\b)""", re.ASCII)
 
 
-_SEPARATOR_IN_VALUE = re.compile(r"""\s-[cC]\s+[^\s"'`$]*(?:["'][^"']*[\n;&|]|["']?[^\s"']*(?:\$\(|`))""")
+# Each run stops at the first character that decides the match, so no run is
+# rescanned from each of its positions.
+_SEPARATOR_IN_VALUE = re.compile(
+    r"""\s-[cC]\s+(?:[^\s"'`$]*["'][^"'\n;&|]*[\n;&|]|(?:[^\s"'`$]*["'])?(?:[^\s"'`$]|\$(?!\())*(?:\$\(|`))""")
 
 
 def _words_of_call(command: str, bare: str, call: re.Match) -> list[str]:
@@ -303,8 +308,9 @@ def commit_plan(command: str, cwd: str) -> dict:
     """What to scan before ``command`` runs, because it may commit it: ``steps`` in
     the working tree, ``staged`` repositories to scan besides those a literal
     ``git commit`` names, ``unknown_dir`` when the command changes to a
-    directory only the shell can work out, and ``wide`` when it is not a plain
-    command, so more than its own files may be scanned."""
+    directory only the shell can work out, ``wide`` when it is not a plain
+    command, so more than its own files may be scanned, and ``commits`` when it
+    could commit, so its own text may become a commit message."""
     plain = _plain_plan(command, cwd)
     if plain is not None:
         return plain
@@ -313,7 +319,7 @@ def commit_plan(command: str, cwd: str) -> dict:
     segments = _read_plain(command)
     only_echo = segments is not None and all(words[0] == "echo" for words, _ in segments)
     if only_echo or not _could_commit(command, bare, cwd):
-        return {"steps": [], "staged": [], "unknown_dir": False, "wide": False}
+        return {"steps": [], "staged": [], "unknown_dir": False, "wide": False, "commits": False}
     dirs, unknown = _named_dirs(command, cwd)
     roots = list(dict.fromkeys(t for t in map(_top_level, dirs) if t is not None))
     if _SUBMODULE_COMMANDS.search(bare):
@@ -335,6 +341,7 @@ def commit_plan(command: str, cwd: str) -> dict:
         "staged": roots,
         "unknown_dir": unknown,
         "wide": True,
+        "commits": True,
     }
 
 
@@ -465,7 +472,7 @@ def stage_step_patch(step: dict, budget: TimeBudget | None = None) -> str:
         # Without autoRefreshIndex=false, git diff rewrites the index with fresh timestamps.
         return git([
             "-c", "core.quotePath=false", "-c", "diff.autoRefreshIndex=false", "diff", "-U0", "--no-color", "--no-ext-diff",
-            "--no-textconv", "--text", "--diff-filter=ACMRT", "--", *specs,
+            "--no-textconv", "--text", *DIFF_PREFIXES, "--diff-filter=ACMRT", "--", *specs,
         ], directory, env=env)
     except RuntimeError as exc:
         # git add refuses the same names, and then stages nothing.

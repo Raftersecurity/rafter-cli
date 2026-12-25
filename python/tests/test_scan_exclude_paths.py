@@ -160,7 +160,7 @@ def test_rafter_yml_exclude_paths_either_spelling(tmp_path, monkeypatch, capsys,
     with pytest.raises(typer.Exit) as exc:
         scan_local(
             paths=[str(tmp_path)], quiet=True, json_output=True, format="json", out=None,
-            staged=False, diff=None, range_=None, engine="patterns", baseline=False,
+            staged=False, diff=None, range_=None, range_exclude=None, engine="patterns", baseline=False,
             watch=False, history=False, gitignore=False, auto_update=False,
         )
     assert json.loads(capsys.readouterr().out)["results"] == []

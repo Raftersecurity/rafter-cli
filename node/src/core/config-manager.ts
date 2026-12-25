@@ -2,13 +2,10 @@ import fs from "fs";
 import path from "path";
 import { RafterConfig } from "./config-schema.js";
 import { getDefaultConfig, getConfigPath, getRafterDir, CONFIG_VERSION } from "./config-defaults.js";
+import { hasTopLevelPlusApproval, readConfigFile, setInConfigFile } from "./config-keys.js";
 import { loadPolicy, findPolicyFile } from "./policy-loader.js";
-import { loadConfig, stripBom } from "../utils/config-file.js";
+import { readingFile, warnOnce } from "./warn-once.js";
 import { LeftAlone, writeUserFile } from "../utils/user-file.js";
-
-const VALID_RISK_LEVELS = new Set(["minimal", "moderate", "aggressive"]);
-const VALID_COMMAND_MODES = new Set(["allow-all", "approve-dangerous", "deny-list"]);
-const VALID_LOG_LEVELS = new Set(["debug", "info", "warn", "error"]);
 
 // Config keys whose *leaf name* names a bearer credential. Values under these
 // keys must be masked before the config is shown to a human or handed to an MCP
@@ -45,226 +42,82 @@ export function redactConfigSecrets<T>(value: T): T {
   return value;
 }
 
-/**
- * Validate a parsed config JSON object, warning and falling back to defaults for invalid fields.
- */
-/**
- * The Python CLI writes the shared config file with snake_case keys
- * (`backend.api_key`, `agent.risk_level`). Rename them to camelCase so a config
- * written by either CLI reads the same here. Component IDs under
- * `agent.components` are data, not field names, and keep their spelling.
- * Where both spellings exist, the camelCase one (Node's own) wins.
- */
-function camelizeKeys(value: any, keepKeys = false): any {
-  if (Array.isArray(value)) return value.map((v) => camelizeKeys(v));
-  if (!value || typeof value !== "object") return value;
-  const out: Record<string, any> = {};
-  for (const [key, v] of Object.entries(value)) {
-    const camel = keepKeys ? key : key.replace(/_([a-z0-9])/g, (_, c) => c.toUpperCase());
-    if (camel !== key && camel in value) continue;
-    out[camel] = camelizeKeys(v, !keepKeys && camel === "components");
-  }
-  return out;
-}
-
-/**
- * The docs also give this key as `scan.plus_requires_approval` in the global
- * config, and releases through 0.13.0 wrote it there. Either place turns the
- * gate on; the stray copy goes, so a later `config set ... false` holds.
- */
-function adoptTopLevelPlusApproval(raw: any): void {
-  const scan = raw?.scan;
-  if (!scan || typeof scan !== "object" || scan.plusRequiresApproval === undefined) return;
-  if (scan.plusRequiresApproval === true) {
-    if (!raw.agent || typeof raw.agent !== "object") raw.agent = getDefaultConfig().agent;
-    if (!raw.agent.scan || typeof raw.agent.scan !== "object") raw.agent.scan = {};
-    raw.agent.scan.plusRequiresApproval = true;
-  }
-  delete scan.plusRequiresApproval;
-  if (Object.keys(scan).length === 0) delete raw.scan;
-}
-
-function validateConfig(raw: any): RafterConfig {
-  if (!raw || typeof raw !== "object") {
-    console.error("Warning: config file is not a JSON object — using defaults.");
-    return getDefaultConfig();
-  }
-
-  const defaults = getDefaultConfig();
-
-  // Top-level scalars
-  if (raw.version !== undefined && typeof raw.version !== "string") {
-    console.error('Warning: config "version" must be a string — using default.');
-    raw.version = defaults.version;
-  }
-  if (raw.initialized !== undefined && typeof raw.initialized !== "string") {
-    console.error('Warning: config "initialized" must be a string — using default.');
-    raw.initialized = defaults.initialized;
-  }
-
-  const agent = raw.agent;
-  if (agent && typeof agent === "object") {
-    // riskLevel
-    if (agent.riskLevel !== undefined && !VALID_RISK_LEVELS.has(agent.riskLevel)) {
-      console.error(`Warning: config "agent.riskLevel" must be one of: minimal, moderate, aggressive — using default.`);
-      agent.riskLevel = defaults.agent!.riskLevel;
-    }
-
-    // commandPolicy
-    const cp = agent.commandPolicy;
-    if (cp && typeof cp === "object") {
-      if (cp.mode !== undefined && !VALID_COMMAND_MODES.has(cp.mode)) {
-        console.error(`Warning: config "agent.commandPolicy.mode" must be one of: allow-all, approve-dangerous, deny-list — using default.`);
-        cp.mode = defaults.agent!.commandPolicy.mode;
-      }
-      if (cp.blockedPatterns !== undefined && (!Array.isArray(cp.blockedPatterns) || !cp.blockedPatterns.every((v: any) => typeof v === "string"))) {
-        console.error('Warning: config "agent.commandPolicy.blockedPatterns" must be an array of strings — using default.');
-        cp.blockedPatterns = [...defaults.agent!.commandPolicy.blockedPatterns];
-      }
-      if (cp.allowedPatterns !== undefined && (!Array.isArray(cp.allowedPatterns) || !cp.allowedPatterns.every((v: any) => typeof v === "string"))) {
-        console.error('Warning: config "agent.commandPolicy.allowedPatterns" must be an array of strings — using default.');
-        cp.allowedPatterns = [...(defaults.agent!.commandPolicy.allowedPatterns ?? [])];
-      }
-      if (cp.requireApproval !== undefined && (!Array.isArray(cp.requireApproval) || !cp.requireApproval.every((v: any) => typeof v === "string"))) {
-        console.error('Warning: config "agent.commandPolicy.requireApproval" must be an array of strings — using default.');
-        cp.requireApproval = [...defaults.agent!.commandPolicy.requireApproval];
-      }
-      if (cp.allowProjectOverride !== undefined && typeof cp.allowProjectOverride !== "boolean") {
-        console.error('Warning: config "agent.commandPolicy.allowProjectOverride" must be a boolean — ignoring (project policies cannot loosen command policy).');
-        delete cp.allowProjectOverride;
-      }
-    }
-
-    // audit
-    const audit = agent.audit;
-    if (audit && typeof audit === "object") {
-      if (audit.retentionDays !== undefined && (typeof audit.retentionDays !== "number" || isNaN(audit.retentionDays))) {
-        console.error('Warning: config "agent.audit.retentionDays" must be a number — using default.');
-        audit.retentionDays = defaults.agent!.audit.retentionDays;
-      }
-      if (audit.logLevel !== undefined && !VALID_LOG_LEVELS.has(audit.logLevel)) {
-        console.error(`Warning: config "agent.audit.logLevel" must be one of: debug, info, warn, error — using default.`);
-        audit.logLevel = defaults.agent!.audit.logLevel;
-      }
-    }
-
-    // outputFiltering
-    const of = agent.outputFiltering;
-    if (of && typeof of === "object") {
-      if (of.redactSecrets !== undefined && typeof of.redactSecrets !== "boolean") {
-        console.error('Warning: config "agent.outputFiltering.redactSecrets" must be a boolean — using default.');
-        of.redactSecrets = defaults.agent!.outputFiltering.redactSecrets;
-      }
-      if (of.blockPatterns !== undefined && typeof of.blockPatterns !== "boolean") {
-        console.error('Warning: config "agent.outputFiltering.blockPatterns" must be a boolean — using default.');
-        of.blockPatterns = defaults.agent!.outputFiltering.blockPatterns;
-      }
-    }
-
-    // scan.customPatterns — validate regex compilation
-    const scan = agent.scan;
-    if (scan && typeof scan === "object") {
-      if (scan.excludePaths !== undefined && (!Array.isArray(scan.excludePaths) || !scan.excludePaths.every((v: any) => typeof v === "string"))) {
-        console.error('Warning: config "agent.scan.excludePaths" must be an array of strings — using default.');
-        delete scan.excludePaths;
-      }
-      if (Array.isArray(scan.customPatterns)) {
-        scan.customPatterns = scan.customPatterns.filter((p: any) => {
-          if (!p || typeof p !== "object" || typeof p.name !== "string" || !p.name || typeof p.regex !== "string" || !p.regex) {
-            console.error(`Warning: skipping malformed scan.customPatterns entry — must have name and regex.`);
-            return false;
-          }
-          try {
-            new RegExp(p.regex);
-          } catch {
-            console.error(`Warning: skipping custom pattern "${p.name}" — invalid regex.`);
-            return false;
-          }
-          return true;
-        });
-      }
-      if (scan.autoUpdateBetterleaks !== undefined && typeof scan.autoUpdateBetterleaks !== "boolean") {
-        console.error('Warning: config "agent.scan.autoUpdateBetterleaks" must be a boolean — using default.');
-        delete scan.autoUpdateBetterleaks;
-      }
-      if (scan.plusRequiresApproval !== undefined && typeof scan.plusRequiresApproval !== "boolean") {
-        console.error('Warning: config "agent.scan.plusRequiresApproval" must be a boolean — using default.');
-        delete scan.plusRequiresApproval;
-      }
-    }
-  }
-
-  return raw as RafterConfig;
-}
-
-let warnedProjectLogPath = false;
+/** The config file cannot be changed without losing what is in it. */
+export class ConfigFileError extends Error {}
 
 export class ConfigManager {
   private configPath: string;
+  /** Did `record` have to leave something out? */
+  unrecorded = false;
 
   constructor(configPath?: string) {
     this.configPath = configPath || getConfigPath();
+  }
+
+  /** No file, or one with nothing in it. */
+  private isMissing(): boolean {
+    try {
+      return !fs.existsSync(this.configPath) || fs.readFileSync(this.configPath, "utf-8").trim() === "";
+    } catch {
+      return false; // the reader says why
+    }
   }
 
   /**
    * Load config from disk, creating default if it doesn't exist
    */
   load(): RafterConfig {
-    if (!fs.existsSync(this.configPath)) {
-      return getDefaultConfig();
-    }
+    if (this.isMissing()) return getDefaultConfig();
 
+    let parsed: any;
     try {
-      const content = stripBom(fs.readFileSync(this.configPath, "utf-8"));
-      const parsed = JSON.parse(content);
-      const raw = camelizeKeys(parsed);
-      adoptTopLevelPlusApproval(raw);
-      const config = validateConfig(raw);
-
-      // Migrate config if needed
-      return this.migrate(config);
-    } catch (e) {
-      console.error(`Failed to load config from ${this.configPath}: ${e}`);
+      const content = fs.readFileSync(this.configPath, "utf-8");
+      readingFile(this.configPath, content);
+      parsed = JSON.parse(content.replace(/^\ufeff/, ""));
+    } catch (e: any) {
+      if (!(e instanceof SyntaxError) && !e.code) throw e;
+      warnOnce(`Failed to load config from ${this.configPath}: ${e}`);
       return getDefaultConfig();
     }
+    if (!this.isObject(parsed)) {
+      warnOnce("Warning: config file is not a JSON object — using defaults.");
+      return getDefaultConfig();
+    }
+
+    const config = this.deepMerge({ ...getDefaultConfig(), initialized: "" }, readConfigFile([parsed]));
+    if (hasTopLevelPlusApproval(parsed)) config.agent.scan = { ...config.agent.scan, plusRequiresApproval: true };
+    return this.migrate(config);
   }
 
   /**
    * Save config to disk
    */
   save(config: RafterConfig): void {
+    const text = JSON.stringify(config, null, 2);
     // Ensure directory exists (0700 — the dir can hold credentials/audit log).
     const dir = path.dirname(this.configPath);
     if (!fs.existsSync(dir)) {
       fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     }
 
-    // Write config 0600 — it may hold a backend API key. writeFileSync's `mode`
-    // only applies when the file is *created*, so chmod existing files too.
-    try {
-      loadConfig(this.configPath);
-      writeUserFile(this.configPath, JSON.stringify(config, null, 2), { copy: false, mode: 0o600 });
-    } catch (e) {
-      if (!(e instanceof LeftAlone)) throw e;
-      // Defaults stand in for what could not be read; they must not replace it.
-      console.error(e.message);
-      return;
-    }
-    try {
-      fs.chmodSync(this.configPath, 0o600);
-    } catch {
-      // Best effort — chmod is a no-op/throws on some platforms (e.g. Windows).
-    }
+    // It may hold a backend API key: owner-only before any content is in it.
+    writeUserFile(this.configPath, text, { copy: false, mode: 0o600 });
   }
 
   /**
    * Update specific config values
    */
   update(updates: Partial<RafterConfig>): RafterConfig {
-    const config = this.load();
-    const merged = this.deepMerge(config, updates);
-    this.save(merged);
-    return merged;
+    const raw = this.readForChange();
+    const apply = (node: Record<string, any>, path: string[]) => {
+      for (const [k, v] of Object.entries(node)) {
+        if (this.isObject(v)) apply(v, [...path, k]);
+        else setInConfigFile(raw, [...path, k], v);
+      }
+    };
+    apply(updates, []);
+    this.save(raw as RafterConfig);
+    return this.load();
   }
 
   /**
@@ -285,25 +138,52 @@ export class ConfigManager {
   }
 
   /**
-   * Set a specific config value by path
+   * Set a specific config value by path; an array when a segment holds a dot.
+   * Throws ConfigFileError when the file cannot be read in full.
    */
-  set(keyPath: string, value: any): void {
-    const config = this.load();
-    const keys = keyPath.split(".");
-    let current: any = config;
-
-    for (let i = 0; i < keys.length - 1; i++) {
-      const key = keys[i];
-      if (!(key in current)) {
-        current[key] = {};
-      }
-      current = current[key];
+  set(keyPath: string | string[], value: any): void {
+    const raw = this.readForChange();
+    setInConfigFile(raw, Array.isArray(keyPath) ? keyPath : keyPath.split("."), value);
+    try {
+      this.save(raw as RafterConfig);
+    } catch (e: any) {
+      if (!e.code) throw e;
+      throw new ConfigFileError(`${this.configPath} cannot be written (${e.code}).`);
     }
+  }
 
-    const lastKey = keys[keys.length - 1];
-    current[lastKey] = value;
+  /** `set`, for a caller whose own work is done whether or not the config can record it. False when it could not. */
+  record(keyPath: string | string[], value: any): boolean {
+    try {
+      this.set(keyPath, value);
+      return true;
+    } catch (e) {
+      if (!(e instanceof ConfigFileError)) throw e;
+      warnOnce(`Warning: ${e.message}`);
+      this.unrecorded = true;
+      return false;
+    }
+  }
 
-    this.save(config);
+  /** What the file holds, as it is; the default config when there is no file. */
+  private readForChange(): Record<string, any> {
+    if (this.isMissing()) return getDefaultConfig();
+    const refuse = (why: string) => new ConfigFileError(`${this.configPath} ${why}. Fix the file first; nothing was written to it.`);
+    let text: string;
+    try {
+      text = new TextDecoder("utf-8", { fatal: true }).decode(fs.readFileSync(this.configPath));
+    } catch (e: any) {
+      throw refuse(e instanceof TypeError ? "is not valid UTF-8" : "cannot be read");
+    }
+    let raw: any;
+    try {
+      raw = JSON.parse(text);
+      JSON.stringify(raw);
+    } catch {
+      throw refuse("is not valid JSON");
+    }
+    if (!this.isObject(raw)) throw refuse("is not a JSON object");
+    return raw;
   }
 
   /**
@@ -347,7 +227,7 @@ export class ConfigManager {
     }
 
     // Create default config if it doesn't exist
-    if (!fs.existsSync(this.configPath)) {
+    if (this.isMissing()) {
       const config = getDefaultConfig();
       this.save(config);
     }
@@ -377,26 +257,9 @@ export class ConfigManager {
    */
   loadWithPolicy(baseDir?: string): RafterConfig {
     const config = this.load();
+    const allowOverride = this.allowsProjectOverride();
     const policy = loadPolicy(baseDir);
     if (!policy) return config;
-
-    // Ensure agent block exists, AND that commandPolicy inside it does.
-    //
-    // Checking only for `agent` was not enough. A config file that carries an
-    // `agent` block without a `commandPolicy` key — a partial or hand-edited
-    // ~/.rafter/config.json, which is a normal thing to have — reaches the
-    // assignments below and throws
-    //   TypeError: Cannot set properties of undefined (setting 'mode')
-    // the moment the repo also has a .rafter.yml with a command_policy block.
-    // Found 2026-09-10 by an end-to-end test that loads a real config instead
-    // of a stub; the stubbed unit tests could not see it.
-    const agentDefaults = getDefaultConfig().agent!;
-    if (!config.agent) {
-      config.agent = agentDefaults;
-    }
-    if (!config.agent.commandPolicy) {
-      config.agent.commandPolicy = { ...agentDefaults.commandPolicy };
-    }
 
     // Risk level
     if (policy.riskLevel && config.agent) {
@@ -406,7 +269,7 @@ export class ConfigManager {
     // Command policy — the global config is a FLOOR the project may raise but
     // never lower. See `mergeCommandPolicy` (sable-nz4y).
     if (policy.commandPolicy && config.agent) {
-      mergeCommandPolicy(config.agent.commandPolicy, policy.commandPolicy, this.allowsProjectOverride());
+      mergeCommandPolicy(config.agent.commandPolicy, policy.commandPolicy, allowOverride);
     }
 
     // Scan settings
@@ -452,10 +315,9 @@ export class ConfigManager {
         config.agent.audit.logLevel = policy.audit.logLevel as any;
       }
       // audit.log_path is honored only from the global config; a project
-      // value is ignored, with a warning, logged once per process.
-      if (policy.audit.logPath && !warnedProjectLogPath) {
-        warnedProjectLogPath = true;
-        console.error(
+      // value is ignored, with a warning.
+      if (policy.audit.logPath) {
+        warnOnce(
           'rafter: ignoring "audit.log_path" in the project policy file — the audit log location ' +
           "can only be set in ~/.rafter/config.json (agent.audit.logPath).",
         );
@@ -473,15 +335,11 @@ export class ConfigManager {
   }
 
   /**
-   * Migrate config to latest version
+   * Migrate config to latest version, in memory: a load never writes the file,
+   * which may hold what this version cannot use.
    */
   private migrate(config: RafterConfig): RafterConfig {
-    let dirty = false;
-
-    if (config.version !== CONFIG_VERSION) {
-      config.version = CONFIG_VERSION;
-      dirty = true;
-    }
+    config.version = CONFIG_VERSION;
 
     // Fix overly broad curl/wget pipe-to-shell patterns.
     // Old pattern: "curl.*\|.*sh" — matches any command containing "sh" after a pipe
@@ -499,15 +357,7 @@ export class ConfigManager {
     };
     const approval = config.agent?.commandPolicy?.requireApproval;
     if (Array.isArray(approval)) {
-      const fixed = approval.map(p => badToGood[p] ?? p);
-      if (fixed.some((p, i) => p !== approval[i])) {
-        config.agent!.commandPolicy!.requireApproval = fixed;
-        dirty = true;
-      }
-    }
-
-    if (dirty) {
-      this.save(config);
+      config.agent!.commandPolicy.requireApproval = approval.map(p => badToGood[p] ?? p);
     }
     return config;
   }
@@ -621,7 +471,7 @@ export function mergeCommandPolicy(
     if (projectRank !== undefined && floorRank !== undefined && projectRank >= floorRank) {
       target.mode = project.mode as any;
     } else {
-      console.error(
+      warnOnce(
         `Warning: project policy sets agent.commandPolicy.mode "${project.mode}", which is less strict than "${target.mode}" from your global config — ignoring. Set agent.commandPolicy.allowProjectOverride: true in your global config to allow project policies to loosen command policy.`
       );
     }
@@ -644,7 +494,7 @@ export function mergeCommandPolicy(
   // allowlist stands and the project's is refused unless the owner has
   // explicitly opted into project override.
   if (project.allowedPatterns) {
-    console.error(
+    warnOnce(
       `Warning: project policy sets agent.commandPolicy.allowed_patterns, which can only loosen command policy — ignoring. Set agent.commandPolicy.allowProjectOverride: true in your global config to allow project policies to loosen command policy.`
     );
   }

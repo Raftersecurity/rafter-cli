@@ -389,5 +389,5 @@ export function recordSkillState(
     version: version ?? undefined,
     updatedAt: new Date().toISOString(),
   };
-  cm.set("skillInstallations", existing);
+  cm.record("skillInstallations", existing);
 }

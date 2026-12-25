@@ -21,9 +21,8 @@ from typing import Any, Callable
 
 import typer
 
-from ..utils.config_file import load_config
-from ..utils.user_file import LeftAlone, keep_copy, note, remove_user_file, write_user_file
-from ..core.config_schema import get_config_path
+from ..core.config_manager import ConfigManager
+from ..utils.user_file import keep_copy, note, remove_user_file, write_user_file
 from ..core.pattern_engine import PatternEngine
 from ..scanners.secret_patterns import DEFAULT_SECRET_PATTERNS
 from ..utils.formatter import fmt
@@ -325,35 +324,14 @@ def _snapshot() -> list[dict[str, Any]]:
 
 
 def _record_state(platform: str, name: str, enabled: bool, version: str | None) -> None:
-    """Persist install/uninstall state to ~/.rafter/config.json.
-
-    Bypasses ConfigManager because its dataclass schema drops unknown top-level
-    keys on save. We read/merge/write the raw JSON instead, preserving fields
-    that the schema doesn't model.
-    """
-    cfg_path = get_config_path()
-    cfg: dict[str, Any] = {}
-    try:
-        cfg = load_config(cfg_path)
-    except LeftAlone as e:
-        print(str(e), file=sys.stderr)
-        return
-    installs = cfg.setdefault("skillInstallations", {})
-    if not isinstance(installs, dict):
-        installs = {}
-        cfg["skillInstallations"] = installs
-    platform_map = installs.setdefault(platform, {})
-    if not isinstance(platform_map, dict):
-        platform_map = {}
-        installs[platform] = platform_map
+    """Persist install/uninstall state to ~/.rafter/config.json."""
     entry: dict[str, Any] = {
         "enabled": enabled,
         "updatedAt": datetime.now(timezone.utc).isoformat(),
     }
     if version is not None:
         entry["version"] = version
-    platform_map[name] = entry
-    write_user_file(cfg_path, json.dumps(cfg, indent=2), copy=False, mode=0o600)
+    ConfigManager().record(["skillInstallations", platform, name], entry)
 
 
 # ── Commands ──────────────────────────────────────────────────────────

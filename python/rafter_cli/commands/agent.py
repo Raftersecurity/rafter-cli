@@ -28,7 +28,9 @@ from ..core.audit_logger import AuditLogger
 from ..core.command_interceptor import CommandInterceptor
 from ..core.usage_counters import count_scan
 from ..core.config_keys import canonical_config_key, canonical_config_value, config_set_error, is_string_config_key
+from ..core.config_schema import get_config_path
 from ..core.config_manager import (
+    ConfigFileError,
     ConfigManager,
     is_secret_config_key,
     mask_secret_value,
@@ -107,7 +109,6 @@ def config_set(
     value: str = typer.Argument(..., help="Value to set"),
 ):
     """Set a configuration value."""
-    load_config(get_config_path())  # refused when it does not parse
     manager = ConfigManager()
     stored_key = canonical_config_key(key)
     try:
@@ -120,13 +121,14 @@ def config_set(
 
     error = config_set_error(stored_key, parsed)
     if error is None:
-        manager.set(stored_key, parsed)
-        # Some keys are read only by the Node CLI, and loading drops them here.
-        if not isinstance(parsed, (dict, list)) and manager.get(stored_key) != parsed:
-            error = f"{key} is not stored by the Python CLI"
+        try:
+            manager.set(stored_key, parsed)
+        except ConfigFileError as exc:
+            error = str(exc)
     if error is not None:
         rprint(fmt.error(error), file=sys.stderr)
         raise typer.Exit(code=2)
+    manager.load()  # warns about what else in the file is not used
 
     leaf = key.split(".")[-1]
     echo = (
@@ -1430,7 +1432,7 @@ def _run_agent_init(
             print(f"Valid options: {', '.join(valid)}", file=sys.stderr)
             raise typer.Exit(code=1)
 
-        manager.set("agent.risk_level", risk_level)
+        manager.record("agent.risk_level", risk_level)
         _init_print(quiet, fmt.success(f"Set risk level: {risk_level}"))
 
     # Betterleaks check (opt-in via --with-betterleaks or --all)
@@ -1501,7 +1503,7 @@ def _run_agent_init(
             cleanup_legacy_openclaw(session)
             openclaw_ok = bool(artifacts)
             if openclaw_ok:
-                manager.set("agent.environments.openclaw.enabled", True)
+                manager.record("agent.environments.openclaw.enabled", True)
         except OSError as e:
             _init_alert(quiet, fmt.error(f"Failed to install Rafter Security skill to {openclaw_skill_path(root)}: {e}"))
             _note_left(e)
@@ -1526,13 +1528,12 @@ def _run_agent_init(
                     _init_print(quiet, fmt.info("Skipped .mcp.json (claude-code.mcp disabled; re-enable with 'rafter agent enable claude-code.mcp')"))
                 elif _config_step(quiet, _install_claude_code_mcp, root):
                     from datetime import datetime, timezone
-                    components["claude-code.mcp"] = {
+                    manager.record(["agent", "components", "claude-code.mcp"], {
                         "enabled": True,
                         "updatedAt": datetime.now(timezone.utc).isoformat(),
-                    }
-                    manager.set("agent.components", components)
+                    })
             if hooks_ok and scope == "user":
-                manager.set("agent.environments.claude_code.enabled", True)
+                manager.record("agent.environments.claude_code.enabled", True)
             claude_code_ok = hooks_ok
         except Exception as e:
             _init_alert(quiet, fmt.error(f"Failed to install Claude Code integration: {e}"))
@@ -1546,7 +1547,7 @@ def _run_agent_init(
             hooks_ok = _config_step(quiet, _install_codex_hooks, root)
             codex_ok = ok and hooks_ok
             if codex_ok and scope == "user":
-                manager.set("agent.environments.codex.enabled", True)
+                manager.record("agent.environments.codex.enabled", True)
             elif not ok:
                 _init_alert(quiet, fmt.error(f"Failed to install Codex CLI skills: {error}"))
         except Exception as e:
@@ -1566,7 +1567,7 @@ def _run_agent_init(
             if gemini_ok:
                 gemini_ok = _config_step(quiet, _install_gemini_hooks, root)
             if gemini_ok and scope == "user":
-                manager.set("agent.environments.gemini.enabled", True)
+                manager.record("agent.environments.gemini.enabled", True)
         except Exception as e:
             _init_alert(quiet, fmt.error(f"Failed to install Gemini CLI integration: {e}"))
             _note_left(e)
@@ -1580,7 +1581,7 @@ def _run_agent_init(
             _install_cursor_rules(root, quiet=quiet, session=session)
             _install_cursor_subagents(root, quiet=quiet, session=session)
             if cursor_ok and scope == "user":
-                manager.set("agent.environments.cursor.enabled", True)
+                manager.record("agent.environments.cursor.enabled", True)
         except Exception as e:
             _init_alert(quiet, fmt.error(f"Failed to install Cursor integration: {e}"))
             _note_left(e)
@@ -1598,7 +1599,7 @@ def _run_agent_init(
             if has_windsurf:
                 windsurf_ok = _config_step(quiet, _install_windsurf_mcp, root)
                 if windsurf_ok:
-                    manager.set("agent.environments.windsurf.enabled", True)
+                    manager.record("agent.environments.windsurf.enabled", True)
             _install_windsurf_rules(root, quiet=quiet, session=session)
             if not has_windsurf:
                 # Project-scope success: rules + AGENTS.md (written below).
@@ -1617,7 +1618,7 @@ def _run_agent_init(
             if has_continue_dev:
                 continue_ok = _config_step(quiet, _install_continue_dev_mcp, root)
                 if continue_ok:
-                    manager.set("agent.environments.continue_dev.enabled", True)
+                    manager.record("agent.environments.continue_dev.enabled", True)
             _install_continue_dev_rules(root, quiet=quiet, session=session)
             if not has_continue_dev:
                 continue_ok = True
@@ -1634,7 +1635,7 @@ def _run_agent_init(
         try:
             aider_ok = _config_step(quiet, _install_aider_read, root)
             if aider_ok and has_aider:
-                manager.set("agent.environments.aider.enabled", True)
+                manager.record("agent.environments.aider.enabled", True)
         except Exception as e:
             _init_alert(quiet, fmt.error(f"Failed to install Aider integration: {e}"))
             _note_left(e)
@@ -1647,7 +1648,7 @@ def _run_agent_init(
         try:
             hermes_ok = _config_step(quiet, _install_hermes_mcp, root)
             if hermes_ok:
-                manager.set("agent.environments.hermes.enabled", True)
+                manager.record("agent.environments.hermes.enabled", True)
         except Exception as e:
             _init_alert(quiet, fmt.error(f"Failed to install Hermes integration: {e}"))
             _note_left(e)
@@ -1661,7 +1662,7 @@ def _run_agent_init(
         try:
             opencode_ok = _config_step(quiet, _install_opencode_mcp, root)
             if opencode_ok:
-                manager.set("agent.environments.opencode.enabled", True)
+                manager.record("agent.environments.opencode.enabled", True)
         except Exception as e:
             _init_alert(quiet, fmt.error(f"Failed to install OpenCode integration: {e}"))
             _note_left(e)
@@ -1683,7 +1684,9 @@ def _run_agent_init(
     report_kept_summary(session, FORCE_HINT, "rafter agent update --local" if local else "rafter agent update")
 
     _init_print(quiet)
-    if not _left:
+    if manager.unrecorded:
+        _init_alert(quiet, fmt.warning(f"Agent security initialized WITH WARNINGS — not everything could be recorded in {get_config_path()} (see above)."))
+    elif not _left:
         _init_print(quiet, fmt.success("Agent security initialized!"))
     _init_print(quiet)
 
@@ -1820,6 +1823,8 @@ class EngineReport:
     exclude_paths: list[str] = field(default_factory=list)
     exclude_paths_file: str | None = None  # None when the global config sets them
     ignore_file: str | None = None
+    # A shallow clone: the commits of the range whose changes were not scanned.
+    history_cut_off: list[str] | None = None
 
     def with_exclusions(self, scan_cfg) -> "EngineReport":
         if scan_cfg is not None:
@@ -2046,14 +2051,14 @@ def _run_git_added_line_scan(
     driver would replace the patch the scan reads (and run a command), so
     neither runs.
     """
-    from ..utils.git_diff import decode_patch, parse_unified_diff_added_lines
+    from ..utils.git_diff import DIFF_PREFIXES, decode_patch, parse_unified_diff_added_lines
     from ..scanners.git_diff_scan import scan_added_diff_lines
 
     report = _diff_mode_report(engine_pref).with_exclusions(scan_cfg)
 
     try:
         patch = decode_patch(subprocess.run(
-            ["git", "-c", "core.fsmonitor=false", "diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--text",
+            ["git", "-c", "core.fsmonitor=false", "-c", "core.quotePath=false", "diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--text", *DIFF_PREFIXES,
              *diff_args],
             capture_output=True,
             check=True,
@@ -2102,6 +2107,94 @@ def _run_git_added_line_scan(
     filtered = _apply_baseline(all_results, baseline_entries, report.excluded)
     _output_scan_results(
         filtered, json_output, quiet, context_label, format=format, suppressions=suppressions, report=report, out=out
+    )
+
+
+_FETCH_ALL = "Fetch the full history (actions/checkout: fetch-depth: 0) to scan every commit."
+
+
+def _shallow_hint(git_cwd: str | None) -> str:
+    """Why a ref may not resolve here, when the clone is shallow."""
+    try:
+        r = subprocess.run(["git", "rev-parse", "--is-shallow-repository"], capture_output=True, text=True, encoding="utf-8", errors="replace", cwd=git_cwd)
+    except OSError:
+        return ""
+    return f". This is a shallow clone. {_FETCH_ALL}" if r.stdout.strip() == "true" else ""
+
+
+def _run_git_range_scan(
+    range_: str,
+    excludes: list[str] | None,
+    git_cwd: str | None,
+    custom_patterns,
+    scan_cfg,
+    baseline_entries: list,
+    suppressions,
+    *,
+    json_output: bool,
+    quiet: bool,
+    format: str,
+    engine_pref: str = "auto",
+    out: str | None = None,
+) -> None:
+    """Scan what the commits of a range carry: the lines each one adds, their
+    messages, and the message of an annotated tag at the end. Patterns engine;
+    git line scope is incompatible with betterleaks' whole-file ``dir`` scan.
+    """
+    from ..scanners.git_range_scan import BadRange, CutOffRange, parse_range, scan_git_range
+
+    # git would parse a leading "-" as one of its own options, not a revision range.
+    for value in [range_, *(excludes or [])]:
+        if value.startswith("-"):
+            print(f'Error: invalid range "{value}" (a git range cannot start with "-")', file=sys.stderr)
+            raise typer.Exit(code=2)
+    report = _diff_mode_report(engine_pref).with_exclusions(scan_cfg)
+    context = f"commits in {range_}"
+    try:
+        def rev_parse(arg: str) -> str:
+            return subprocess.run(
+                ["git", "rev-parse", arg], capture_output=True, text=True, encoding=sys.getfilesystemencoding(), errors="surrogateescape", check=True, cwd=git_cwd,
+            ).stdout.strip()
+
+        # A bare repository has commits to scan but no top level.
+        bare = rev_parse("--is-bare-repository") == "true"
+        repo_root = str(git_cwd or os.getcwd()) if bare else rev_parse("--show-toplevel")
+        found = scan_git_range(repo_root, git_cwd, parse_range(git_cwd, range_, excludes), custom_patterns)
+    except CutOffRange as exc:
+        print(f"Error: shallow clone: {exc}. {_FETCH_ALL}", file=sys.stderr)
+        raise typer.Exit(code=2)
+    except (BadRange, subprocess.CalledProcessError):
+        print("Error: Not in a git repository or invalid ref" + _shallow_hint(git_cwd), file=sys.stderr)
+        raise typer.Exit(code=2)
+    except (OSError, RuntimeError) as exc:
+        print(f"Error: secret scan could not run ({exc}); no scan was performed", file=sys.stderr)
+        raise typer.Exit(code=2)
+
+    if not quiet:
+        if found.commits == 0 and found.added_lines == 0:
+            rprint(fmt.success(f"No commits in {range_}"), file=sys.stderr)
+        else:
+            print(
+                f"Scanning {found.added_lines} added line(s) and {found.commits} commit message(s) ({context})...",
+                file=sys.stderr,
+            )
+    if found.cut_off:
+        # Under --quiet too: without this a result here reads as exact.
+        not_scanned, compared_ends = found.cut_off
+        report.history_cut_off = not_scanned
+        left_out = ""
+        if not_scanned:
+            ends = ", only what differs between the two ends" if compared_ends else ""
+            left_out = f"The changes of {len(not_scanned)} commit(s) were not scanned one by one{ends}. "
+        print_stderr(fmt.warning(
+            f"Shallow clone: history is cut off, so this scan of {range_} is not exact. {left_out}"
+            f"Commits older than the range may count as part of it. {_FETCH_ALL}"
+        ))
+    exclude = scan_cfg.exclude_paths if scan_cfg else None
+    files = _apply_exclude_paths(found.files, exclude, repo_root, report.excluded)
+    results = _apply_baseline([*files, *found.messages], baseline_entries, report.excluded)
+    _output_scan_results(
+        results, json_output, quiet, context, format=format, suppressions=suppressions, report=report, out=out
     )
 
 
@@ -2332,7 +2425,8 @@ def _output_scan_results(
                 {"pattern": {"name": m.pattern.name, "severity": m.pattern.severity, "description": m.pattern.description or ""},
                  "line": m.line, "column": m.column, "redacted": m.redacted,
                  # sable-j85 — present only for auto-mode (both-engine) scans.
-                 **({"engines": m.engines} if m.engines else {})}
+                 **({"engines": m.engines} if m.engines else {}),
+                 **({"commit": m.commit} if m.commit else {})}
                 for m in r.matches
             ]}
             for r in kept_results
@@ -2368,6 +2462,8 @@ def _output_scan_results(
             payload["_exclude_paths"] = report.exclude_paths
         if not_scanned:
             payload["_not_scanned"] = not_scanned
+        if report is not None and report.history_cut_off is not None:
+            payload["_history_cut_off"] = report.history_cut_off
         # Files that could not be read (sable-ilbx) — a reader can tell an empty
         # `results` from an incomplete scan.
         if read_errors:
@@ -2392,6 +2488,8 @@ def _output_scan_results(
     caveats = [f"{len(suppressed)} hidden by exclusions"] if suppressed else []
     if not_scanned:
         caveats.append("excluded paths not scanned")
+    if report and report.history_cut_off is not None:
+        caveats.append("shallow clone: history cut off")
     caveat = f" ({', '.join(caveats)})" if caveats else ""
 
     if not kept_results:
@@ -2410,7 +2508,8 @@ def _output_scan_results(
             raise typer.Exit(code=scan_exit_code)
         return
 
-    rprint(f"\n{fmt.warning(f'Found secrets in {len(kept_results)} file(s):')}\n")
+    places = "place(s)" if any(r.not_a_file for r in kept_results) else "file(s)"
+    rprint(f"\n{fmt.warning(f'Found secrets in {len(kept_results)} {places}:')}\n")
 
     total = 0
     for r in kept_results:
@@ -2418,13 +2517,15 @@ def _output_scan_results(
         for m in r.matches:
             total += 1
             loc = f"Line {m.line}" if m.line else "Unknown location"
+            if m.commit and not r.not_a_file:
+                loc += f" (added by commit {m.commit[:12]})"
             rprint(f"  {fmt.severity(m.pattern.severity)} {m.pattern.name}")
             rprint(f"     Location: {loc}")
             rprint(f"     Pattern: {m.pattern.description or m.pattern.regex}")
             rprint(f"     Redacted: {m.redacted}")
             rprint()
 
-    rprint(f"\n{fmt.warning(f'Total: {total} secret(s) detected in {len(kept_results)} file(s)')}\n")
+    rprint(f"\n{fmt.warning(f'Total: {total} secret(s) detected in {len(kept_results)} {places}')}\n")
 
     if read_errors and not quiet:
         rprint(f"{fmt.warning(f'{len(read_errors)} file(s) could not be read:')}")
@@ -2598,14 +2699,19 @@ def _output_sarif(
                 }
             level = "error" if m.pattern.severity in ("critical", "high") else "warning"
             location: dict[str, Any] = {
-                "artifactLocation": {"uri": r.file.replace("\\", "/"), "uriBaseId": "%SRCROOT%"},
+                # Code scanning needs a URI, so a message gets one made from its name.
+                "artifactLocation": {
+                    "uri": re.sub(r"[^\w.-]+", "-", r.file, flags=re.ASCII) if r.not_a_file else r.file.replace("\\", "/"),
+                    "uriBaseId": "%SRCROOT%",
+                },
             }
             if m.line:
                 location["region"] = {"startLine": m.line, "startColumn": m.column or 1}
             sarif_results.append({
                 "ruleId": rule_id,
                 "level": level,
-                "message": {"text": f"{m.pattern.name} detected"},
+                "message": {"text": f"{m.pattern.name} detected" + (
+                    f" in {r.file}" if r.not_a_file else f" (added by commit {m.commit[:12]})" if m.commit else "")},
                 "locations": [{"physicalLocation": location}],
             })
     sarif = {
@@ -2638,7 +2744,8 @@ def scan(
     format: str = typer.Option("text", "--format", help="Output format: text, json, sarif"),
     staged: bool = typer.Option(False, "--staged", help="Scan only git staged files"),
     diff: str = typer.Option(None, "--diff", help="Scan files changed since a git ref"),
-    range_: str = typer.Option(None, "--range", help="Scan only files changed in a git commit range, e.g. main..HEAD"),
+    range_: str = typer.Option(None, "--range", help="Scan what the commits of a git range add, and their messages, e.g. main..HEAD"),
+    range_exclude: list[str] = typer.Option(None, "--range-exclude", help="With --range: leave out commits reachable from a revision or refs/ prefix (repeatable)"),
     engine: str = typer.Option("auto", "--engine", help="betterleaks or patterns"),
     baseline: bool = typer.Option(False, "--baseline", help="Filter findings present in the saved baseline"),
     watch: bool = typer.Option(False, "--watch", help="Watch for file changes and re-scan on change"),
@@ -2673,6 +2780,10 @@ def scan(
     resolved_scan_path = os.path.abspath(path)
     git_cwd = resolved_scan_path if os.path.isdir(resolved_scan_path) else None
 
+    if range_exclude and not range_:
+        print("Error: --range-exclude needs --range", file=sys.stderr)
+        raise typer.Exit(code=2)
+
     # --diff
     if diff:
         _reject_option_like_ref(diff)
@@ -2692,19 +2803,16 @@ def scan(
         )
         return
 
-    # --range (a commit range a..b; reuses the diff plumbing so a user can scope
-    # the scan to the changed files on a huge repo)
+    # --range (what the commits of a range a..b carry)
     if range_:
-        _reject_option_like_ref(range_)
-        _run_git_added_line_scan(
-            ["--diff-filter=ACMRT", range_],
+        _run_git_range_scan(
+            range_,
+            range_exclude,
             git_cwd,
             custom_patterns,
             scan_cfg,
             baseline_entries,
             suppressions,
-            f"files changed in {range_}",
-            f"No files changed in {range_}",
             json_output=json_output,
             quiet=quiet,
             format=format,
@@ -3027,11 +3135,11 @@ def exec_cmd(
             rev = None
         # Outside a git repo there is nothing staged to scan.
         if rev is not None and rev.returncode == 0:
-            from ..utils.git_diff import decode_patch, parse_unified_diff_added_lines
+            from ..utils.git_diff import DIFF_PREFIXES, decode_patch, parse_unified_diff_added_lines
             from ..scanners.git_diff_scan import scan_added_diff_lines
 
             diff = subprocess.run(
-                ["git", "-c", "core.fsmonitor=false", "diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--text",
+                ["git", "-c", "core.fsmonitor=false", "-c", "core.quotePath=false", "diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--text", *DIFF_PREFIXES,
                  "--cached", "--diff-filter=ACMRT"],
                 capture_output=True,
             )
@@ -3159,6 +3267,47 @@ def _stored_paths() -> dict[str, str]:
 _STORED_PATH = re.compile(r"^(RAFTER_RUNTIME|RAFTER_RUNTIME_2|RAFTER_ENTRY)=.*$", re.MULTILINE)
 
 
+def _untrusted_stored_paths(
+    paths: dict[str, str], plat: str | None = None, uid: int | None = None,
+) -> list[tuple[str, str]]:
+    """The stored paths the installed hook will refuse to run, and why. A hook
+    runs a stored file only when you or root own it and nobody else can change
+    it (trusted() in the hook templates), so it needs one usable runtime and the
+    entry. A missing file is left to the hook, which reports it when it runs."""
+    if (plat or sys.platform) == "win32" or not hasattr(os, "getuid"):
+        return []
+    me = os.getuid() if uid is None else uid
+
+    def why(file: str) -> str | None:
+        try:
+            link, target = os.lstat(file), os.stat(file)
+        except OSError:
+            return None
+        if link.st_uid not in (0, me) or target.st_uid not in (0, me):
+            return "it is not yours or root's"
+        return "others can change it" if target.st_mode & 0o002 else None
+
+    runtimes = [(f, why(f)) for f in (paths["RAFTER_RUNTIME"], paths["RAFTER_RUNTIME_2"]) if f]
+    refused = runtimes if all(r for _, r in runtimes) else []
+    entry = why(paths["RAFTER_ENTRY"]) if paths["RAFTER_ENTRY"] else None
+    out = [(f, r) for f, r in refused if r]
+    return out + ([(paths["RAFTER_ENTRY"], entry)] if entry else [])
+
+
+def _warn_if_runtime_untrusted(hook_name: str, paths: dict[str, str]) -> None:
+    """Say now, not at the first unscanned commit, when the hook will not run the stored rafter."""
+    for file, reason in _untrusted_stored_paths(paths):
+        rprint(
+            fmt.warning(
+                f"When rafter is not on PATH, the {hook_name} hook will not run {file}, "
+                f"because {reason}, and lets the change through unscanned"
+            ),
+            file=sys.stderr,
+        )
+        fix = f"chmod o-w {_shell_quote(file)}" if reason == "others can change it" else "install rafter with a Python that you or root own"
+        print(f"   Fix: {fix}", file=sys.stderr)
+
+
 def _render_hook(template: str, paths: dict[str, str], plat: str | None = None) -> str:
     return _STORED_PATH.sub(lambda m: f"{m[1]}={_shell_quote(paths[m[1]], plat)}", template)
 
@@ -3218,7 +3367,8 @@ def _install_local_hook(hook_name: str = "pre-commit", quiet: bool = False) -> N
     hooks_dir.mkdir(parents=True, exist_ok=True)
 
     template = _get_hook_template(hook_name)
-    hook_content = _render_hook(template, _stored_paths())
+    paths = _stored_paths()
+    hook_content = _render_hook(template, paths)
 
     if hook_path.exists():
         existing = hook_path.read_bytes().decode("utf-8", errors="replace")
@@ -3249,6 +3399,7 @@ def _install_local_hook(hook_name: str = "pre-commit", quiet: bool = False) -> N
                         f"delete {hook_path} and run this again."
                     )
             _warn_if_hooks_path_elsewhere(hooks_dir, hook_name)
+            _warn_if_runtime_untrusted(hook_name, paths)
             return
         import time
         backup_path = hook_path.with_name(f"{hook_name}.backup-{int(time.time() * 1000)}")
@@ -3263,6 +3414,7 @@ def _install_local_hook(hook_name: str = "pre-commit", quiet: bool = False) -> N
     else:
         _write_hook(hook_path, hook_content)
     _warn_if_hooks_path_elsewhere(hooks_dir, hook_name)
+    _warn_if_runtime_untrusted(hook_name, paths)
 
     if quiet:
         return
@@ -3305,7 +3457,9 @@ def _install_global_hook(hook_name: str = "pre-commit", quiet: bool = False) -> 
     _keep_git_setting("core.hooksPath", str(global_hooks_dir))  # first: it may refuse
     global_hooks_dir.mkdir(parents=True, exist_ok=True)
 
-    _write_hook(hook_path, _render_hook(_get_hook_template(hook_name), _stored_paths()))
+    paths = _stored_paths()
+    _write_hook(hook_path, _render_hook(_get_hook_template(hook_name), paths))
+    _warn_if_runtime_untrusted(hook_name, paths)
 
     try:
         subprocess.run(
@@ -4915,8 +5069,10 @@ def components_disable(
         try:
             was_installed = spec.is_installed()
             spec.uninstall()
-            _components_record_state(spec.id, False)
-            if was_installed:
+            if not _components_record_state(spec.id, False):
+                rprint(fmt.error(f"{spec.id} is removed, but could not be recorded as disabled: 'rafter agent init' may install it again"), file=sys.stderr)
+                exit_code = 1
+            elif was_installed:
                 rprint(fmt.success(f"Disabled {spec.id} (removed from {spec.path})"))
             else:
                 rprint(fmt.info(f"{spec.id} was not installed — no changes"))

@@ -1,6 +1,6 @@
 import { Command } from "commander";
 import { ConfigManager } from "../../core/config-manager.js";
-import { getRafterDir } from "../../core/config-defaults.js";
+import { getConfigPath, getRafterDir } from "../../core/config-defaults.js";
 import { BinaryManager } from "../../utils/binary-manager.js";
 import { SkillScannerInstaller, SKILL_SCANNER_VERSION } from "../../scanners/skill-scanner.js";
 import fs from "fs";
@@ -1391,7 +1391,7 @@ export async function runAgentInit(opts: AgentInitOptions): Promise<void> {
       process.exit(1);
     }
 
-    manager.set("agent.riskLevel", opts.riskLevel);
+    manager.record("agent.riskLevel", opts.riskLevel);
     out.info(fmt.success(`Set risk level: ${opts.riskLevel}`));
   }
 
@@ -1502,7 +1502,7 @@ export async function runAgentInit(opts: AgentInitOptions): Promise<void> {
       session.applyAll(artifacts);
       cleanupLegacyOpenClaw(session);
       openclawOk = artifacts.length > 0;
-      if (openclawOk) manager.set("agent.environments.openclaw.enabled", true);
+      if (openclawOk) manager.record("agent.environments.openclaw.enabled", true);
     } catch (e) {
       out.warn(fmt.error(`Failed to install Rafter Security skill to ${openclawSkillPath(root)}: ${e}`));
     }
@@ -1531,11 +1531,10 @@ export async function runAgentInit(opts: AgentInitOptions): Promise<void> {
         if (components["claude-code.mcp"]?.enabled === false) {
           out.info(fmt.info("Skipped .mcp.json (claude-code.mcp disabled; re-enable with `rafter agent enable claude-code.mcp`)"));
         } else if (configStep(() => installClaudeCodeMcp(root, out)) !== null) {
-          components["claude-code.mcp"] = { enabled: true, updatedAt: new Date().toISOString() };
-          manager.set("agent.components", components);
+          manager.record(["agent", "components", "claude-code.mcp"], { enabled: true, updatedAt: new Date().toISOString() });
         }
       }
-      if (claudeHookInstall && scope === "user") manager.set("agent.environments.claudeCode.enabled", true);
+      if (claudeHookInstall && scope === "user") manager.record("agent.environments.claudeCode.enabled", true);
       claudeCodeOk = claudeHookInstall !== null;
     } catch (e) {
       console.error(fmt.error(`Failed to install Claude Code integration: ${e}`));
@@ -1549,7 +1548,7 @@ export async function runAgentInit(opts: AgentInitOptions): Promise<void> {
     try {
       installCodexSkills(session, root, out);
       codexOk = configStep(() => installCodexHooks(root, out)) !== null;
-      if (codexOk && scope === "user") manager.set("agent.environments.codex.enabled", true);
+      if (codexOk && scope === "user") manager.record("agent.environments.codex.enabled", true);
     } catch (e) {
       console.error(fmt.error(`Failed to install Codex CLI integration: ${e}`));
       noteLeft(e);
@@ -1565,7 +1564,7 @@ export async function runAgentInit(opts: AgentInitOptions): Promise<void> {
       registerGeminiSkills(path.join(root, ".agents", "skills"), out);
       // The hooks go into the same settings.json; one report is enough.
       if (geminiOk) geminiOk = configStep(() => installGeminiHooks(root, out)) !== null;
-      if (geminiOk && scope === "user") manager.set("agent.environments.gemini.enabled", true);
+      if (geminiOk && scope === "user") manager.record("agent.environments.gemini.enabled", true);
     } catch (e) {
       console.error(fmt.error(`Failed to install Gemini CLI integration: ${e}`));
       noteLeft(e);
@@ -1580,7 +1579,7 @@ export async function runAgentInit(opts: AgentInitOptions): Promise<void> {
       cursorOk = configStep(() => installCursorHooks(root, out)) !== null && mcpOk;
       installCursorRules(session, root, out);
       installCursorSubAgents(session, root, out);
-      if (cursorOk && scope === "user") manager.set("agent.environments.cursor.enabled", true);
+      if (cursorOk && scope === "user") manager.record("agent.environments.cursor.enabled", true);
     } catch (e) {
       console.error(fmt.error(`Failed to install Cursor integration: ${e}`));
       noteLeft(e);
@@ -1600,7 +1599,7 @@ export async function runAgentInit(opts: AgentInitOptions): Promise<void> {
     try {
       if (hasWindsurf) {
         windsurfOk = configStep(() => installWindsurfMcp(root, out)) === true;
-        if (windsurfOk) manager.set("agent.environments.windsurf.enabled", true);
+        if (windsurfOk) manager.record("agent.environments.windsurf.enabled", true);
       }
       installWindsurfRules(session, root, out);
       // AGENTS.md is written below in installGlobalInstructions when
@@ -1623,7 +1622,7 @@ export async function runAgentInit(opts: AgentInitOptions): Promise<void> {
     try {
       if (hasContinueDev) {
         continueOk = configStep(() => installContinueDevMcp(root, out)) === true;
-        if (continueOk) manager.set("agent.environments.continueDev.enabled", true);
+        if (continueOk) manager.record("agent.environments.continueDev.enabled", true);
       }
       installContinueDevRules(session, root, out);
       if (!hasContinueDev) continueOk = true; // local-scope success: rules only
@@ -1642,7 +1641,7 @@ export async function runAgentInit(opts: AgentInitOptions): Promise<void> {
   if (wantAider && (hasAider || opts.local)) {
     try {
       aiderOk = configStep(() => installAiderRead(root, out)) === true;
-      if (aiderOk && hasAider) manager.set("agent.environments.aider.enabled", true);
+      if (aiderOk && hasAider) manager.record("agent.environments.aider.enabled", true);
     } catch (e) {
       console.error(fmt.error(`Failed to install Aider integration: ${e}`));
       noteLeft(e);
@@ -1656,7 +1655,7 @@ export async function runAgentInit(opts: AgentInitOptions): Promise<void> {
   if (wantHermes && hasHermes) {
     try {
       hermesOk = configStep(() => installHermesMcp(root, out)) === true;
-      if (hermesOk) manager.set("agent.environments.hermes.enabled", true);
+      if (hermesOk) manager.record("agent.environments.hermes.enabled", true);
     } catch (e) {
       console.error(fmt.error(`Failed to install Hermes integration: ${e}`));
       noteLeft(e);
@@ -1671,7 +1670,7 @@ export async function runAgentInit(opts: AgentInitOptions): Promise<void> {
   if (wantOpenCode && hasOpenCode) {
     try {
       openCodeOk = configStep(() => installOpenCodeMcp(root, out)) === true;
-      if (openCodeOk) manager.set("agent.environments.opencode.enabled", true);
+      if (openCodeOk) manager.record("agent.environments.opencode.enabled", true);
     } catch (e) {
       console.error(fmt.error(`Failed to install OpenCode integration: ${e}`));
       noteLeft(e);
@@ -1700,8 +1699,11 @@ export async function runAgentInit(opts: AgentInitOptions): Promise<void> {
   if (hookWarnings.length > 0) {
     for (const w of hookWarnings) out.warn(fmt.warning(w));
     out.warn(fmt.warning("Agent security initialized WITH WARNINGS — the command gate may NOT be active (see above). Run 'rafter agent verify' to confirm."));
-  } else if (leftAlone.size === 0) {
+  } else if (!manager.unrecorded && leftAlone.size === 0) {
     out.info(fmt.success("Agent security initialized!"));
+  }
+  if (manager.unrecorded) {
+    out.warn(fmt.warning(`Agent security initialized WITH WARNINGS — not everything could be recorded in ${getConfigPath()} (see above).`));
   }
   out.info();
 

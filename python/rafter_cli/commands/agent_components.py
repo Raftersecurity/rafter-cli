@@ -1260,19 +1260,13 @@ def snapshot_components() -> list[dict[str, Any]]:
     return out
 
 
-def record_component_state(component_id: str, enabled: bool) -> None:
+def record_component_state(component_id: str, enabled: bool) -> bool:
     """Record install/uninstall state for a single component.
 
-    Writes the whole ``agent.components`` dict in one ``set`` call; if we used
-    dot-notation ``set("agent.components.<id>", ...)`` the dot-path setter would
-    split the component ID (e.g. ``claude-code.hooks``) into nested keys.
+    The path is a list because component IDs contain dots. Returns False when
+    the config file could not be changed.
     """
-    cm = ConfigManager()
-    existing = cm.get("agent.components") or {}
-    if not isinstance(existing, dict):
-        existing = {}
-    existing[component_id] = {
+    return ConfigManager().record(["agent", "components", component_id], {
         "enabled": enabled,
         "updatedAt": datetime.now(timezone.utc).isoformat(),
-    }
-    cm.set("agent.components", existing)
+    })

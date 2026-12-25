@@ -74,6 +74,46 @@ function storedPaths(): { runtime: string; runtime2: string; entry: string } {
   };
 }
 
+/**
+ * The stored paths the installed hook will refuse to run, and why. A hook runs a
+ * stored file only when you or root own it and nobody else can change it
+ * (trusted() in the hook templates), so it needs one usable runtime and the
+ * entry. A missing file is left to the hook, which reports it when it runs.
+ */
+export function untrustedStoredPaths(
+  paths: { runtime: string; runtime2: string; entry: string },
+  platform: NodeJS.Platform = process.platform,
+  uid: number | undefined = process.getuid?.(),
+): { file: string; reason: string }[] {
+  if (platform === "win32" || uid === undefined) return [];
+  const owned = (s: fs.Stats) => s.uid === 0 || s.uid === uid;
+  const why = (file: string): string | null => {
+    try {
+      const link = fs.lstatSync(file);
+      const target = fs.statSync(file);
+      if (!owned(link) || !owned(target)) return "it is not yours or root's";
+      return target.mode & 0o002 ? "others can change it" : null;
+    } catch {
+      return null;
+    }
+  };
+  const runtimes = [paths.runtime, paths.runtime2].filter(Boolean).map((file) => ({ file, reason: why(file) }));
+  const refused = runtimes.every((r) => r.reason) ? runtimes : [];
+  const entry = paths.entry ? why(paths.entry) : null;
+  return [...refused, ...(entry ? [{ file: paths.entry, reason: entry }] : [])]
+    .filter((r): r is { file: string; reason: string } => r.reason !== null);
+}
+
+/** Say now, not at the first unscanned commit, when the hook will not run the stored rafter. */
+function warnIfRuntimeUntrusted(hookName: string, paths: { runtime: string; runtime2: string; entry: string }): void {
+  for (const { file, reason } of untrustedStoredPaths(paths)) {
+    console.error(fmt.warning(
+      `When rafter is not on PATH, the ${hookName} hook will not run ${file}, because ${reason}, and lets the change through unscanned`,
+    ));
+    console.error(reason === "others can change it" ? `   Fix: chmod o-w ${shellQuote(file)}` : "   Fix: install rafter with a Node that you or root own");
+  }
+}
+
 const STORED_PATH = /^(RAFTER_RUNTIME|RAFTER_RUNTIME_2|RAFTER_ENTRY)=.*$/gm;
 
 export function renderHook(
@@ -138,7 +178,8 @@ async function installLocalHook(hookName: string, templateName: string, quiet: b
   }
 
   const template = fs.readFileSync(getTemplatePath(templateName), "utf-8");
-  const hookContent = renderHook(template, storedPaths());
+  const paths = storedPaths();
+  const hookContent = renderHook(template, paths);
 
   if (fs.existsSync(hookPath)) {
     const existing = fs.readFileSync(hookPath, "utf-8");
@@ -163,6 +204,7 @@ async function installLocalHook(hookName: string, templateName: string, quiet: b
         }
       }
       warnIfHooksPathElsewhere(hooksDir, hookName);
+      warnIfRuntimeUntrusted(hookName, paths);
       return;
     }
     const backupPath = `${hookPath}.backup-${Date.now()}`;
@@ -181,6 +223,7 @@ async function installLocalHook(hookName: string, templateName: string, quiet: b
   }
   fs.chmodSync(hookPath, 0o755);
   warnIfHooksPathElsewhere(hooksDir, hookName);
+  warnIfRuntimeUntrusted(hookName, paths);
 
   if (quiet) {
     return;
@@ -236,8 +279,10 @@ async function installGlobalHook(hookName: string, templateName: string, quiet: 
   }
 
   const template = fs.readFileSync(getTemplatePath(templateName), "utf-8");
-  writeUserFile(hookPath, renderHook(template, storedPaths()));
+  const paths = storedPaths();
+  writeUserFile(hookPath, renderHook(template, paths));
   fs.chmodSync(hookPath, 0o755);
+  warnIfRuntimeUntrusted(hookName, paths);
 
   try {
     execFileSync("git", ["config", "--global", "core.hooksPath", globalHooksDir], { stdio: "pipe" });
