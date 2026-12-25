@@ -7,17 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.13.3] - Unreleased
+
 ### Changed
 
 - GitHub Action (`github-action/`): the log and the PR comment say which findings `severity-threshold` does not check: those with an unknown or missing severity, and with `severity-threshold: critical` those rated `error`, which count as high. The job's result does not change. The README explains how severities are counted.
-- `rafter secrets --range` scans the lines each commit in the range adds, not the difference between its two ends, and names the commit in each finding (`commit` in JSON). New `--range-exclude` leaves out commits reachable from a revision or ref prefix. `--diff` is unchanged. In a shallow clone, where this cannot be exact, it warns and says to fetch the full history. Run `rafter agent install-hook --push` again to update the pre-push hook. Both Node and Python.
+- `rafter secrets --range` scans the lines each commit in the range adds, not the difference between its two ends, and names the commit in each finding (`commit` in JSON). New `--range-exclude` leaves out commits reachable from a revision or ref prefix. `--diff` is unchanged. Commits a remote's default branch already has are left out, apart from what differs between the two ends, and the output says how many. In a shallow clone, where the result cannot be exact, it warns and says to fetch the full history. Run `rafter agent install-hook --push` again to update the pre-push hook. Both Node and Python.
 - `rafter secrets --range`, `--history` and the PreToolUse hook's push scan also read the lines a merge commit adds by itself. Both Node and Python.
 - `rafter secrets --range`, the pre-push hook and the PreToolUse hook's push scan read commit messages and annotated tag messages. Run `rafter agent install-hook --push` again to update the pre-push hook. Both Node and Python.
 - The PreToolUse hook scans the text of a command that could commit, and the file `git commit -F` names. Both Node and Python.
 - Scans of git changes read file paths the same way whatever `diff.noprefix` or `diff.mnemonicPrefix` say, and read names with accents, quotes or tabs as they are, so exclusions match them. Both Node and Python.
 - The PreToolUse hook's time limit also covers the files a merge wrote and tag messages. Both Node and Python.
 - An unknown key in any section or list entry of `.rafter.yml` now gets a warning on stderr, with a suggestion when a known key is close or belongs in another section: `Unknown policy key "scan.exclude_path" — the rafter CLI ignores it. Did you mean "scan.exclude_paths"?`. Only unknown top-level and `docs` keys were reported before. Each policy warning prints once per run, and the agent hooks leave unknown keys out. Results and exit codes are the same. Both Node and Python.
-- `rafter secrets --range` scans the lines each commit in the range adds, not the difference between its two ends, and names the commit in each finding (`commit` in JSON). New `--range-exclude` leaves out commits reachable from a revision or ref prefix. `--diff` is unchanged. Commits a remote's default branch already has are left out, apart from what differs between the two ends, and the output says how many. In a shallow clone, where the result cannot be exact, it warns and says to fetch the full history. Run `rafter agent install-hook --push` again to update the pre-push hook. Both Node and Python.
 
 ### Fixed
 
@@ -36,10 +37,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - GitHub Action (`github-action/`): a report whose `status` is something other than `completed` is `status: unreadable` and fails the job, and the message names it. A report with no `status` is still counted.
 - GitHub Action (`github-action/`): the PR comment needs no checkout, fits GitHub's length limit and says when the report is cut. Earlier comments are deleted only after the new one is posted, on every page of a long conversation, and only when the action wrote them. The report is now the last part of the comment.
 - `rafter gates` maps Java files with long whitespace lines in seconds. Both Node and Python.
-- A command whose `eval`, `source` or shell is spelled with quotes or a backslash (`e'v'al`, `"bash"`) now rates high, as other spellings that hide a word do. Both Node and Python.
+- The command classifier reads more spellings of `eval`, `source` and shells. Both Node and Python.
 - Rating a very long command takes time in proportion to its length. Some long commands took time that grew with the square of their length, so the hook could run out of time and refuse a harmless command. Both Node and Python.
 - The PreToolUse hook reads a long command that could commit in time linear in its length. Both Node and Python.
-- `rafter agent install-hook` says when the hook will not run the stored Node or Python because others can change it, and names the file and `chmod o-w`. The hook then lets commits through unscanned when rafter is not on PATH, which install-hook did not mention. Both Node and Python.
+- `rafter agent install-hook` says when the hook will not run the stored Node or Python because others can change the file, and how to fix it. Both Node and Python.
 - A hand-written `~/.rafter/config.json` may hold any subset of the settings. In the Node CLI, one with part of `agent.commandPolicy` made the PreToolUse hook deny every command (`policy.blockedPatterns is not iterable`), and one without `agent.audit` wrote no audit log. Python stopped on a section of the wrong type. Now a missing or `null` value gets its default, and a value of the wrong type gets its default and a warning, the same in both CLIs.
 - Loading `~/.rafter/config.json` never writes it, and `rafter agent config set` changes only the value it is given: values this version does not know or cannot use stay in the file. A file that is not valid UTF-8 or JSON is refused with exit code 2, where `set` used to replace it with the defaults. Both Node and Python.
 - Python: one byte that is not UTF-8, or one custom pattern that does not compile, no longer stops the CLI from reading the rest of the config. `config get` and `config set` work for `agent.skills` and every `agent.environments` entry.
