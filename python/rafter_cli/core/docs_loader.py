@@ -59,8 +59,8 @@ def _read_cache(url: str) -> tuple[str, float] | None:
     if not content_path.exists() or not meta_path.exists():
         return None
     try:
-        meta = json.loads(meta_path.read_text())
-        body = content_path.read_text()
+        meta = json.loads(meta_path.read_text(encoding="utf-8", errors="replace"))
+        body = content_path.read_bytes().decode("utf-8", "replace")
         fetched_at_str = meta.get("fetched_at", "")
         # Parse ISO timestamp (simple fallback using fromisoformat)
         from datetime import datetime
@@ -75,12 +75,12 @@ def _write_cache(url: str, body: str, content_type: str) -> None:
     cache_dir = _cache_dir()
     cache_dir.mkdir(parents=True, exist_ok=True)
     content_path, meta_path = _cache_paths(url)
-    content_path.write_text(body)
+    content_path.write_text(body, encoding="utf-8", newline="")
     meta_path.write_text(json.dumps({
         "fetched_at": datetime.now(timezone.utc).isoformat(),
         "url": url,
         "content_type": content_type,
-    }, indent=2) + "\n")
+    }, indent=2) + "\n", encoding="utf-8", newline="\n")
 
 
 def _is_expired(fetched_at: float, ttl_seconds: int) -> bool:
@@ -169,7 +169,7 @@ def fetch_doc(entry: dict, refresh: bool = False) -> FetchResult:
     """Return content for a doc entry, fetching URL docs on miss/expired/refresh."""
     if "path" in entry:
         path = _resolve_policy_path(entry["path"])
-        content = path.read_text()
+        content = path.read_bytes().decode("utf-8", "replace")
         return FetchResult(content=content, cached=False, stale=False,
                            source=entry["path"], source_kind="path")
 

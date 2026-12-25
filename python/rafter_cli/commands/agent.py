@@ -228,7 +228,7 @@ def _install_claude_code_hooks(root: Path, quiet: bool = False) -> None:
     settings: dict[str, Any] = {}
     if settings_path.exists():
         try:
-            settings = json.loads(settings_path.read_text())
+            settings = json.loads(settings_path.read_text(encoding="utf-8-sig", errors="replace"))
         except (json.JSONDecodeError, ValueError):
             _init_alert(quiet, fmt.warning("Existing settings.json was unreadable, creating new one"))
 
@@ -293,7 +293,7 @@ def _install_claude_code_hooks(root: Path, quiet: bool = False) -> None:
         {"matcher": "Bash|Write|Edit|MultiEdit", "hooks": [post_hook]},
     ])
 
-    settings_path.write_text(json.dumps(settings, indent=2) + "\n")
+    settings_path.write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8", newline="\n")
     _init_print(quiet, fmt.success(f"Installed PreToolUse hooks to {settings_path}"))
     _init_print(quiet, fmt.success(f"Installed PostToolUse hooks to {settings_path}"))
     if rafter_bin != "rafter":
@@ -706,7 +706,7 @@ def _install_claude_code_mcp(root: Path, quiet: bool = False) -> bool:
     config: dict[str, Any] = {}
     if mcp_path.exists():
         try:
-            config = json.loads(mcp_path.read_text())
+            config = json.loads(mcp_path.read_text(encoding="utf-8-sig", errors="replace"))
         except (json.JSONDecodeError, ValueError):
             _init_alert(quiet, fmt.warning("Existing .mcp.json was unreadable, creating new one"))
 
@@ -714,7 +714,7 @@ def _install_claude_code_mcp(root: Path, quiet: bool = False) -> bool:
         config["mcpServers"] = {}
     config["mcpServers"]["rafter"] = {**_RAFTER_MCP_ENTRY}
 
-    mcp_path.write_text(json.dumps(config, indent=2) + "\n")
+    mcp_path.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8", newline="\n")
     _init_print(quiet, fmt.success(f"Installed Rafter MCP server to {mcp_path}"))
     return True
 
@@ -729,7 +729,7 @@ def _install_gemini_mcp(root: Path, quiet: bool = False) -> bool:
     settings: dict[str, Any] = {}
     if settings_path.exists():
         try:
-            settings = json.loads(settings_path.read_text())
+            settings = json.loads(settings_path.read_text(encoding="utf-8-sig", errors="replace"))
         except (json.JSONDecodeError, ValueError):
             _init_alert(quiet, fmt.warning("Existing Gemini settings.json was unreadable, creating new one"))
 
@@ -737,7 +737,7 @@ def _install_gemini_mcp(root: Path, quiet: bool = False) -> bool:
         settings["mcpServers"] = {}
     settings["mcpServers"]["rafter"] = {**_RAFTER_MCP_ENTRY}
 
-    settings_path.write_text(json.dumps(settings, indent=2) + "\n")
+    settings_path.write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8", newline="\n")
     _init_print(quiet, fmt.success(f"Installed Rafter MCP server to {settings_path}"))
     return True
 
@@ -762,7 +762,7 @@ def _install_codex_hooks(root: Path, quiet: bool = False) -> None:
     config: dict[str, Any] = {}
     if hooks_path.exists():
         try:
-            config = json.loads(hooks_path.read_text())
+            config = json.loads(hooks_path.read_text(encoding="utf-8-sig", errors="replace"))
         except (json.JSONDecodeError, ValueError):
             _init_alert(quiet, fmt.warning("Existing Codex hooks.json was unreadable, creating new one"))
 
@@ -780,7 +780,7 @@ def _install_codex_hooks(root: Path, quiet: bool = False) -> None:
         })
         hooks[event] = entries
 
-    hooks_path.write_text(json.dumps(config, indent=2))
+    hooks_path.write_text(json.dumps(config, indent=2), encoding="utf-8", newline="\n")
     _init_print(quiet, fmt.success(f"Installed PreToolUse hooks to {hooks_path}"))
     _init_print(quiet, fmt.success(f"Installed PostToolUse hooks to {hooks_path}"))
 
@@ -798,7 +798,7 @@ def _install_gemini_hooks(root: Path, quiet: bool = False) -> None:
     settings: dict[str, Any] = {}
     if settings_path.exists():
         try:
-            settings = json.loads(settings_path.read_text())
+            settings = json.loads(settings_path.read_text(encoding="utf-8-sig", errors="replace"))
         except (json.JSONDecodeError, ValueError):
             _init_alert(quiet, fmt.warning("Existing Gemini settings.json was unreadable, creating new one"))
 
@@ -819,7 +819,7 @@ def _install_gemini_hooks(root: Path, quiet: bool = False) -> None:
         })
         hooks[event] = entries
 
-    settings_path.write_text(json.dumps(settings, indent=2))
+    settings_path.write_text(json.dumps(settings, indent=2), encoding="utf-8", newline="\n")
     _init_print(quiet, fmt.success(f"Installed hooks to {settings_path}"))
 
 
@@ -837,7 +837,7 @@ def _install_cursor_hooks(root: Path, quiet: bool = False) -> None:
     config: dict[str, Any] = {}
     if hooks_path.exists():
         try:
-            config = json.loads(hooks_path.read_text())
+            config = json.loads(hooks_path.read_text(encoding="utf-8-sig", errors="replace"))
         except (json.JSONDecodeError, ValueError):
             _init_alert(quiet, fmt.warning("Existing Cursor hooks.json was unreadable, creating new one"))
 
@@ -859,7 +859,7 @@ def _install_cursor_hooks(root: Path, quiet: bool = False) -> None:
         entries.append({"command": command, "type": "command", "timeout": 5000})
         config["hooks"][event] = entries
 
-    hooks_path.write_text(json.dumps(config, indent=2) + "\n")
+    hooks_path.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8", newline="\n")
     _init_print(quiet, fmt.success(f"Installed hooks to {hooks_path}"))
 
 
@@ -913,7 +913,7 @@ def _install_cursor_mcp(root: Path, quiet: bool = False) -> bool:
     config: dict[str, Any] = {}
     if mcp_path.exists():
         try:
-            config = json.loads(mcp_path.read_text())
+            config = json.loads(mcp_path.read_text(encoding="utf-8-sig", errors="replace"))
         except (json.JSONDecodeError, ValueError):
             _init_alert(quiet, fmt.warning("Existing Cursor mcp.json was unreadable, creating new one"))
 
@@ -921,7 +921,7 @@ def _install_cursor_mcp(root: Path, quiet: bool = False) -> bool:
         config["mcpServers"] = {}
     config["mcpServers"]["rafter"] = {**_RAFTER_MCP_ENTRY}
 
-    mcp_path.write_text(json.dumps(config, indent=2) + "\n")
+    mcp_path.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8", newline="\n")
     _init_print(quiet, fmt.success(f"Installed Rafter MCP server to {mcp_path}"))
     return True
 
@@ -936,7 +936,7 @@ def _install_windsurf_mcp(root: Path, quiet: bool = False) -> bool:
     config: dict[str, Any] = {}
     if mcp_path.exists():
         try:
-            config = json.loads(mcp_path.read_text())
+            config = json.loads(mcp_path.read_text(encoding="utf-8-sig", errors="replace"))
         except (json.JSONDecodeError, ValueError):
             _init_alert(quiet, fmt.warning("Existing Windsurf mcp_config.json was unreadable, creating new one"))
 
@@ -944,7 +944,7 @@ def _install_windsurf_mcp(root: Path, quiet: bool = False) -> bool:
         config["mcpServers"] = {}
     config["mcpServers"]["rafter"] = {**_RAFTER_MCP_ENTRY}
 
-    mcp_path.write_text(json.dumps(config, indent=2) + "\n")
+    mcp_path.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8", newline="\n")
     _init_print(quiet, fmt.success(f"Installed Rafter MCP server to {mcp_path}"))
     return True
 
@@ -993,7 +993,7 @@ def _install_continue_dev_mcp(root: Path, quiet: bool = False) -> bool:
     config: dict[str, Any] = {}
     if config_path.exists():
         try:
-            config = json.loads(config_path.read_text())
+            config = json.loads(config_path.read_text(encoding="utf-8-sig", errors="replace"))
         except (json.JSONDecodeError, ValueError):
             _init_alert(quiet, fmt.warning("Existing Continue.dev config.json was unreadable, creating new one"))
 
@@ -1011,7 +1011,7 @@ def _install_continue_dev_mcp(root: Path, quiet: bool = False) -> bool:
     else:
         config["mcpServers"]["rafter"] = {**_RAFTER_MCP_ENTRY}
 
-    config_path.write_text(json.dumps(config, indent=2) + "\n")
+    config_path.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8", newline="\n")
     _init_print(quiet, fmt.success(f"Installed Rafter MCP server to {config_path}"))
     return True
 
@@ -1050,7 +1050,7 @@ def _install_aider_read(root: Path, quiet: bool = False) -> bool:
     _inject_aider_note(rafter_md_path)
 
     # 2. Update .aider.conf.yml read: list.
-    raw = config_path.read_text() if config_path.exists() else ""
+    raw = config_path.read_bytes().decode("utf-8", "replace") if config_path.exists() else ""
 
     # 2a. Strip legacy mcp-server-command silent-no-op (rf-du2o migration).
     raw = _AIDER_LEGACY_MCP_BLOCK_RE.sub("\n", raw)
@@ -1066,9 +1066,9 @@ def _install_aider_read(root: Path, quiet: bool = False) -> bool:
             # Unparseable YAML — append a read: section without rewriting.
             if _AIDER_READ_ENTRY not in raw:
                 sep = "" if not raw or raw.endswith("\n") else "\n"
-                config_path.write_text(f"{raw}{sep}read:\n  - {_AIDER_READ_ENTRY}\n")
+                config_path.write_text(f"{raw}{sep}read:\n  - {_AIDER_READ_ENTRY}\n", encoding="utf-8", newline="")
             else:
-                config_path.write_text(raw)
+                config_path.write_text(raw, encoding="utf-8", newline="")
             _init_print(quiet, fmt.success(f"Installed Rafter read-only context to {config_path}"))
             return True
 
@@ -1084,7 +1084,7 @@ def _install_aider_read(root: Path, quiet: bool = False) -> bool:
         reads.append(_AIDER_READ_ENTRY)
     parsed["read"] = reads
 
-    config_path.write_text(yaml.safe_dump(parsed, sort_keys=False))
+    config_path.write_text(yaml.safe_dump(parsed, sort_keys=False), encoding="utf-8", newline="\n")
     _init_print(quiet, fmt.success(
         f"Installed Rafter read-only context to {rafter_md_path} + {config_path}"
     ))
@@ -1112,7 +1112,7 @@ def _install_hermes_mcp(root: Path, quiet: bool = False) -> bool:
     config: dict[str, Any] = {}
     if config_path.exists():
         try:
-            loaded = yaml.safe_load(config_path.read_text())
+            loaded = yaml.safe_load(config_path.read_text(encoding="utf-8-sig", errors="replace"))
             if isinstance(loaded, dict):
                 config = loaded
         except yaml.YAMLError:
@@ -1124,7 +1124,7 @@ def _install_hermes_mcp(root: Path, quiet: bool = False) -> bool:
         config["mcp_servers"] = mcp_servers
     mcp_servers["rafter"] = {**_RAFTER_MCP_ENTRY}
 
-    config_path.write_text(yaml.safe_dump(config, sort_keys=False))
+    config_path.write_text(yaml.safe_dump(config, sort_keys=False), encoding="utf-8", newline="\n")
     _init_print(quiet, fmt.success(f"Installed Rafter MCP server to {config_path}"))
     return True
 
@@ -1149,7 +1149,7 @@ def _install_opencode_mcp(root: Path, quiet: bool = False) -> bool:
     config: dict[str, Any] = {}
     if config_path.exists():
         try:
-            loaded = json.loads(config_path.read_text())
+            loaded = json.loads(config_path.read_text(encoding="utf-8-sig", errors="replace"))
             if isinstance(loaded, dict):
                 config = loaded
         except (json.JSONDecodeError, ValueError):
@@ -1163,7 +1163,7 @@ def _install_opencode_mcp(root: Path, quiet: bool = False) -> bool:
         config["mcp"] = mcp
     mcp["rafter"] = {**_RAFTER_OPENCODE_MCP_ENTRY}
 
-    config_path.write_text(json.dumps(config, indent=2) + "\n")
+    config_path.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8", newline="\n")
     _init_print(quiet, fmt.success(f"Installed Rafter MCP server to {config_path}"))
     return True
 
@@ -2094,7 +2094,7 @@ def _run_git_added_line_scan(
     try:
         def rev_parse(arg: str) -> str:
             return subprocess.run(
-                ["git", "rev-parse", arg], capture_output=True, text=True, check=True, cwd=git_cwd,
+                ["git", "rev-parse", arg], capture_output=True, text=True, encoding=sys.getfilesystemencoding(), errors="surrogateescape", check=True, cwd=git_cwd,
             ).stdout.strip()
 
         # A bare repository has commits to scan but no top level.
@@ -3036,7 +3036,7 @@ def exec_cmd(
     if not skip_scan and command.strip().startswith(("git commit", "git push")):
         try:
             rev = subprocess.run(
-                ["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True,
+                ["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True, encoding=sys.getfilesystemencoding(), errors="surrogateescape",
             )
         except FileNotFoundError:
             rev = None
@@ -3188,7 +3188,7 @@ def _is_unmodified_hook(existing: str, template: str, hook_name: str) -> bool:
 
 
 def _git_path(*args: str) -> Path:
-    out = subprocess.run(["git", "rev-parse", *args], capture_output=True, text=True, check=True).stdout
+    out = subprocess.run(["git", "rev-parse", *args], capture_output=True, text=True, encoding=sys.getfilesystemencoding(), errors="surrogateescape", check=True).stdout
     return Path(os.path.abspath(out.strip()))
 
 
@@ -3388,7 +3388,7 @@ def _check_config() -> _CheckResult:
         return _CheckResult(name, False, f"Not found: {config_path}")
 
     try:
-        json.loads(config_path.read_text())
+        json.loads(config_path.read_text(encoding="utf-8-sig", errors="replace"))
         return _CheckResult(name, True, str(config_path))
     except (json.JSONDecodeError, OSError) as e:
         return _CheckResult(name, False, f"Invalid: {config_path} — {e}")
@@ -3408,7 +3408,7 @@ def _check_claude_code() -> _CheckResult:
         return _CheckResult(name, False, f"Settings file not found: {settings_path}", optional=True)
 
     try:
-        settings = json.loads(settings_path.read_text())
+        settings = json.loads(settings_path.read_text(encoding="utf-8-sig", errors="replace"))
     except (json.JSONDecodeError, OSError) as e:
         return _CheckResult(name, False, f"Cannot read settings: {e}", optional=True)
 
@@ -3492,7 +3492,7 @@ def _check_gemini() -> _CheckResult:
         return _CheckResult(name, False, f"Settings file not found: {settings_path} — run 'rafter agent init --with-gemini'", optional=True)
 
     try:
-        settings = json.loads(settings_path.read_text())
+        settings = json.loads(settings_path.read_text(encoding="utf-8-sig", errors="replace"))
     except (json.JSONDecodeError, OSError) as e:
         return _CheckResult(name, False, f"Cannot read settings: {e}", optional=True)
 
@@ -3515,7 +3515,7 @@ def _check_cursor() -> _CheckResult:
         return _CheckResult(name, False, f"MCP config not found: {mcp_path} — run 'rafter agent init --with-cursor'", optional=True)
 
     try:
-        cfg = json.loads(mcp_path.read_text())
+        cfg = json.loads(mcp_path.read_text(encoding="utf-8-sig", errors="replace"))
     except (json.JSONDecodeError, OSError) as e:
         return _CheckResult(name, False, f"Cannot read config: {e}", optional=True)
 
@@ -3538,7 +3538,7 @@ def _check_windsurf() -> _CheckResult:
         return _CheckResult(name, False, f"MCP config not found: {mcp_path} — run 'rafter agent init --with-windsurf'", optional=True)
 
     try:
-        cfg = json.loads(mcp_path.read_text())
+        cfg = json.loads(mcp_path.read_text(encoding="utf-8-sig", errors="replace"))
     except (json.JSONDecodeError, OSError) as e:
         return _CheckResult(name, False, f"Cannot read config: {e}", optional=True)
 
@@ -3561,7 +3561,7 @@ def _check_continue_dev() -> _CheckResult:
         return _CheckResult(name, False, f"MCP config not found: {config_path} — run 'rafter agent init --with-continue'", optional=True)
 
     try:
-        cfg = json.loads(config_path.read_text())
+        cfg = json.loads(config_path.read_text(encoding="utf-8-sig", errors="replace"))
     except (json.JSONDecodeError, OSError) as e:
         return _CheckResult(name, False, f"Cannot read config: {e}", optional=True)
 
@@ -3593,7 +3593,7 @@ def _check_aider() -> _CheckResult:
         return _CheckResult(name, False, "Not detected — run 'rafter agent init --with-aider' to enable", optional=True, not_detected=True)
 
     try:
-        raw = conf.read_text()
+        raw = conf.read_text(encoding="utf-8-sig", errors="replace")
     except OSError as e:
         return _CheckResult(name, False, f"Cannot read config: {e}", optional=True)
 
@@ -3638,7 +3638,7 @@ def _check_hermes() -> _CheckResult:
         return _CheckResult(name, False, f"Config not found: {config_path} — run 'rafter agent init --with-hermes'", optional=True)
 
     try:
-        loaded = yaml.safe_load(config_path.read_text()) or {}
+        loaded = yaml.safe_load(config_path.read_text(encoding="utf-8-sig", errors="replace")) or {}
     except (OSError, yaml.YAMLError) as e:
         return _CheckResult(name, False, f"Cannot read config: {e}", optional=True)
 
@@ -3666,7 +3666,7 @@ def _check_opencode() -> _CheckResult:
         return _CheckResult(name, False, f"Config not found: {config_path} — run 'rafter agent init --with-opencode'", optional=True)
 
     try:
-        loaded = json.loads(config_path.read_text()) or {}
+        loaded = json.loads(config_path.read_text(encoding="utf-8-sig", errors="replace")) or {}
     except (OSError, json.JSONDecodeError, ValueError) as e:
         return _CheckResult(name, False, f"Cannot read config: {e}", optional=True)
 
@@ -3711,7 +3711,7 @@ def _probe_claude_code() -> _CheckResult:
             [sys.executable, "-m", "rafter_cli", "hook", "pretool"],
             input=payload,
             capture_output=True,
-            text=True,
+            text=True, encoding="utf-8", errors="replace",
             timeout=10,
         )
     except (subprocess.TimeoutExpired, OSError) as e:
@@ -3720,7 +3720,7 @@ def _probe_claude_code() -> _CheckResult:
     if not audit_path.exists():
         return _CheckResult(name, False, f"Hook ran but {audit_path} was not created (exit={result.returncode})")
 
-    new_content = audit_path.read_text()[size_before:]
+    new_content = audit_path.read_bytes()[size_before:].decode("utf-8", "replace")
     hit = False
     for line in new_content.splitlines():
         if not line.strip():
@@ -4052,14 +4052,14 @@ def audit_skill(
     if resolved.is_dir():
         skill_md = resolved / "SKILL.md"
         if skill_md.is_file():
-            skill_content = skill_md.read_text(encoding="utf-8")
+            skill_content = skill_md.read_text(encoding="utf-8", errors="replace")
         else:
             # No SKILL.md to quick-scan; the deep engine can still scan the
             # directory's contents. Quick scan simply finds nothing.
             skill_content = ""
         skill_name = resolved.name
     else:
-        skill_content = resolved.read_text(encoding="utf-8")
+        skill_content = resolved.read_text(encoding="utf-8", errors="replace")
         skill_name = resolved.name
 
     # Run deterministic analysis
@@ -4357,7 +4357,7 @@ def status(
     bl_local = bm.get_betterleaks_path()
     if shutil.which("betterleaks"):
         try:
-            ver = subprocess.run(["betterleaks", "version"], capture_output=True, text=True, timeout=5)
+            ver = subprocess.run(["betterleaks", "version"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5)
             print(f"Betterleaks:  {ver.stdout.strip()} (PATH)")
         except Exception:
             print("Betterleaks:  on PATH (version check failed)")
@@ -4376,7 +4376,7 @@ def status(
     pretool_ok = posttool_ok = False
     if settings_path.exists():
         try:
-            settings = json.loads(settings_path.read_text())
+            settings = json.loads(settings_path.read_text(encoding="utf-8-sig", errors="replace"))
             hooks = settings.get("hooks", {})
             for hook_entry in hooks.get("PreToolUse", []):
                 for h in hook_entry.get("hooks", []):
@@ -4436,7 +4436,7 @@ def status(
         config_dir = agent["config_dir"]
         if config_file.exists():
             try:
-                content = config_file.read_text()
+                content = config_file.read_text(encoding="utf-8", errors="replace")
                 if agent["needle"] in content:
                     print(f"{label}MCP installed ({config_file})")
                 else:
@@ -4452,7 +4452,7 @@ def status(
     aider_config = home / ".aider.conf.yml"
     if aider_config.exists():
         try:
-            content = aider_config.read_text()
+            content = aider_config.read_text(encoding="utf-8", errors="replace")
             if "rafter mcp serve" in content:
                 print(f"Aider:        MCP installed ({aider_config})")
             else:
@@ -4557,7 +4557,7 @@ def _detect_git_hooks() -> list[str]:
         git_dir = subprocess.run(
             ["git", "rev-parse", "--git-dir"],
             capture_output=True,
-            text=True,
+            text=True, encoding=sys.getfilesystemencoding(), errors="surrogateescape",
             timeout=5,
             check=True,
         ).stdout.strip()
@@ -4578,7 +4578,7 @@ def _betterleaks_available() -> bool:
             result = subprocess.run(
                 ["betterleaks", "version"],
                 capture_output=True,
-                text=True,
+                text=True, encoding="utf-8", errors="replace",
                 timeout=5,
             )
             if result.returncode == 0:
@@ -4615,7 +4615,7 @@ def _load_baseline() -> dict:
     if not _BASELINE_PATH.exists():
         return {"version": 1, "created": "", "updated": "", "entries": []}
     try:
-        return json.loads(_BASELINE_PATH.read_text(encoding="utf-8"))
+        return json.loads(_BASELINE_PATH.read_text(encoding="utf-8", errors="replace"))
     except Exception:
         return {"version": 1, "created": "", "updated": "", "entries": []}
 

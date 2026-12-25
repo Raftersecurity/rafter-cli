@@ -92,7 +92,7 @@ def export_policy(
     if output:
         p = Path(output)
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(content)
+        p.write_text(content, encoding="utf-8", newline="\n")
         rprint(fmt.success(f"Exported {format} policy to {output}"))
     else:
         sys.stdout.write(content)

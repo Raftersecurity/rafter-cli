@@ -320,7 +320,7 @@ def _record_state(platform: str, name: str, enabled: bool, version: str | None) 
     cfg: dict[str, Any] = {}
     if cfg_path.exists():
         try:
-            parsed = json.loads(cfg_path.read_text(encoding="utf-8"))
+            parsed = json.loads(cfg_path.read_text(encoding="utf-8-sig", errors="replace"))
             if isinstance(parsed, dict):
                 cfg = parsed
         except (json.JSONDecodeError, OSError):
@@ -341,7 +341,7 @@ def _record_state(platform: str, name: str, enabled: bool, version: str | None) 
         entry["version"] = version
     platform_map[name] = entry
     cfg_path.parent.mkdir(parents=True, exist_ok=True)
-    cfg_path.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+    cfg_path.write_text(json.dumps(cfg, indent=2), encoding="utf-8", newline="\n")
 
 
 # ── Commands ──────────────────────────────────────────────────────────
@@ -598,7 +598,7 @@ def _clone_shallow(url: str) -> Path:
         result = subprocess.run(
             ["git", "clone", "--depth", "1", "--quiet", url, str(tmp)],
             capture_output=True,
-            text=True,
+            text=True, encoding="utf-8", errors="replace",
             timeout=60,
         )
     except (FileNotFoundError, subprocess.TimeoutExpired) as err:

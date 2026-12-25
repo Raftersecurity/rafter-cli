@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 from ..utils.git import get_git_root
+from ..utils.rule_text import read_rule_text
 
 
 #: Policy file candidates, in precedence order (sable-c1c).
@@ -72,7 +73,7 @@ def load_policy(base_dir: str | Path | None = None) -> dict | None:
     try:
         import yaml
 
-        raw = yaml.safe_load(path.read_text())
+        raw = yaml.safe_load(read_rule_text(path))
         if not raw or not isinstance(raw, dict):
             return None
         raw = _normalize_key_spelling(raw)

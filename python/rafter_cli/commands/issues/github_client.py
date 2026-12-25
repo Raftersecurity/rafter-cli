@@ -40,7 +40,7 @@ def create_issue(
 
     try:
         result = subprocess.run(
-            args, capture_output=True, text=True, check=True
+            args, capture_output=True, text=True, encoding="utf-8", errors="replace", check=True
         )
     except subprocess.CalledProcessError as e:
         msg = e.stderr.strip() if e.stderr else f"gh exited with code {e.returncode}"
@@ -78,7 +78,7 @@ def list_open_issues(repo: str) -> list[GitHubIssue]:
                 "--json", "number,title,body,labels,url",
                 "--limit", "200",
             ],
-            capture_output=True, text=True, check=True,
+            capture_output=True, text=True, encoding="utf-8", errors="replace", check=True,
         )
         if not result.stdout.strip():
             return []

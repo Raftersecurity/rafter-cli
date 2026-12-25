@@ -234,7 +234,7 @@ class AuditLogger:
             return []
         breaks: list[dict] = []
         last_raw: str | None = None
-        for i, raw in enumerate(self._path.read_text().split("\n"), start=1):
+        for i, raw in enumerate(self._path.read_text(encoding="utf-8", errors="replace").split("\n"), start=1):
             if not raw.strip():
                 continue
             try:
@@ -373,7 +373,7 @@ class AuditLogger:
         if not self._path.exists():
             return []
         entries: list[dict] = []
-        for line in self._path.read_text().splitlines():
+        for line in self._path.read_text(encoding="utf-8", errors="replace").split("\n"):
             line = line.strip()
             if not line:
                 continue
@@ -413,7 +413,7 @@ class AuditLogger:
             if not self._path.exists():
                 return
             pre_tip_hash = read_last_line_hash(self._path)
-            raw_lines = [l for l in self._path.read_text().split("\n") if l.strip()]
+            raw_lines = [l for l in self._path.read_text(encoding="utf-8", errors="replace").split("\n") if l.strip()]
 
             kept: list[dict] = []
             pruned_count = 0

@@ -86,11 +86,21 @@ check).
 {AIDER_NOTE_MARKER_END}"""
 
 
+def _read_keeping(path: Path) -> str:
+    """A file that is the user's: line endings, byte order mark and any bytes
+    that are not UTF-8 all come back as they were through ``_write_keeping``."""
+    return path.read_bytes().decode("utf-8", "surrogateescape")
+
+
+def _write_keeping(path: Path, text: str) -> None:
+    path.write_bytes(text.encode("utf-8", "surrogateescape"))
+
+
 def _inject_marked_block(file_path: Path, block: str, start_marker: str, end_marker: str) -> None:
     """Shared idempotent marker-block injector: replace the block between the
     given markers if present, otherwise append it."""
     file_path.parent.mkdir(parents=True, exist_ok=True)
-    existing = file_path.read_text(encoding="utf-8") if file_path.exists() else ""
+    existing = _read_keeping(file_path) if file_path.exists() else ""
     start = existing.find(start_marker)
     end = existing.find(end_marker)
     if start != -1 and end != -1:
@@ -99,7 +109,7 @@ def _inject_marked_block(file_path: Path, block: str, start_marker: str, end_mar
         if existing and not existing.endswith("\n\n"):
             existing = existing + ("\n" if existing.endswith("\n") else "\n\n")
         next_content = existing + block + "\n"
-    file_path.write_text(next_content, encoding="utf-8")
+    _write_keeping(file_path, next_content)
 
 
 def _inject_instruction_file(file_path: Path) -> None:
@@ -116,7 +126,7 @@ def _inject_aider_note(file_path: Path) -> None:
 def _has_marker_block(file_path: Path) -> bool:
     if not file_path.exists():
         return False
-    content = file_path.read_text(encoding="utf-8")
+    content = _read_keeping(file_path)
     return RAFTER_MARKER_START in content and RAFTER_MARKER_END in content
 
 
@@ -127,15 +137,17 @@ def _strip_marker_block(
 ) -> bool:
     if not file_path.exists():
         return False
-    content = file_path.read_text(encoding="utf-8")
+    content = _read_keeping(file_path)
     start = content.find(start_marker)
     end = content.find(end_marker)
     if start == -1 or end == -1:
         return False
     before = content[:start].rstrip()
-    after = content[end + len(end_marker):].lstrip("\n")
+    if before == "\ufeff":
+        before = ""
+    after = re.sub(r"^\s*\n+", "", content[end + len(end_marker):])
     next_content = (before + "\n" if before else "") + after
-    file_path.write_text(next_content, encoding="utf-8")
+    _write_keeping(file_path, next_content)
     return True
 
 
@@ -147,7 +159,7 @@ def _retire_instruction_file(file_path: Path) -> str | None:
     """
     if not _strip_marker_block(file_path):
         return None
-    if file_path.read_text(encoding="utf-8").strip():
+    if _read_keeping(file_path).strip():
         return "stripped"
     file_path.unlink()
     return "removed"
@@ -159,14 +171,14 @@ def _read_json(path: Path) -> dict[str, Any]:
     if not path.exists():
         return {}
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        return json.loads(path.read_text(encoding="utf-8-sig", errors="replace"))
     except (json.JSONDecodeError, ValueError):
         return {}
 
 
 def _write_json(path: Path, data: Any) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    path.write_text(json.dumps(data, indent=2), encoding="utf-8", newline="\n")
 
 
 def _hook_entry_has_rafter(entry: Any, prefix: str) -> bool:
@@ -917,7 +929,7 @@ def _hermes_mcp() -> ComponentSpec:
         if not config_path.exists():
             return {}
         try:
-            loaded = yaml.safe_load(config_path.read_text())
+            loaded = yaml.safe_load(config_path.read_text(encoding="utf-8-sig", errors="replace"))
         except (OSError, yaml.YAMLError):
             return {}
         return loaded if isinstance(loaded, dict) else {}
@@ -934,7 +946,7 @@ def _hermes_mcp() -> ComponentSpec:
             servers = {}
             cfg["mcp_servers"] = servers
         servers["rafter"] = dict(RAFTER_MCP_ENTRY)
-        config_path.write_text(yaml.safe_dump(cfg))
+        config_path.write_text(yaml.safe_dump(cfg), encoding="utf-8", newline="\n")
 
     def uninstall() -> None:
         if not config_path.exists():
@@ -943,7 +955,7 @@ def _hermes_mcp() -> ComponentSpec:
         servers = cfg.get("mcp_servers")
         if isinstance(servers, dict) and "rafter" in servers:
             del servers["rafter"]
-            config_path.write_text(yaml.safe_dump(cfg))
+            config_path.write_text(yaml.safe_dump(cfg), encoding="utf-8", newline="\n")
 
     return ComponentSpec(
         id="hermes.mcp",
@@ -1041,9 +1053,9 @@ def _aider_read() -> ComponentSpec:
         if not rafter_md_path.exists() or not config_path.exists():
             return False
         try:
-            parsed = yaml.safe_load(config_path.read_text(encoding="utf-8")) or {}
+            parsed = yaml.safe_load(config_path.read_text(encoding="utf-8-sig", errors="replace")) or {}
         except yaml.YAMLError:
-            return _AIDER_READ_ENTRY in config_path.read_text(encoding="utf-8")
+            return _AIDER_READ_ENTRY in config_path.read_text(encoding="utf-8-sig", errors="replace")
         reads = parsed.get("read")
         if isinstance(reads, list):
             return _AIDER_READ_ENTRY in [str(p) for p in reads]
@@ -1054,7 +1066,7 @@ def _aider_read() -> ComponentSpec:
     def install() -> None:
         _inject_instruction_file(rafter_md_path)
         _inject_aider_note(rafter_md_path)
-        raw = config_path.read_text(encoding="utf-8") if config_path.exists() else ""
+        raw = config_path.read_bytes().decode("utf-8", "replace") if config_path.exists() else ""
         # Strip legacy mcp-server-command silent-no-op (rf-du2o migration).
         raw = _AIDER_LEGACY_MCP_BLOCK_RE.sub("\n", raw)
         raw = _AIDER_LEGACY_MCP_LINE_RE.sub("", raw)
@@ -1068,9 +1080,9 @@ def _aider_read() -> ComponentSpec:
             except yaml.YAMLError:
                 if _AIDER_READ_ENTRY not in raw:
                     sep = "" if not raw or raw.endswith("\n") else "\n"
-                    config_path.write_text(f"{raw}{sep}read:\n  - {_AIDER_READ_ENTRY}\n", encoding="utf-8")
+                    config_path.write_text(f"{raw}{sep}read:\n  - {_AIDER_READ_ENTRY}\n", encoding="utf-8", newline="")
                 else:
-                    config_path.write_text(raw, encoding="utf-8")
+                    config_path.write_text(raw, encoding="utf-8", newline="")
                 return
 
         reads: list[str] = []
@@ -1082,7 +1094,7 @@ def _aider_read() -> ComponentSpec:
         if _AIDER_READ_ENTRY not in reads:
             reads.append(_AIDER_READ_ENTRY)
         parsed["read"] = reads
-        config_path.write_text(yaml.safe_dump(parsed, sort_keys=False), encoding="utf-8")
+        config_path.write_text(yaml.safe_dump(parsed, sort_keys=False), encoding="utf-8", newline="\n")
 
     def uninstall() -> None:
         # Excise only the managed block; any user content in RAFTER.md survives.
@@ -1096,14 +1108,14 @@ def _aider_read() -> ComponentSpec:
         )
         if rafter_md_path.exists() and (stripped_main or stripped_note):
             try:
-                if not rafter_md_path.read_text(encoding="utf-8").strip():
+                if not _read_keeping(rafter_md_path).strip():
                     rafter_md_path.unlink()
             except OSError:
                 pass
         if not config_path.exists():
             return
         try:
-            parsed = yaml.safe_load(config_path.read_text(encoding="utf-8")) or {}
+            parsed = yaml.safe_load(config_path.read_text(encoding="utf-8-sig", errors="replace")) or {}
         except yaml.YAMLError:
             return
         reads = parsed.get("read")
@@ -1113,7 +1125,7 @@ def _aider_read() -> ComponentSpec:
                 del parsed["read"]
         elif isinstance(reads, str) and reads == _AIDER_READ_ENTRY:
             del parsed["read"]
-        config_path.write_text(yaml.safe_dump(parsed, sort_keys=False), encoding="utf-8")
+        config_path.write_text(yaml.safe_dump(parsed, sort_keys=False), encoding="utf-8", newline="\n")
 
     return ComponentSpec(
         id="aider.read",

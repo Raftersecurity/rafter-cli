@@ -64,7 +64,7 @@ class ConfigManager:
         if not self._path.exists():
             return get_default_config()
         try:
-            raw = json.loads(self._path.read_text())
+            raw = json.loads(self._path.read_text(encoding="utf-8-sig", errors="replace"))
             if not isinstance(raw, dict):
                 print("rafter: config file is not a JSON object — using defaults.", file=sys.stderr)
                 return get_default_config()
@@ -84,7 +84,7 @@ class ConfigManager:
             self._path.parent.chmod(0o700)  # dir may hold credentials/audit log
         except OSError:
             pass
-        self._path.write_text(json.dumps(self._to_dict(config), indent=2))
+        self._path.write_text(json.dumps(self._to_dict(config), indent=2), encoding="utf-8", newline="\n")
         # Config may hold a backend API key — keep it owner-only. write_text does
         # not set mode, and an existing file keeps its old perms, so chmod here.
         try:
@@ -148,7 +148,8 @@ class ConfigManager:
                     "",
                     "Support for loading custom patterns from this directory is planned",
                     "for a future release.",
-                ]) + "\n"
+                ]) + "\n",
+                encoding="utf-8", newline="\n",
             )
 
         if not self._path.exists():

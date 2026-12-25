@@ -12,7 +12,7 @@ def rule_file_state(file: str) -> str | None:
     try:
         r = subprocess.run(
             ["git", "-c", "core.fsmonitor=false", "status", "--porcelain", "--ignored", "--", os.path.basename(file)],
-            cwd=os.path.dirname(file) or ".", capture_output=True, text=True, env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"},
+            cwd=os.path.dirname(file) or ".", capture_output=True, text=True, encoding="utf-8", errors="replace", env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"},
         )
     except OSError:
         return None

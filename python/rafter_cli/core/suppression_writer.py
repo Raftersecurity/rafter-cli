@@ -55,7 +55,7 @@ def write_suppression(
     raw: dict = {}
 
     if target and Path(target).exists():
-        parsed = yaml.safe_load(Path(target).read_text())
+        parsed = yaml.safe_load(Path(target).read_text(encoding="utf-8-sig"))
         raw = parsed if isinstance(parsed, dict) else {}
         action = "appended"
     else:
@@ -101,7 +101,7 @@ def write_suppression(
     raw["ignore"] = ignore_list
 
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(yaml.safe_dump(raw, sort_keys=False, default_flow_style=False))
+    target.write_text(yaml.safe_dump(raw, sort_keys=False, default_flow_style=False), encoding="utf-8", newline="\n")
 
     return {
         "file": str(target),

@@ -84,7 +84,7 @@ def completion(
     env_map = {"bash": "bash", "zsh": "zsh", "fish": "fish"}
     result = subprocess.run(
         [sys.executable, "-m", "rafter_cli", "--show-completion", env_map[shell]],
-        capture_output=True, text=True,
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
     )
     if result.returncode != 0:
         # Fallback: use _RAFTER_COMPLETE env var approach
@@ -93,7 +93,7 @@ def completion(
         env[f"_RAFTER_COMPLETE"] = f"{shell}_source"
         result = subprocess.run(
             [sys.executable, "-m", "rafter_cli"],
-            capture_output=True, text=True, env=env,
+            capture_output=True, text=True, encoding="utf-8", errors="replace", env=env,
         )
     typer.echo(result.stdout, nl=False)
 
