@@ -14,11 +14,11 @@ from .config_schema import (
     get_default_config,
     get_rafter_dir,
 )
+from .warn_once import warn_once
 
 _VALID_RISK_LEVELS = {"minimal", "moderate", "aggressive"}
 _VALID_COMMAND_MODES = {"allow-all", "approve-dangerous", "deny-list"}
 _VALID_LOG_LEVELS = {"debug", "info", "warn", "error"}
-_warned_project_log_path = False
 
 # Config keys whose leaf name names a bearer credential — their values must be
 # masked before the config is shown to a human or handed to an MCP client.
@@ -357,14 +357,11 @@ class ConfigManager:
             if audit.get("log_level"):
                 config.agent.audit.log_level = audit["log_level"]
             # audit.log_path is honored only from the global config; a project
-            # value is ignored, with a warning, printed once per process.
-            global _warned_project_log_path
-            if audit.get("log_path") and not _warned_project_log_path:
-                _warned_project_log_path = True
-                print(
+            # value is ignored, with a warning.
+            if audit.get("log_path"):
+                warn_once(
                     'rafter: ignoring "audit.log_path" in the project policy file — the audit log '
-                    "location can only be set in ~/.rafter/config.json (agent.audit.logPath).",
-                    file=sys.stderr,
+                    "location can only be set in ~/.rafter/config.json (agent.audit.logPath)."
                 )
 
         return config
@@ -585,12 +582,11 @@ def merge_command_policy(target, project: dict, allow_override: bool) -> None:
         if project_rank is not None and floor_rank is not None and project_rank >= floor_rank:
             target.mode = mode
         else:
-            print(
-                f'rafter: project policy sets agent.commandPolicy.mode "{mode}", which is '
+            warn_once(
+                f'Warning: project policy sets agent.commandPolicy.mode "{mode}", which is '
                 f'less strict than "{target.mode}" from your global config — ignoring. Set '
                 "agent.commandPolicy.allowProjectOverride: true in your global config to "
-                "allow project policies to loosen command policy.",
-                file=sys.stderr,
+                "allow project policies to loosen command policy."
             )
 
     if project.get("blocked_patterns") is not None:
@@ -611,10 +607,9 @@ def merge_command_policy(target, project: dict, allow_override: bool) -> None:
     # floor exists to prevent (sable-nz4y / rf-adth). So the owner's allowlist
     # stands and the project's is refused unless the owner opted in.
     if project.get("allowed_patterns") is not None:
-        print(
-            "rafter: project policy sets agent.commandPolicy.allowed_patterns, which can "
+        warn_once(
+            "Warning: project policy sets agent.commandPolicy.allowed_patterns, which can "
             "only loosen command policy — ignoring. Set "
             "agent.commandPolicy.allowProjectOverride: true in your global config to "
-            "allow project policies to loosen command policy.",
-            file=sys.stderr,
+            "allow project policies to loosen command policy."
         )

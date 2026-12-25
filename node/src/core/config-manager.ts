@@ -3,6 +3,7 @@ import path from "path";
 import { RafterConfig } from "./config-schema.js";
 import { getDefaultConfig, getConfigPath, getRafterDir, CONFIG_VERSION } from "./config-defaults.js";
 import { loadPolicy, findPolicyFile } from "./policy-loader.js";
+import { warnOnce } from "./warn-once.js";
 
 const VALID_RISK_LEVELS = new Set(["minimal", "moderate", "aggressive"]);
 const VALID_COMMAND_MODES = new Set(["allow-all", "approve-dangerous", "deny-list"]);
@@ -194,8 +195,6 @@ function validateConfig(raw: any): RafterConfig {
 
   return raw as RafterConfig;
 }
-
-let warnedProjectLogPath = false;
 
 export class ConfigManager {
   private configPath: string;
@@ -442,10 +441,9 @@ export class ConfigManager {
         config.agent.audit.logLevel = policy.audit.logLevel as any;
       }
       // audit.log_path is honored only from the global config; a project
-      // value is ignored, with a warning, logged once per process.
-      if (policy.audit.logPath && !warnedProjectLogPath) {
-        warnedProjectLogPath = true;
-        console.error(
+      // value is ignored, with a warning.
+      if (policy.audit.logPath) {
+        warnOnce(
           'rafter: ignoring "audit.log_path" in the project policy file — the audit log location ' +
           "can only be set in ~/.rafter/config.json (agent.audit.logPath).",
         );
@@ -611,7 +609,7 @@ export function mergeCommandPolicy(
     if (projectRank !== undefined && floorRank !== undefined && projectRank >= floorRank) {
       target.mode = project.mode as any;
     } else {
-      console.error(
+      warnOnce(
         `Warning: project policy sets agent.commandPolicy.mode "${project.mode}", which is less strict than "${target.mode}" from your global config — ignoring. Set agent.commandPolicy.allowProjectOverride: true in your global config to allow project policies to loosen command policy.`
       );
     }
@@ -634,7 +632,7 @@ export function mergeCommandPolicy(
   // allowlist stands and the project's is refused unless the owner has
   // explicitly opted into project override.
   if (project.allowedPatterns) {
-    console.error(
+    warnOnce(
       `Warning: project policy sets agent.commandPolicy.allowed_patterns, which can only loosen command policy — ignoring. Set agent.commandPolicy.allowProjectOverride: true in your global config to allow project policies to loosen command policy.`
     );
   }

@@ -335,7 +335,7 @@ rafter agent audit --verify                  # verify hash chain (exit 1 if tamp
 
 Event types: `command_intercepted`, `secret_detected`, `content_sanitized`, `policy_override`. `scan_executed` and `config_changed` are reserved for future use (defined in the type union but not yet emitted).
 
-Point the log at a repo-local path by setting `agent.audit.logPath` in `.rafter.yml` (e.g. `.rafter/audit.jsonl`) so every contributor can verify their own chain independently. Retention pruning rewrites the log atomically and re-seals the chain, preserving a sidecar manifest (`audit.jsonl.retention.log`) that records the hashes of pruned entries — verify still passes after legitimate cleanup, and fails on forgery.
+Point the log somewhere else by setting `agent.audit.logPath` in `~/.rafter/config.json`; a project `.rafter.yml` cannot set it. Retention pruning rewrites the log atomically and re-seals the chain, preserving a sidecar manifest (`audit.jsonl.retention.log`) that records the hashes of pruned entries — verify still passes after legitimate cleanup, and fails on forgery.
 
 ### Usage Counters
 
@@ -407,7 +407,7 @@ audit:
   log_level: info
 ```
 
-Policy file values override `~/.rafter/config.json`. Arrays replace (not append).
+Policy file values override `~/.rafter/config.json`. Arrays replace (not append). An unknown key is ignored with a warning on stderr.
 
 ### CI/CD Setup
 

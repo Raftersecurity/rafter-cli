@@ -1744,7 +1744,16 @@ Precedence: policy file overrides `~/.rafter/config.json`. Arrays replace, not a
 - Duplicate `id`s are skipped with a warning (first one wins).
 - `tags` must be a list of strings if present.
 - `cache.ttl_seconds` must be a positive number and is only valid for `url` entries.
-- Unknown keys per-entry are ignored with a warning.
+
+**Unknown keys** — at the top level, in a section, or in an entry of `ignore`, `custom_patterns` or `docs` — are ignored, with a warning on stderr. Results, stdout and exit codes do not change:
+
+```
+Warning: Unknown policy key "scan.exclude_path" — ignoring. Did you mean "scan.exclude_paths"?
+Warning: Unknown policy key "scan.ignore" — ignoring. Did you mean the top-level key "ignore"?
+Warning: Unknown policy key "ignore[0].severity" — ignoring.
+```
+
+The suggestion appears when a known key of that section is spelled almost the same, or when another section has a key with that name. At most 20 unknown keys are listed per file. Each policy warning prints once per process, and control characters in it are written as `\uXXXX`.
 
 **URL caching:** URL-backed docs are cached at `~/.rafter/docs-cache/` keyed by `sha256(url)[:32]`. Default TTL is 86400 seconds. On network failure, a stale cached copy is served and a warning is printed. `docs list` never fetches; `docs show` fetches on miss/expired or when `--refresh` is set.
 

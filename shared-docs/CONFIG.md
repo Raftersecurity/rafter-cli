@@ -57,7 +57,7 @@ ignore:                           # suppress findings (top-level, NOT under scan
 audit:
   retentionDays: 30
   logLevel: info                  # debug | info | warn | error
-  logPath: ".rafter/audit.jsonl"  # repo-local audit log
+  logPath: ".rafter/audit.jsonl"  # ignored with a warning: only the global config sets it
 docs: [ ... ]                     # repo security docs (see CLI_SPEC)
 ```
 
@@ -75,6 +75,8 @@ still hides ordinary findings but is held at the floor for protected ones. Every
 protected suppression, everything else hidden, everything held, and every
 selector that matched nothing is written to `suppressed.json` beside the scan's
 `findings.json` (see CLI_SPEC, *Ignore rules*).
+
+A key that is not in this set is ignored with a warning on stderr (see CLI_SPEC, *Unknown keys*).
 
 > `.rafter.yml` does **not** contain `environments`, `components`, `outputFiltering`,
 > `skills`, `notifications`, or `hooks` — those are global-only (by design for `hooks`).

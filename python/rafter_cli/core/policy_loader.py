@@ -3,10 +3,11 @@ from __future__ import annotations
 
 import hashlib
 import re
-import sys
 from pathlib import Path
 
 from ..utils.git import get_git_root
+from .policy_keys import camel_aliases, unknown_key_warnings
+from .warn_once import warn_once
 
 
 #: Policy file candidates, in precedence order (sable-c1c).
@@ -27,7 +28,6 @@ POLICY_FILE_CANDIDATES: list[Path] = [
 # Back-compat alias for code outside this module that imported the previous
 # constant. Resolves to the canonical-dotfile names only (subset).
 POLICY_FILENAMES = [".rafter.yml", ".rafter.yaml"]
-_KNOWN_DOC_KEYS = {"id", "path", "url", "description", "tags", "cache"}
 
 
 def find_policy_file(start_dir: str | Path | None = None) -> Path | None:
@@ -75,51 +75,20 @@ def load_policy(base_dir: str | Path | None = None) -> dict | None:
         raw = yaml.safe_load(path.read_text())
         if not raw or not isinstance(raw, dict):
             return None
+        for warning in unknown_key_warnings(raw):
+            warn_once(warning)
         raw = _normalize_key_spelling(raw)
         return _validate_policy(_map_policy(raw), raw)
     except OSError as e:
-        print(f"Warning: Cannot read policy file {path}: {e}", file=sys.stderr)
+        warn_once(f"Warning: Cannot read policy file {path}: {e}")
         return None
     except Exception as e:
         # Any failure to decode, parse or map the file — not just YAMLError —
         # drops the WHOLE policy so the scan runs on defaults. Keeping the
         # parts that did parse could apply a garbled suppression. Matches the
         # Node loader.
-        print(f"Warning: Failed to parse policy file {path}: {e}", file=sys.stderr)
+        warn_once(f"Warning: Failed to parse policy file {path}: {e}")
         return None
-
-
-#: camelCase spelling -> snake_case key, for every multi-word key the loader
-#: reads, per nesting level (sable-req5). The hosted scanner accepts both
-#: spellings with snake_case winning on collision; so do both CLIs. Keep this
-#: table identical to CAMEL_ALIASES in node/src/core/policy-loader.ts.
-_CAMEL_ALIASES: dict[str, dict[str, str]] = {
-    "top": {
-        "riskLevel": "risk_level",
-        "commandPolicy": "command_policy",
-        "excludePaths": "exclude_paths",
-        "customPatterns": "custom_patterns",
-    },
-    "command_policy": {
-        "blockedPatterns": "blocked_patterns",
-        "requireApproval": "require_approval",
-        "allowedPatterns": "allowed_patterns",
-    },
-    "scan": {
-        "excludePaths": "exclude_paths",
-        "customPatterns": "custom_patterns",
-        "autoUpdateBetterleaks": "auto_update_betterleaks",
-        "plusRequiresApproval": "plus_requires_approval",
-    },
-    "audit": {
-        "retentionDays": "retention_days",
-        "logLevel": "log_level",
-        "logPath": "log_path",
-    },
-    "docs.cache": {
-        "ttlSeconds": "ttl_seconds",
-    },
-}
 
 
 def _snake_keys(d: dict, aliases: dict[str, str]) -> dict:
@@ -132,14 +101,15 @@ def _snake_keys(d: dict, aliases: dict[str, str]) -> dict:
 
 
 def _normalize_key_spelling(raw: dict) -> dict:
-    """Rewrite camelCase policy keys to the snake_case the mapper reads."""
-    raw = _snake_keys(raw, _CAMEL_ALIASES["top"])
+    """Rewrite camelCase policy keys to the snake_case the mapper reads. The hosted
+    scanner accepts both spellings too, with snake_case winning (sable-req5)."""
+    raw = _snake_keys(raw, camel_aliases(""))
     for section in ("command_policy", "scan", "audit"):
         if isinstance(raw.get(section), dict):
-            raw[section] = _snake_keys(raw[section], _CAMEL_ALIASES[section])
+            raw[section] = _snake_keys(raw[section], camel_aliases(section))
     if isinstance(raw.get("docs"), list):
         raw["docs"] = [
-            {**e, "cache": _snake_keys(e["cache"], _CAMEL_ALIASES["docs.cache"])}
+            {**e, "cache": _snake_keys(e["cache"], camel_aliases("docs[].cache"))}
             if isinstance(e, dict) and isinstance(e.get("cache"), dict) else e
             for e in raw["docs"]
         ]
@@ -208,15 +178,15 @@ def _map_policy(raw: dict) -> dict:
         rules: list[dict] = []
         for entry in ignore:
             if not isinstance(entry, dict):
-                print('Warning: skipping malformed ignore entry — must be an object with paths.', file=sys.stderr)
+                warn_once('Warning: skipping malformed ignore entry — must be an object with paths.')
                 continue
             paths = entry.get("paths")
             if not isinstance(paths, list) or not paths:
-                print('Warning: skipping ignore entry — "paths" must be a non-empty array of strings.', file=sys.stderr)
+                warn_once('Warning: skipping ignore entry — "paths" must be a non-empty array of strings.')
                 continue
             # Dropping a non-list `rules` would widen the entry to every pattern.
             if "rules" in entry and not isinstance(entry["rules"], list):
-                print('Warning: skipping ignore entry — "rules" must be an array of strings.', file=sys.stderr)
+                warn_once('Warning: skipping ignore entry — "rules" must be an array of strings.')
                 continue
             rule: dict = {"paths": [str(p) for p in paths]}
             if isinstance(entry.get("rules"), list):
@@ -234,7 +204,7 @@ def _map_policy(raw: dict) -> dict:
             try:
                 policy["audit"]["retention_days"] = int(audit["retention_days"])
             except (ValueError, TypeError):
-                print(f'Warning: "audit.retention_days" must be a number — ignoring.', file=sys.stderr)
+                warn_once('Warning: "audit.retention_days" must be a number — ignoring.')
         if audit.get("log_level"):
             policy["audit"]["log_level"] = audit["log_level"]
         if audit.get("log_path"):
@@ -246,12 +216,12 @@ def _map_policy(raw: dict) -> dict:
         seen_ids: set[str] = set()
         for entry in docs_raw:
             if not isinstance(entry, dict):
-                print("Warning: skipping malformed docs entry — must be an object.", file=sys.stderr)
+                warn_once("Warning: skipping malformed docs entry — must be an object.")
                 continue
             has_path = isinstance(entry.get("path"), str) and entry["path"]
             has_url = isinstance(entry.get("url"), str) and entry["url"]
             if bool(has_path) == bool(has_url):
-                print('Warning: skipping docs entry — must have exactly one of "path" or "url".', file=sys.stderr)
+                warn_once('Warning: skipping docs entry — must have exactly one of "path" or "url".')
                 continue
             source_kind = "path" if has_path else "url"
             source = entry["path"] if has_path else entry["url"]
@@ -259,7 +229,7 @@ def _map_policy(raw: dict) -> dict:
             if not (isinstance(doc_id, str) and doc_id):
                 doc_id = _derive_doc_id(source, source_kind)
             if doc_id in seen_ids:
-                print(f'Warning: skipping docs entry with duplicate id "{doc_id}".', file=sys.stderr)
+                warn_once(f'Warning: skipping docs entry with duplicate id "{doc_id}".')
                 continue
             seen_ids.add(doc_id)
 
@@ -274,19 +244,16 @@ def _map_policy(raw: dict) -> dict:
             if isinstance(tags, list) and all(isinstance(t, str) for t in tags):
                 normalized["tags"] = list(tags)
             elif tags is not None:
-                print(f'Warning: docs entry "{doc_id}" — tags must be a list of strings, ignoring.', file=sys.stderr)
+                warn_once(f'Warning: docs entry "{doc_id}" — tags must be a list of strings, ignoring.')
             cache = entry.get("cache")
             if isinstance(cache, dict):
                 ttl = cache.get("ttl_seconds")
                 if not has_url:
-                    print(f'Warning: docs entry "{doc_id}" — cache is only valid with url, ignoring.', file=sys.stderr)
+                    warn_once(f'Warning: docs entry "{doc_id}" — cache is only valid with url, ignoring.')
                 elif isinstance(ttl, (int, float)) and ttl > 0:
                     normalized["cache"] = {"ttl_seconds": int(ttl)}
                 else:
-                    print(f'Warning: docs entry "{doc_id}" — cache.ttl_seconds must be a positive number, ignoring.', file=sys.stderr)
-            for key in entry:
-                if key not in _KNOWN_DOC_KEYS:
-                    print(f'Warning: docs entry "{doc_id}" — unknown key "{key}", ignoring.', file=sys.stderr)
+                    warn_once(f'Warning: docs entry "{doc_id}" — cache.ttl_seconds must be a positive number, ignoring.')
             docs.append(normalized)
         policy["docs"] = docs
 
@@ -301,11 +268,6 @@ def _derive_doc_id(source: str, kind: str) -> str:
     return hashlib.sha256(source.encode("utf-8")).hexdigest()[:8]
 
 
-_VALID_TOP_LEVEL_KEYS = {
-    "version", "risk_level", "command_policy", "scan", "ignore", "audit", "docs",
-    # sable-c1c — backend flat-shape compat keys.
-    "exclude_paths", "custom_patterns",
-}
 _VALID_RISK_LEVELS = {"minimal", "moderate", "aggressive"}
 _VALID_COMMAND_MODES = {"allow-all", "approve-dangerous", "deny-list"}
 _VALID_LOG_LEVELS = {"debug", "info", "warn", "error"}
@@ -314,57 +276,48 @@ _VALID_LOG_LEVELS = {"debug", "info", "warn", "error"}
 def _validate_policy(policy: dict, raw: dict) -> dict:
     """Validate a mapped policy. Warn on stderr for invalid fields and strip them."""
 
-    # 1. Unknown top-level keys
-    for key in raw:
-        if key not in _VALID_TOP_LEVEL_KEYS:
-            print(f'Warning: Unknown policy key "{key}" \u2014 ignoring.', file=sys.stderr)
-
-    # 2. Type checking + strip invalid
     if "version" in policy and not isinstance(policy["version"], str):
-        print('Warning: "version" must be a string \u2014 ignoring.', file=sys.stderr)
+        warn_once('Warning: "version" must be a string — ignoring.')
         del policy["version"]
 
     if "risk_level" in policy and policy["risk_level"] not in _VALID_RISK_LEVELS:
-        print('Warning: "risk_level" must be one of: minimal, moderate, aggressive \u2014 ignoring.', file=sys.stderr)
+        warn_once('Warning: "risk_level" must be one of: minimal, moderate, aggressive — ignoring.')
         del policy["risk_level"]
 
     cp = policy.get("command_policy")
     if isinstance(cp, dict):
         if "mode" in cp and cp["mode"] not in _VALID_COMMAND_MODES:
-            print('Warning: "command_policy.mode" must be one of: allow-all, approve-dangerous, deny-list \u2014 ignoring.', file=sys.stderr)
+            warn_once('Warning: "command_policy.mode" must be one of: allow-all, approve-dangerous, deny-list — ignoring.')
             del cp["mode"]
         if "allowed_patterns" in cp:
             if not isinstance(cp["allowed_patterns"], list) or not all(isinstance(v, str) for v in cp["allowed_patterns"]):
-                print(
-                    'rafter: "command_policy.allowed_patterns" must be a list of strings — ignoring.',
-                    file=sys.stderr,
-                )
+                warn_once('Warning: "command_policy.allowed_patterns" must be an array of strings — ignoring.')
                 cp.pop("allowed_patterns", None)
         if "blocked_patterns" in cp:
             if not isinstance(cp["blocked_patterns"], list) or not all(isinstance(v, str) for v in cp["blocked_patterns"]):
-                print('Warning: "command_policy.blocked_patterns" must be an array of strings \u2014 ignoring.', file=sys.stderr)
+                warn_once('Warning: "command_policy.blocked_patterns" must be an array of strings — ignoring.')
                 del cp["blocked_patterns"]
         if "require_approval" in cp:
             if not isinstance(cp["require_approval"], list) or not all(isinstance(v, str) for v in cp["require_approval"]):
-                print('Warning: "command_policy.require_approval" must be an array of strings \u2014 ignoring.', file=sys.stderr)
+                warn_once('Warning: "command_policy.require_approval" must be an array of strings — ignoring.')
                 del cp["require_approval"]
 
     scan = policy.get("scan")
     if isinstance(scan, dict):
         if "exclude_paths" in scan:
             if not isinstance(scan["exclude_paths"], list) or not all(isinstance(v, str) for v in scan["exclude_paths"]):
-                print('Warning: "scan.exclude_paths" must be an array of strings \u2014 ignoring.', file=sys.stderr)
+                warn_once('Warning: "scan.exclude_paths" must be an array of strings — ignoring.')
                 del scan["exclude_paths"]
         if "custom_patterns" in scan:
             valid_patterns = []
             for p in scan["custom_patterns"] if isinstance(scan["custom_patterns"], list) else []:
                 if not (isinstance(p, dict) and isinstance(p.get("name"), str) and p.get("name") != "" and isinstance(p.get("regex"), str) and p.get("regex") != "" and isinstance(p.get("severity"), str)):
-                    print(f'Warning: skipping malformed custom_patterns entry {p!r} \u2014 must have name, regex, severity.', file=sys.stderr)
+                    warn_once('Warning: skipping malformed custom_patterns entry — must have name, regex, severity.')
                     continue
                 try:
                     re.compile(p["regex"])
-                except re.error as exc:
-                    print(f'Warning: skipping custom pattern {p["name"]!r} \u2014 invalid regex: {exc}', file=sys.stderr)
+                except re.error:
+                    warn_once(f'Warning: skipping custom pattern "{p["name"]}" — invalid regex.')
                     continue
                 valid_patterns.append(p)
             if valid_patterns:
@@ -376,31 +329,31 @@ def _validate_policy(policy: dict, raw: dict) -> dict:
     # type), so warn directly off the raw value when present but malformed.
     raw_scan = raw.get("scan")
     if isinstance(raw_scan, dict) and "auto_update_betterleaks" in raw_scan and not isinstance(raw_scan["auto_update_betterleaks"], bool):
-        print('Warning: "scan.auto_update_betterleaks" must be a boolean — ignoring.', file=sys.stderr)
+        warn_once('Warning: "scan.auto_update_betterleaks" must be a boolean — ignoring.')
     # sable-9ddf — same guard for the Plus-approval flag.
     if isinstance(raw_scan, dict) and "plus_requires_approval" in raw_scan and not isinstance(raw_scan["plus_requires_approval"], bool):
-        print('Warning: "scan.plus_requires_approval" must be a boolean — ignoring.', file=sys.stderr)
+        warn_once('Warning: "scan.plus_requires_approval" must be a boolean — ignoring.')
 
     ignore = policy.get("ignore")
     if ignore is not None:
         if not isinstance(ignore, list):
-            print('Warning: "ignore" must be an array — ignoring.', file=sys.stderr)
+            warn_once('Warning: "ignore" must be an array — ignoring.')
             del policy["ignore"]
         else:
             valid_rules: list[dict] = []
             for entry in ignore:
                 if not isinstance(entry, dict):
-                    print('Warning: skipping malformed ignore entry — must be an object with paths.', file=sys.stderr)
+                    warn_once('Warning: skipping malformed ignore entry — must be an object with paths.')
                     continue
                 paths = entry.get("paths")
                 if not isinstance(paths, list) or not paths or not all(isinstance(p, str) and p for p in paths):
-                    print('Warning: skipping ignore entry — "paths" must be a non-empty array of strings.', file=sys.stderr)
+                    warn_once('Warning: skipping ignore entry — "paths" must be a non-empty array of strings.')
                     continue
                 if "rules" in entry and (not isinstance(entry["rules"], list) or not all(isinstance(r, str) for r in entry["rules"])):
-                    print('Warning: skipping ignore entry — "rules" must be an array of strings.', file=sys.stderr)
+                    warn_once('Warning: skipping ignore entry — "rules" must be an array of strings.')
                     continue
                 if "reason" in entry and not isinstance(entry["reason"], str):
-                    print('Warning: ignore entry "reason" must be a string — dropping reason.', file=sys.stderr)
+                    warn_once('Warning: ignore entry "reason" must be a string — dropping reason.')
                     del entry["reason"]
                 valid_rules.append(entry)
             if valid_rules:
@@ -411,13 +364,13 @@ def _validate_policy(policy: dict, raw: dict) -> dict:
     audit = policy.get("audit")
     if isinstance(audit, dict):
         if "retention_days" in audit and not isinstance(audit["retention_days"], (int, float)):
-            print('Warning: "audit.retention_days" must be a number \u2014 ignoring.', file=sys.stderr)
+            warn_once('Warning: "audit.retention_days" must be a number — ignoring.')
             del audit["retention_days"]
         if "log_level" in audit and audit["log_level"] not in _VALID_LOG_LEVELS:
-            print('Warning: "audit.log_level" must be one of: debug, info, warn, error \u2014 ignoring.', file=sys.stderr)
+            warn_once('Warning: "audit.log_level" must be one of: debug, info, warn, error — ignoring.')
             del audit["log_level"]
         if "log_path" in audit and not isinstance(audit["log_path"], str):
-            print('Warning: "audit.log_path" must be a string \u2014 ignoring.', file=sys.stderr)
+            warn_once('Warning: "audit.log_path" must be a string — ignoring.')
             del audit["log_path"]
 
     return policy

@@ -1,0 +1,121 @@
+[
+  {
+    "name": "every known key, both spellings",
+    "yaml": "version: \"1\"\nrisk_level: moderate\nriskLevel: moderate\ncommand_policy: {mode: approve-dangerous, blocked_patterns: [a], require_approval: [b], allowed_patterns: [c]}\ncommandPolicy: {mode: approve-dangerous, blockedPatterns: [a], requireApproval: [b], allowedPatterns: [c]}\nscan:\n  exclude_paths: [vendor/]\n  custom_patterns: [{name: n, regex: r, severity: low}]\n  auto_update_betterleaks: true\n  plus_requires_approval: false\nexclude_paths: [vendor/]\nexcludePaths: [vendor/]\ncustom_patterns: [{name: n, regex: r, severity: low}]\ncustomPatterns: [{name: n, regex: r, severity: low}]\nignore: [{paths: [a], rules: [b], reason: c}]\naudit: {retention_days: 1, log_level: info, log_path: x}\ndocs:\n  - {id: a, path: a.md, description: d, tags: [t]}\n  - {id: b, url: \"https://example.com/b\", cache: {ttl_seconds: 60}}\n  - {id: c, url: \"https://example.com/c\", cache: {ttlSeconds: 60}}\n",
+    "warnings": []
+  },
+  {
+    "name": "camelCase sections",
+    "yaml": "scan: {excludePaths: [a], customPatterns: [], autoUpdateBetterleaks: true, plusRequiresApproval: true}\naudit: {retentionDays: 1, logLevel: info, logPath: x}\n",
+    "warnings": []
+  },
+  {
+    "name": "close misspellings",
+    "yaml": "comand_policy: {}\nscan:\n  exclude_path: [a]\n  exlcudePaths: [a]\ncommand_policy:\n  blocked_pattern: [a]\naudit:\n  retention_day: 3\n",
+    "warnings": [
+      "Warning: Unknown policy key \"comand_policy\" — ignoring. Did you mean \"command_policy\"?",
+      "Warning: Unknown policy key \"scan.exclude_path\" — ignoring. Did you mean \"scan.exclude_paths\"?",
+      "Warning: Unknown policy key \"scan.exlcudePaths\" — ignoring. Did you mean \"scan.exclude_paths\"?",
+      "Warning: Unknown policy key \"command_policy.blocked_pattern\" — ignoring. Did you mean \"command_policy.blocked_patterns\"?",
+      "Warning: Unknown policy key \"audit.retention_day\" — ignoring. Did you mean \"audit.retention_days\"?"
+    ]
+  },
+  {
+    "name": "another spelling of a known key",
+    "yaml": "RiskLevel: moderate\ncommandPolicy:\n  require-approval: [a]\nscan:\n  ExcludePaths: [a]\n",
+    "warnings": [
+      "Warning: Unknown policy key \"RiskLevel\" — ignoring. Did you mean \"risk_level\"?",
+      "Warning: Unknown policy key \"commandPolicy.require-approval\" — ignoring. Did you mean \"commandPolicy.require_approval\"?",
+      "Warning: Unknown policy key \"scan.ExcludePaths\" — ignoring. Did you mean \"scan.exclude_paths\"?"
+    ]
+  },
+  {
+    "name": "keys in the wrong section",
+    "yaml": "plus_requires_approval: true\nblockedPatterns: [a]\nscan:\n  ignore: [{paths: [a]}]\n  logLevel: info\ncommand_policy:\n  exclude_paths: [a]\n",
+    "warnings": [
+      "Warning: Unknown policy key \"plus_requires_approval\" — ignoring. Did you mean \"scan.plus_requires_approval\"?",
+      "Warning: Unknown policy key \"blockedPatterns\" — ignoring. Did you mean \"command_policy.blocked_patterns\"?",
+      "Warning: Unknown policy key \"scan.ignore\" — ignoring. Did you mean the top-level key \"ignore\"?",
+      "Warning: Unknown policy key \"scan.logLevel\" — ignoring. Did you mean \"audit.log_level\"?",
+      "Warning: Unknown policy key \"command_policy.exclude_paths\" — ignoring. Did you mean \"scan.exclude_paths\"?"
+    ]
+  },
+  {
+    "name": "list entries",
+    "yaml": "scan:\n  custom_patterns:\n    - {name: n, regex: r, severity: low}\n    - {name: n, regex: r, sevrity: low, entropy: 3}\ncustomPatterns: [{name: n, regex: r, title: t}]\nignore:\n  - {paths: [a], rule: [b]}\n  - {paths: [a], reason: c, severity: low}\ndocs:\n  - {id: a, path: a.md, tag: [t], version: 2}\n  - {id: b, url: \"https://example.com/b\", cache: {ttl_second: 60, ttl_seconds: 60}}\n",
+    "warnings": [
+      "Warning: Unknown policy key \"scan.custom_patterns[1].sevrity\" — ignoring. Did you mean \"scan.custom_patterns[1].severity\"?",
+      "Warning: Unknown policy key \"scan.custom_patterns[1].entropy\" — ignoring.",
+      "Warning: Unknown policy key \"customPatterns[0].title\" — ignoring.",
+      "Warning: Unknown policy key \"ignore[0].rule\" — ignoring. Did you mean \"ignore[0].rules\"?",
+      "Warning: Unknown policy key \"ignore[1].severity\" — ignoring.",
+      "Warning: Unknown policy key \"docs[0].tag\" — ignoring. Did you mean \"docs[0].tags\"?",
+      "Warning: Unknown policy key \"docs[0].version\" — ignoring.",
+      "Warning: Unknown policy key \"docs[1].cache.ttl_second\" — ignoring. Did you mean \"docs[1].cache.ttl_seconds\"?"
+    ]
+  },
+  {
+    "name": "keys with nothing close",
+    "yaml": "hooks: {enabled: false}\nnotifications: {webhook: x}\nscan: {mode: plus, version: 2, __proto__: {a: 1}, constructor: 1}\n",
+    "warnings": [
+      "Warning: Unknown policy key \"hooks\" — ignoring.",
+      "Warning: Unknown policy key \"notifications\" — ignoring.",
+      "Warning: Unknown policy key \"scan.mode\" — ignoring.",
+      "Warning: Unknown policy key \"scan.version\" — ignoring.",
+      "Warning: Unknown policy key \"scan.__proto__\" — ignoring.",
+      "Warning: Unknown policy key \"scan.constructor\" — ignoring."
+    ]
+  },
+  {
+    "name": "sections of the wrong type hold no keys",
+    "yaml": "scan: [exclude_path]\naudit: text\nignore: {path: a}\ndocs: null\n",
+    "warnings": []
+  },
+  {
+    "name": "control characters and long keys",
+    "yaml": "\"\\e[2J\\u202ex\\ny\": 1\nscan:\n  \"\\a\": 1\n  \"%s\": 1\n  kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk: 1\n  😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀: 1\n",
+    "warnings": [
+      "Warning: Unknown policy key \"\\u001b[2J\\u202ex\\u000ay\" — ignoring.",
+      "Warning: Unknown policy key \"scan.\\u0007\" — ignoring.",
+      "Warning: Unknown policy key \"scan.%s\" — ignoring.",
+      "Warning: Unknown policy key \"scan.kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk…\" — ignoring.",
+      "Warning: Unknown policy key \"scan.😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀…\" — ignoring."
+    ]
+  },
+  {
+    "name": "keys that are not strings",
+    "yaml": "12: 1\ntrue: 1\nscan: {null: 1}\n",
+    "warnings": [
+      "Warning: Unknown policy key \"12\" — ignoring.",
+      "Warning: Unknown policy key \"true\" — ignoring.",
+      "Warning: Unknown policy key \"scan.null\" — ignoring."
+    ]
+  },
+  {
+    "name": "no more than 20 unknown keys are listed",
+    "yaml": "scan:\n  zza: 1\n  zzb: 1\n  zzc: 1\n  zzd: 1\n  zze: 1\n  zzf: 1\n  zzg: 1\n  zzh: 1\n  zzi: 1\n  zzj: 1\n  zzk: 1\n  zzl: 1\n  zzm: 1\n  zzn: 1\n  zzo: 1\n  zzp: 1\n  zzq: 1\n  zzr: 1\n  zzs: 1\n  zzt: 1\n  zzu: 1\n  zzv: 1\n  zzw: 1\n  zzx: 1\n  zzy: 1\n",
+    "warnings": [
+      "Warning: Unknown policy key \"scan.zza\" — ignoring.",
+      "Warning: Unknown policy key \"scan.zzb\" — ignoring.",
+      "Warning: Unknown policy key \"scan.zzc\" — ignoring.",
+      "Warning: Unknown policy key \"scan.zzd\" — ignoring.",
+      "Warning: Unknown policy key \"scan.zze\" — ignoring.",
+      "Warning: Unknown policy key \"scan.zzf\" — ignoring.",
+      "Warning: Unknown policy key \"scan.zzg\" — ignoring.",
+      "Warning: Unknown policy key \"scan.zzh\" — ignoring.",
+      "Warning: Unknown policy key \"scan.zzi\" — ignoring.",
+      "Warning: Unknown policy key \"scan.zzj\" — ignoring.",
+      "Warning: Unknown policy key \"scan.zzk\" — ignoring.",
+      "Warning: Unknown policy key \"scan.zzl\" — ignoring.",
+      "Warning: Unknown policy key \"scan.zzm\" — ignoring.",
+      "Warning: Unknown policy key \"scan.zzn\" — ignoring.",
+      "Warning: Unknown policy key \"scan.zzo\" — ignoring.",
+      "Warning: Unknown policy key \"scan.zzp\" — ignoring.",
+      "Warning: Unknown policy key \"scan.zzq\" — ignoring.",
+      "Warning: Unknown policy key \"scan.zzr\" — ignoring.",
+      "Warning: Unknown policy key \"scan.zzs\" — ignoring.",
+      "Warning: Unknown policy key \"scan.zzt\" — ignoring.",
+      "Warning: More unknown policy keys follow — ignoring them too."
+    ]
+  }
+]
