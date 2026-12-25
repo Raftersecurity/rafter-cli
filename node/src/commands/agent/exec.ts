@@ -177,7 +177,7 @@ async function scanStagedFiles(): Promise<{ secretsFound: boolean; count: number
     // A repo's diff.external or textconv driver would replace the patch this
     // reads (and run a command), so neither runs.
     const patch = execFileSync("git", [
-      "-c", "core.fsmonitor=false", "diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv",
+      "-c", "core.fsmonitor=false", "diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--text",
       "--cached", "--diff-filter=ACMRT",
     ], {
       encoding: "utf-8",

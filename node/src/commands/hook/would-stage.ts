@@ -202,7 +202,7 @@ export function stageStepPatch(step: StageStep, budget = new TimeBudget()): stri
       }
     }
     // Without autoRefreshIndex=false, git diff rewrites the index with fresh timestamps.
-    return git(["-c", "core.quotePath=false", "-c", "diff.autoRefreshIndex=false", "diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--diff-filter=ACMRT", "--", ...step.specs], step.dir, { env });
+    return git(["-c", "core.quotePath=false", "-c", "diff.autoRefreshIndex=false", "diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--text", "--diff-filter=ACMRT", "--", ...step.specs], step.dir, { env });
   } catch (error: any) {
     // git add refuses the same names, and then stages nothing.
     if (/pathspec|outside repository/i.test(String(error?.stderr ?? ""))) return "";

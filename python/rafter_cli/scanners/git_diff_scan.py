@@ -1,8 +1,27 @@
 import os
+import re
 
 from ..scanners.regex_scanner import RegexScanner, ScanResult
 from ..utils.git_diff import AddedDiffLine
 from ..utils.time_budget import TimeBudget, TimeUp
+
+
+_CONTROL = re.compile(r"[\x00-\x08\x0e-\x1f\x7f]")
+_UTF16 = re.compile(r"(?:[\x20-\x7e]\x00){8}")
+_READABLE = re.compile(r"[\t\x20-\x7e]{8,}")
+
+
+def readable_text(text: str) -> str:
+    """A line as text, or the readable stretches of a line of a binary file, one per
+    line. One NUL byte makes git call a file binary, and a key beside it is still a
+    key (sable-bjwl). Compressed data, as in images and archives, holds next to no
+    readable stretches, so it costs little and matches nothing."""
+    if not _CONTROL.search(text):
+        return text
+    stretches = _READABLE.findall(text)
+    if _UTF16.search(text):
+        stretches += _READABLE.findall(text.replace("\x00", ""))
+    return "\n".join(stretches)
 
 
 def scan_added_diff_lines(
@@ -23,7 +42,7 @@ def scan_added_diff_lines(
 
     try:
         for entry in added_lines:
-            matches = scanner.scan_line(entry.text, entry.line, budget)
+            matches = scanner.scan_line(readable_text(entry.text), entry.line, budget)
             if matches:
                 by_file.setdefault(os.path.join(repo_root, entry.file), []).extend(matches)
     except TimeUp as exc:

@@ -610,7 +610,7 @@ interface StagedScanResult {
  * `gitOpts` are the `--git-dir`/`--work-tree` options the command gave git.
  */
 export function scanStagedFiles(cwd: string = process.cwd(), gitOpts: string[] = []): StagedScanResult {
-  return scanGitPatch(cwd, "staged", [...gitOpts, "-c", "core.fsmonitor=false", "diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--cached", "--diff-filter=ACMRT"], gitOpts);
+  return scanGitPatch(cwd, "staged", [...gitOpts, "-c", "core.fsmonitor=false", "diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--text", "--cached", "--diff-filter=ACMRT"], gitOpts);
 }
 
 /**
@@ -625,7 +625,7 @@ export function scanUnpushedCommits(cwd: string, revisions: string[], gitOpts: s
     return { kind: "unpushed", secretsFound: false, count: 0, files: 0, findings: [], repoRoot: cwd };
   }
   return scanGitPatch(cwd, "unpushed", [
-    ...gitOpts, "-c", "core.quotePath=false", "-c", "core.fsmonitor=false", "log", "-p", "-U0", "--no-color", "--no-ext-diff", "--no-textconv",
+    ...gitOpts, "-c", "core.quotePath=false", "-c", "core.fsmonitor=false", "log", "-p", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--text",
     "--format=", ...revs, "--not", "--remotes",
   ], gitOpts);
 }

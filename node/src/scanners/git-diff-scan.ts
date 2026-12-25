@@ -8,6 +8,22 @@ import { RegexScanner, ScanResult } from "./regex-scanner.js";
  * Uses the patterns engine — git line scope is incompatible with betterleaks'
  * whole-file `dir` scan (same as the PreToolUse staged hook).
  */
+const CONTROL = /[\x00-\x08\x0e-\x1f\x7f]/;
+const UTF16 = /(?:[\x20-\x7e]\0){8}/;
+
+/**
+ * A line as text, or the readable stretches of a line of a binary file, one per
+ * line. One NUL byte makes git call a file binary, and a key beside it is still a
+ * key (sable-bjwl). Compressed data, as in images and archives, holds next to no
+ * readable stretches, so it costs little and matches nothing.
+ */
+export function readableText(text: string): string {
+  if (!CONTROL.test(text)) return text;
+  const stretches: string[] = text.match(/[\t\x20-\x7e]{8,}/g) ?? [];
+  if (UTF16.test(text)) stretches.push(...(text.replace(/\0/g, "").match(/[\t\x20-\x7e]{8,}/g) ?? []));
+  return stretches.join("\n");
+}
+
 export function scanAddedDiffLines(
   addedLines: AddedDiffLine[],
   repoRoot: string,
@@ -23,7 +39,7 @@ export function scanAddedDiffLines(
 
   try {
     for (const { file, line, text } of addedLines) {
-      const matches = scanner.scanLine(text, line, budget);
+      const matches = scanner.scanLine(readableText(text), line, budget);
       if (matches.length === 0) continue;
       const absPath = path.resolve(repoRoot, file);
       const existing = byFile.get(absPath) ?? [];

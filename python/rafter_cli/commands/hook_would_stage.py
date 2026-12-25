@@ -247,7 +247,7 @@ def stage_step_patch(step: dict, budget: TimeBudget | None = None) -> str:
                 git(["update-index", "-z", "--index-info"], top, "".join(f"100644 {empty}\t{f}\0" for f in files), env)
         # Without autoRefreshIndex=false, git diff rewrites the index with fresh timestamps.
         return git([
-            "-c", "core.quotePath=false", "-c", "diff.autoRefreshIndex=false", "diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv",
+            "-c", "core.quotePath=false", "-c", "diff.autoRefreshIndex=false", "diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--text",
             "--diff-filter=ACMRT", "--", *specs,
         ], directory, env=env)
     except RuntimeError as exc:

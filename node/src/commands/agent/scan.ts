@@ -807,7 +807,7 @@ async function runGitAddedLineScan(
   const cwd = scanPath && fs.existsSync(scanPath) && fs.statSync(scanPath).isDirectory() ? scanPath : undefined;
   const diffReport: EngineReport = { ...diffModeReport(opts), exclusions: exclusionsOf(scanCfg) };
   try {
-    const gitArgs = ["-c", "core.fsmonitor=false", "diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", ...diffArgs];
+    const gitArgs = ["-c", "core.fsmonitor=false", "diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--text", ...diffArgs];
     const patch = execFileSync("git", gitArgs, {
       encoding: "utf-8",
       cwd,

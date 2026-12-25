@@ -2068,7 +2068,7 @@ def _run_git_added_line_scan(
 
     try:
         patch = decode_patch(subprocess.run(
-            ["git", "-c", "core.fsmonitor=false", "diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv",
+            ["git", "-c", "core.fsmonitor=false", "diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--text",
              *diff_args],
             capture_output=True,
             check=True,
@@ -3046,7 +3046,7 @@ def exec_cmd(
             from ..scanners.git_diff_scan import scan_added_diff_lines
 
             diff = subprocess.run(
-                ["git", "-c", "core.fsmonitor=false", "diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv",
+                ["git", "-c", "core.fsmonitor=false", "diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--text",
                  "--cached", "--diff-filter=ACMRT"],
                 capture_output=True,
             )

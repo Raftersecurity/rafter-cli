@@ -1,6 +1,7 @@
 import { execFileSync, spawn } from "child_process";
 import path from "path";
 import { createAddedLineParser } from "../utils/git-diff.js";
+import { readableText } from "./git-diff-scan.js";
 import { RegexScanner, ScanResult } from "./regex-scanner.js";
 
 /**
@@ -40,7 +41,7 @@ export async function scanGitHistory(
   const onLine = (rawLine: string): void => {
     const added = feed(rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine);
     if (!added) return;
-    for (const m of scanner.scanLine(added.text, added.line)) {
+    for (const m of scanner.scanLine(readableText(added.text), added.line)) {
       const file = path.join(repoRoot, added.file);
       let found = byFile.get(file);
       if (!found) byFile.set(file, (found = new Map()));
@@ -53,7 +54,7 @@ export async function scanGitHistory(
   await new Promise<void>((resolve, reject) => {
     const child = spawn(
       "git",
-      ["-c", "core.quotePath=false", "log", "-p", "-U0", "--no-color", "--no-ext-diff", "--no-textconv",
+      ["-c", "core.quotePath=false", "log", "-p", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--text",
         "--full-history", "--all", "--format=commit %H"],
       { cwd: repoRoot, stdio: ["ignore", "pipe", "pipe"] },
     );

@@ -389,7 +389,7 @@ def _scan_staged_files(cwd: str | None = None, git_opts: list[str] | None = None
     """
     opts = git_opts or []
     return _scan_git_patch(
-        "staged", ["git", *opts, "-c", "core.fsmonitor=false", "diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--cached", "--diff-filter=ACMRT"], cwd or os.getcwd(), opts,
+        "staged", ["git", *opts, "-c", "core.fsmonitor=false", "diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--text", "--cached", "--diff-filter=ACMRT"], cwd or os.getcwd(), opts,
     )
 
 
@@ -406,7 +406,7 @@ def _scan_unpushed_commits(revisions: list[str], cwd: str | None = None, git_opt
         return {"kind": "unpushed", "secrets_found": False, "count": 0, "files": 0, "findings": [], "repo_root": cwd}
     return _scan_git_patch("unpushed", [
         "git", *opts, "-c", "core.quotePath=false", "-c", "core.fsmonitor=false", "log", "-p", "-U0", "--no-color", "--no-ext-diff",
-        "--no-textconv", "--format=", *revs, "--not", "--remotes",
+        "--no-textconv", "--text", "--format=", *revs, "--not", "--remotes",
     ], cwd, opts)
 
 
