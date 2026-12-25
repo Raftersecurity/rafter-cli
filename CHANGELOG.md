@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- MCP server: an argument that is missing or has no clear meaning gets a tool error that names it, for every tool and with the same text in Node and Python. In Node, a wrong type, a path that does not exist or an unset config key ended in an internal error, and `"false"` was read as true. Every form that one of the servers understood now works in both. (sable-ykuh)
+- MCP `suppress_finding` no longer hides every rule under the path when `rules` is an empty list, or in Node a text. Leave `rules` out to cover every rule. Both Node and Python.
 - Python MCP server: every request read before the input closes gets its answer. Requests sent through a pipe lost the last ones, with exit code 0. After 180 seconds without an answer the server reports what is left and exits 1. It keeps answering `ping` during a long scan. (sable-739a)
 
 ## [0.13.2] - 2026-12-25

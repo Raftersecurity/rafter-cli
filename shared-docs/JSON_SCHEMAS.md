@@ -2101,8 +2101,8 @@ The following blocks were decoded from real suppressed and unreadable calls:
 | `unreadable[].file` | string | Each failed read | Requested unreadable path. | U |
 | `unreadable[].error` | string | Each failed read | Runtime/platform diagnostic, not an enum. | U |
 
-A deliberately missing path raised a protocol-level error (-32603) in the Node
-capture; Python returned `isError: true` with plain diagnostic text. A requested
+A path that does not exist returns a tool error, `Path not found: <path>`, in
+both runtimes. A requested
 but absent Betterleaks engine returned a tool error. There is no external-engine
 success example here.
 

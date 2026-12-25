@@ -5,7 +5,6 @@ import json
 import subprocess
 import sys
 from dataclasses import asdict
-from datetime import datetime, timezone
 
 import requests
 import typer
@@ -23,6 +22,7 @@ from ..scanners.betterleaks import BetterleaksScanner
 from ..scanners.regex_scanner import RegexScanner, ScanResult
 from ..scanners.union import union_scan_results
 from ..utils.api import API_TIMEOUT, api_get, api_post
+from .mcp_arguments import InvalidArguments, parse_timestamp
 from .sites import describe_sites_error, sites_api_url, resolve_mcp_api_key
 
 mcp_app = typer.Typer(
@@ -84,6 +84,11 @@ def scan_secrets_with_suppressed(
     path: str, engine: str = "auto"
 ) -> tuple[list[dict], list[dict], list[dict]]:
     """Scan for secrets; return (results, suppressed metadata, unreadable files)."""
+    import os
+
+    if not os.path.exists(path):
+        raise RuntimeError(f"Path not found: {path}")
+
     def run_patterns() -> list[ScanResult]:
         scanner = RegexScanner()
         try:
@@ -100,8 +105,6 @@ def scan_secrets_with_suppressed(
         # finding triaged with suppress_finding is not reported again. Discover
         # and anchor the policy from the scan TARGET, not the MCP server's cwd
         # (sable-lu0j).
-        import os
-
         from ..core.custom_patterns import apply_suppressions, load_suppressions, policy_ignore_to_suppressions
         scan_base = os.path.abspath(path)
         rafterignore_dir = scan_base if os.path.isdir(scan_base) else os.path.dirname(scan_base)
@@ -162,11 +165,9 @@ def handle_read_audit_log(
 ) -> list[dict]:
     """Read Rafter audit log entries."""
     logger = AuditLogger()
-    since_dt = None
-    if since:
-        since_dt = datetime.fromisoformat(since)
-        if since_dt.tzinfo is None:
-            since_dt = since_dt.replace(tzinfo=timezone.utc)
+    since_dt = parse_timestamp(since) if since else None
+    if since and since_dt is None:
+        raise InvalidArguments("read_audit_log", '"since" must be a time, such as 2026-01-31T12:00:00Z')
 
     return logger.read(
         event_type=event_type,

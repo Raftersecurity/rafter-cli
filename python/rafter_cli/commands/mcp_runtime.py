@@ -1,4 +1,4 @@
-"""The MCP SDK's server, with an orderly end on stdio."""
+"""The MCP SDK's server, with rafter's argument checks and an orderly end on stdio."""
 from __future__ import annotations
 
 import asyncio
@@ -9,12 +9,16 @@ import os
 import sys
 import threading
 from concurrent.futures import Future
+from typing import Any
 
 import anyio
 from mcp.server.fastmcp import FastMCP
+from mcp.server.fastmcp.exceptions import ToolError
 from mcp.server.stdio import stdio_server
 from mcp.shared.message import SessionMessage
 from mcp.types import INTERNAL_ERROR, ErrorData, JSONRPCError, JSONRPCMessage, JSONRPCRequest, JSONRPCResponse
+
+from .mcp_arguments import InvalidArguments, check_arguments
 
 # After the input closes, how long to wait for the next answer. Longer than any
 # one tool should take: a Betterleaks scan alone may run for 60 seconds. A tool
@@ -27,6 +31,9 @@ CANCELLED_SECONDS = 60
 # still runs, and for everything else, such as a client that does not read.
 EXIT_SECONDS = 5
 LAST_RESORT_SECONDS = 30
+
+_arguments: contextvars.ContextVar[dict] = contextvars.ContextVar("arguments")
+
 
 class RafterMCP(FastMCP):
     _turn: anyio.Lock | None = None
@@ -42,8 +49,8 @@ class RafterMCP(FastMCP):
 
         def decorator(fn):
             @functools.wraps(fn)
-            async def in_thread(**arguments):
-                return await self._run(functools.partial(fn, **arguments))
+            async def in_thread(**defaults):
+                return await self._run(functools.partial(fn, **{**defaults, **_arguments.get({})}))
 
             # Older SDKs look up the names in the annotations in this module.
             in_thread.__signature__ = inspect.signature(fn, eval_str=True)
@@ -85,6 +92,26 @@ class RafterMCP(FastMCP):
             return True
         await asyncio.wait({asyncio.wrap_future(self._running)}, timeout=seconds)
         return self._running.done()
+
+    async def call_tool(self, name: str, arguments: dict[str, Any]):
+        schema = next((t.inputSchema for t in await self.list_tools() if t.name == name), None)
+        if schema is None:
+            raise ToolError(f"Unknown tool: {name}")
+        try:
+            checked = check_arguments(name, schema, arguments)
+        except InvalidArguments as exc:
+            raise ToolError(str(exc)) from None
+        # The SDK decodes text that happens to be JSON, so the tool gets the
+        # checked arguments directly and the SDK a stand-in for each text.
+        token = _arguments.set(checked)
+        try:
+            return await super().call_tool(name, {k: "text" if isinstance(v, str) else v for k, v in checked.items()})
+        except ToolError as exc:
+            if isinstance(exc.__cause__, InvalidArguments):
+                raise ToolError(str(exc.__cause__)) from None
+            raise
+        finally:
+            _arguments.reset(token)
 
     async def run_stdio_async(self) -> None:
         """Serve stdio, and answer every request that was read before stopping.
