@@ -9,7 +9,8 @@ import { RegexScanner, ScanResult } from "./regex-scanner.js";
  * whole-file `dir` scan (same as the PreToolUse staged hook).
  */
 const CONTROL = /[\x00-\x08\x0e-\x1f\x7f]/;
-const UTF16 = /(?:[\x20-\x7e]\0){8}/;
+/** UTF-16 or UTF-32. */
+const WIDE_TEXT = /(?:[\x20-\x7e]\0{1,3}){8}/;
 
 /**
  * A line as text, or the readable stretches of a line of a binary file, one per
@@ -20,7 +21,7 @@ const UTF16 = /(?:[\x20-\x7e]\0){8}/;
 export function readableText(text: string): string {
   if (!CONTROL.test(text)) return text;
   const stretches: string[] = text.match(/[\t\x20-\x7e]{8,}/g) ?? [];
-  if (UTF16.test(text)) stretches.push(...(text.replace(/\0/g, "").match(/[\t\x20-\x7e]{8,}/g) ?? []));
+  if (WIDE_TEXT.test(text)) stretches.push(...(text.replace(/\0/g, "").match(/[\t\x20-\x7e]{8,}/g) ?? []));
   return stretches.join("\n");
 }
 

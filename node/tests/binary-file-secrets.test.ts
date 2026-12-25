@@ -33,6 +33,7 @@ afterEach(() => fs.rmSync(repo, { recursive: true, force: true }));
 const CASES: Array<[string, Buffer, string]> = [
   ["a NUL byte", Buffer.from(`\0${LINE}`), ""],
   ["UTF-16", Buffer.from(LINE, "utf16le"), ""],
+  ["UTF-32", Buffer.from([...LINE].flatMap((c) => [c.charCodeAt(0), 0, 0, 0])), ""],
   ["a -diff attribute", Buffer.from(LINE), "*.dat -diff\n"],
   ["a binary attribute", Buffer.from(LINE), "*.dat binary\n"],
   ["a lone carriage return", Buffer.from(`x\r${LINE}`), ""],
@@ -61,4 +62,10 @@ it("is quiet and quick on compressed data", () => {
 it("reads a line as it is, and only the readable stretches of a binary one", () => {
   expect(readableText("plain text é")).toBe("plain text é");
   expect(readableText("short\0a longer stretch\x01\x02")).toBe("a longer stretch");
+});
+
+it("finds a bearer token at any distance the pattern allows, on a very long line", () => {
+  const token = "abcdefghij" + "0123456789klmnop";
+  fs.writeFileSync(path.join(repo, "f.txt"), `${"x ".repeat(32_730)}Authorization: Bearer${" ".repeat(60)}${token} ${"y ".repeat(5000)}\n`);
+  expect(hook("git add -A && git commit -m x")).toContain('"deny"');
 });

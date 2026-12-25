@@ -62,10 +62,23 @@ def test_without_sigalrm_a_child_process_holds_the_limit(monkeypatch, capsys, co
     assert expected in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("command", ["echo a |& cat", "echo a\r\necho b", "echo a\u00a0b", "case x in x) echo a;& y) echo b;; esac"])
+def test_the_reader_reads_on_or_gives_up(command):
+    assert _hook(f"{command}; git status").strip() == "{}"
+
+
 def test_without_sigalrm_a_failed_child_is_no_answer(monkeypatch):
     monkeypatch.setattr(sys, "executable", "/bin/false")
     with pytest.raises(RuntimeError):
         hook._decide_in_child("{}", "claude", time.monotonic() + 10)
+
+
+def test_no_match_is_longer_than_the_overlap_between_two_parts_of_a_long_line():
+    value = "abcdefghij0123456789klmnop"
+    for start in ("Bearer ", "password = '", "api_key = '"):
+        for gap, found in ((60, True), (9000, False)):
+            text = start.replace(" ", " " * gap) + value + "'"
+            assert bool(PatternEngine(DEFAULT_SECRET_PATTERNS).scan_with_position(text)) is found, (start, gap)
 
 
 # Strings that make a pattern start over and over without ever matching.

@@ -42,6 +42,7 @@ def _hook(repo, command):
 @pytest.mark.parametrize("content,attributes", [
     pytest.param(f"\0{LINE}".encode(), "", id="a NUL byte"),
     pytest.param(LINE.encode("utf-16-le"), "", id="UTF-16"),
+    pytest.param(LINE.encode("utf-32-le"), "", id="UTF-32"),
     pytest.param(LINE.encode(), "*.dat -diff\n", id="a -diff attribute"),
     pytest.param(LINE.encode(), "*.dat binary\n", id="a binary attribute"),
     pytest.param(f"x\r{LINE}".encode(), "", id="a lone carriage return"),
@@ -71,3 +72,9 @@ def test_compressed_data_is_quiet_and_quick(repo):
 def test_only_the_readable_stretches_of_a_binary_line_are_read():
     assert readable_text("plain text é") == "plain text é"
     assert readable_text("short\0a longer stretch\x01\x02") == "a longer stretch"
+
+
+def test_bearer_token_across_two_parts_of_a_very_long_line(repo):
+    token = "abcdefghij" + "0123456789klmnop"
+    (repo / "f.txt").write_text(f"{'x ' * 32_730}Authorization: Bearer{' ' * 60}{token} {'y ' * 5000}\n")
+    assert '"deny"' in _hook(repo, "git add -A && git commit -m x")

@@ -135,13 +135,13 @@ DEFAULT_SECRET_PATTERNS: list[Pattern] = [
     # Generic
     Pattern(
         name="Generic API Key",
-        regex=r"(?i)(?<![a-zA-Z0-9_])(api[_\-]?key|apikey)\s*[:=]\s*['\"](?=[0-9a-zA-Z\-_]*[0-9])[0-9a-zA-Z\-_]{16,256}['\"]",
+        regex=r"(?i)(?<![a-zA-Z0-9_])(api[_\-]?key|apikey)\s{0,64}[:=]\s{0,64}['\"](?=[0-9a-zA-Z\-_]*[0-9])[0-9a-zA-Z\-_]{16,256}['\"]",
         severity="high",
         description="Generic API key pattern detected",
     ),
     Pattern(
         name="Generic Secret",
-        regex=r"(?i)(?<![a-zA-Z0-9_])(secret|password|passwd|pwd)\s*[:=]\s*['\"](?=[^\s'\"]*[0-9])(?=[^\s'\"]*[a-zA-Z])[0-9a-zA-Z\-_!@#$%^&*()]{12,256}['\"]",
+        regex=r"(?i)(?<![a-zA-Z0-9_])(secret|password|passwd|pwd)\s{0,64}[:=]\s{0,64}['\"](?=[^\s'\"]*[0-9])(?=[^\s'\"]*[a-zA-Z])[0-9a-zA-Z\-_!@#$%^&*()]{12,256}['\"]",
         severity="high",
         description="Generic secret pattern detected",
     ),
@@ -153,7 +153,7 @@ DEFAULT_SECRET_PATTERNS: list[Pattern] = [
     ),
     Pattern(
         name="Bearer Token",
-        regex=r"(?i)bearer\s+(?=[a-zA-Z0-9\-_\.=]*[0-9])(?=[a-zA-Z0-9\-_\.=]*[a-zA-Z])[a-zA-Z0-9\-_\.=]{20,512}",
+        regex=r"(?i)bearer\s{1,64}(?=[a-zA-Z0-9\-_\.=]*[0-9])(?=[a-zA-Z0-9\-_\.=]*[a-zA-Z])[a-zA-Z0-9\-_\.=]{20,512}",
         severity="high",
         description="Bearer token detected",
     ),

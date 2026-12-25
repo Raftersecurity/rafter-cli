@@ -37,12 +37,25 @@ it("refuses or asks when a command is too long to check in time", () => {
   expect(hook("echo hi", { RAFTER_HOOK_SCAN_BUDGET_MS: "4000" }).stdout).not.toContain("deny");
 });
 
+it.each(["echo a |& cat", "echo a\r\necho b", "echo a\u00a0b", "case x in x) echo a;& y) echo b;; esac"])("reads on, or gives up, at %j", (command) => {
+  expect(hook(`${command}; git status`, { RAFTER_HOOK_SCAN_BUDGET_MS: "4000" }).stdout.trim()).toBe("{}");
+});
+
 /** Strings that make a pattern start over and over without ever matching. */
 const UNITS = [
   "0", "a", "A", "_", "-", "/", "=", "0-", "a.", "eyJ", "eyJa.", "ghp_", "AKIA", "sk-", "sk_live_", "xoxb-1-", "://", "a:b@",
   "postgres://", "postgres://a:", "mysql://a:b", "https://", "https://a:", "password=", "secret: ", "api_key='", "token ", "-----BEGIN ",
   "Bearer ", "AIza", "ya29.", "SG.", "key-", "npm_", "pypi-",
 ];
+it("no match is longer than the overlap between two parts of a long line", () => {
+  const value = "abcdefghij0123456789klmnop";
+  for (const start of ["Bearer ", "password = '", "api_key = '"]) {
+    const text = (gap: number) => start.replace(/ /g, " ".repeat(gap)) + value + "'";
+    expect(new RegexScanner().scanLine(text(60), 1), start).not.toHaveLength(0);
+    expect(new RegexScanner().scanLine(text(9000), 1), start).toHaveLength(0);
+  }
+});
+
 describe("every pattern takes linear time", () => {
   it.each(DEFAULT_SECRET_PATTERNS.map((p) => [p.name, p] as const))("%s", (_name, pattern) => {
     const scanner = new RegexScanner();

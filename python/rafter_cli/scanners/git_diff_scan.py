@@ -7,7 +7,8 @@ from ..utils.time_budget import TimeBudget, TimeUp
 
 
 _CONTROL = re.compile(r"[\x00-\x08\x0e-\x1f\x7f]")
-_UTF16 = re.compile(r"(?:[\x20-\x7e]\x00){8}")
+# UTF-16 or UTF-32.
+_WIDE_TEXT = re.compile(r"(?:[\x20-\x7e]\x00{1,3}){8}")
 _READABLE = re.compile(r"[\t\x20-\x7e]{8,}")
 
 
@@ -19,7 +20,7 @@ def readable_text(text: str) -> str:
     if not _CONTROL.search(text):
         return text
     stretches = _READABLE.findall(text)
-    if _UTF16.search(text):
+    if _WIDE_TEXT.search(text):
         stretches += _READABLE.findall(text.replace("\x00", ""))
     return "\n".join(stretches)
 
