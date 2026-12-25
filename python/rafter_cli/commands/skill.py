@@ -21,7 +21,7 @@ from typing import Any, Callable
 
 import typer
 
-from ..core.config_schema import get_config_path
+from ..core.config_manager import ConfigManager
 from ..core.pattern_engine import PatternEngine
 from ..scanners.secret_patterns import DEFAULT_SECRET_PATTERNS
 from ..utils.formatter import fmt
@@ -310,38 +310,14 @@ def _snapshot() -> list[dict[str, Any]]:
 
 
 def _record_state(platform: str, name: str, enabled: bool, version: str | None) -> None:
-    """Persist install/uninstall state to ~/.rafter/config.json.
-
-    Bypasses ConfigManager because its dataclass schema drops unknown top-level
-    keys on save. We read/merge/write the raw JSON instead, preserving fields
-    that the schema doesn't model.
-    """
-    cfg_path = get_config_path()
-    cfg: dict[str, Any] = {}
-    if cfg_path.exists():
-        try:
-            parsed = json.loads(cfg_path.read_text(encoding="utf-8"))
-            if isinstance(parsed, dict):
-                cfg = parsed
-        except (json.JSONDecodeError, OSError):
-            cfg = {}
-    installs = cfg.setdefault("skillInstallations", {})
-    if not isinstance(installs, dict):
-        installs = {}
-        cfg["skillInstallations"] = installs
-    platform_map = installs.setdefault(platform, {})
-    if not isinstance(platform_map, dict):
-        platform_map = {}
-        installs[platform] = platform_map
+    """Persist install/uninstall state to ~/.rafter/config.json."""
     entry: dict[str, Any] = {
         "enabled": enabled,
         "updatedAt": datetime.now(timezone.utc).isoformat(),
     }
     if version is not None:
         entry["version"] = version
-    platform_map[name] = entry
-    cfg_path.parent.mkdir(parents=True, exist_ok=True)
-    cfg_path.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+    ConfigManager().record(["skillInstallations", platform, name], entry)
 
 
 # ── Commands ──────────────────────────────────────────────────────────

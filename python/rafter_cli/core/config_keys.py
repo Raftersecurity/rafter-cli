@@ -54,6 +54,16 @@ def _to_snake(name: str) -> str:
     return re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", name).lower()
 
 
+def _to_camel(name: str) -> str:
+    return re.sub(r"_([a-z0-9])", lambda m: m.group(1).upper(), name)
+
+
+def _spellings(name: str) -> list[str]:
+    """The two spellings a key may have in the file: the Node CLI writes
+    camelCase, this one snake_case."""
+    return list(dict.fromkeys([_to_camel(name), _to_snake(name)]))
+
+
 _ENTRIES = [([_to_snake(s) for s in key.split(".")], type_) for key, type_ in CONFIG_KEYS.items()]
 
 
@@ -136,10 +146,6 @@ _EXPECTED = {
 }
 
 
-def _to_camel(name: str) -> str:
-    return re.sub(r"_([a-z0-9])", lambda m: m.group(1).upper(), name)
-
-
 def _is_strings(value) -> bool:
     return isinstance(value, list) and all(isinstance(v, str) for v in value)
 
@@ -153,7 +159,7 @@ def _valid_custom_patterns(entries: list) -> list:
             continue
         try:
             re.compile(p["regex"])
-        except re.error:
+        except (re.error, OverflowError, RecursionError):
             warn_once(f'Warning: skipping custom pattern "{p["name"]}" — invalid regex.')
             continue
         severity = p.get("severity")
@@ -186,31 +192,120 @@ _LIST_ENTRIES = {
 }
 
 
-def drop_invalid_config_values(node: dict, segments: tuple[str, ...] = ()) -> None:
-    """Remove from a config read from disk every section and value of the wrong
-    type, so the caller fills in the default. A hand-written file must never
-    crash the hook or switch a protection off by accident. None means "not set":
-    saving writes it for that. ``node`` has snake_case keys.
-    """
-    for name, value in list(node.items()):
-        path = [*segments, name]
-        type_ = next((t for p, t in _ENTRIES if len(p) == len(path) and _matches(p, path)), None)
-        is_component = _is_component_path(path)
-        if type_ is None and not is_component and not any(_matches(p, path) for p, _ in _ENTRIES):
-            continue
+#: Keys of the file that ``config set`` does not offer.
+_FILE_ENTRIES = [*_ENTRIES, (["version"], "string"), (["initialized"], "string")]
 
-        key = ".".join(path)
+#: Values that have always worked in the file, beyond the ones ``config set`` offers.
+_FILE_CHOICES = {"agent.notifications.min_risk_level": "low|medium|high|critical"}
+
+#: Switches of a protection, with the value that keeps it on.
+_PROTECTED_VALUE = {
+    "agent.hooks.enabled": True,
+    "agent.hooks.secret_scan": True,
+    "agent.hooks.command_policy": True,
+    "agent.command_policy.allow_project_override": False,
+    "agent.output_filtering.redact_secrets": True,
+    "agent.output_filtering.block_patterns": True,
+    "agent.audit.log_all_actions": True,
+    "agent.scan.plus_requires_approval": True,
+}
+
+
+def _known_name(path: list[str], key: str) -> str | None:
+    """The table's name for a key of the section at ``path``, or None when it has
+    none. Whether ``key`` has the exact letter case is for the caller to check."""
+    child = [*path, _to_snake(key)]
+    return child[-1] if _is_component_path(child) or any(_matches(p, child) for p, _ in _FILE_ENTRIES) else None
+
+
+def _shown(path: list[str]) -> str:
+    return ".".join(path if _is_component_path(path) else map(_to_camel, path))
+
+
+def _valid_components(components: dict) -> dict:
+    """Keep the entries of ``agent.components`` that are objects."""
+    for id_, value in components.items():
+        if value is not None and not isinstance(value, dict):
+            warn_once(f'Warning: config "agent.components.{id_}" must be an object — using default.')
+    return {k: v for k, v in components.items() if isinstance(v, dict)}
+
+
+def _read_value(path: list[str], found: list):
+    """The value of one known key, from what the file holds under its spellings."""
+    key = ".".join(path)
+    type_ = _FILE_CHOICES.get(key) or next((t for p, t in _FILE_ENTRIES if len(p) == len(path) and _matches(p, path)), None)
+
+    def usable(value) -> bool:
         if type_ is None:
-            ok, expected = isinstance(value, dict), "an object"
-        else:
-            ok = isinstance(value, list) if type_ == "object[]" else _type_error(key, type_, value) is None
-            expected = _EXPECTED.get(type_) or f"one of: {', '.join(type_.split('|'))}"
-        if not ok:
-            if value is not None:
-                shown = ".".join(path if is_component else [_to_camel(s) for s in path])
-                warn_once(f'Warning: config "{shown}" must be {expected} — using default.')
-            del node[name]
-        elif key in _LIST_ENTRIES:
-            node[name] = _LIST_ENTRIES[key](value)
-        elif type_ is None and not (is_component and len(path) > 2):
-            drop_invalid_config_values(value, tuple(path))
+            return isinstance(value, dict)
+        return isinstance(value, list) if type_ == "object[]" else _type_error(key, type_, value) is None
+
+    values = [v for v in found if usable(v)]
+    if any(v is not None and not usable(v) for v in found):
+        expected = "an object" if type_ is None else _EXPECTED.get(type_) or f"one of: {', '.join(type_.split('|'))}"
+        warn_once(f'Warning: config "{_shown(path)}" must be {expected} — using {"its other spelling" if values else "default"}.')
+    if not values:
+        return None
+    if key == "agent.components":
+        return _valid_components(values[0])
+    if type_ is None:
+        return read_config_file(values, path)
+    if key in _LIST_ENTRIES:
+        return _LIST_ENTRIES[key](values[0])
+    return _PROTECTED_VALUE[key] if _PROTECTED_VALUE.get(key) in values else values[0]
+
+
+def read_config_file(sections: list[dict], path: list[str] | None = None) -> dict:
+    """The usable content of the config file: its known keys, in snake_case.
+    What is missing, null (saving writes it for "not set") or of the wrong type
+    is left out, so the caller fills in the default: a hand-written file must
+    never crash the hook or switch a protection off by accident.
+
+    ``sections`` has more than one member when the file spells a section both
+    ways. Only known sections are entered, so nesting elsewhere costs nothing.
+    """
+    path = path or []
+    names = dict.fromkeys(name for s in sections for name in (_known_name(path, k) for k in s) if name)
+    out = {}
+    for name in names:
+        value = _read_value([*path, name], [s[k] for s in sections for k in _spellings(name) if k in s])
+        if value is not None:
+            out[name] = value
+    return out
+
+
+def has_top_level_plus_approval(raw: dict) -> bool:
+    """Is the Plus gate on under ``scan`` at the top level? The docs also give
+    it there, and Node releases through 0.13.0 wrote it there."""
+    scan = raw.get("scan")
+    return isinstance(scan, dict) and any(scan.get(k) is True for k in _spellings("plus_requires_approval"))
+
+
+def set_in_config_file(raw: dict, path: list[str], value) -> None:
+    """Set one value in the parsed config file and leave everything else in it
+    as it was, also what this version cannot use. An existing spelling is kept."""
+
+    def names(i: int) -> list[str]:
+        known = None if _is_component_path(path) and i > 1 else _known_name(path[:i], path[i])
+        return _spellings(known) if known else [path[i]]
+
+    sections = [raw]
+    for i, name in enumerate(path[:-1]):
+        found = [s[k] for s in sections for k in names(i) if isinstance(s.get(k), dict)]
+        if not found:
+            found = [{}]
+            sections[0][name] = found[0]
+        sections = found
+    last = names(len(path) - 1)
+    stored = next((k for k in last if k in sections[0]), path[-1])
+    for section in sections:
+        for k in last:
+            if k != stored or section is not sections[0]:
+                section.pop(k, None)
+    sections[0][stored] = value
+
+    if ".".join(path) in ("agent", "agent.scan", "agent.scan.plus_requires_approval") and isinstance(raw.get("scan"), dict):
+        for k in _spellings("plus_requires_approval"):
+            raw["scan"].pop(k, None)
+        if not raw["scan"]:
+            del raw["scan"]

@@ -40,6 +40,60 @@ describe("partial global config (sable-3mik)", () => {
     expect(JSON.parse(fs.readFileSync(file, "utf-8"))).toEqual(config);
   });
 
+  const blocked = '"commandPolicy":{"blockedPatterns":["mycmd"]}';
+  const cli = (args: string[], input?: string) => spawnSync("node", [CLI, ...args], {
+    encoding: "utf-8", cwd: home, env: { ...process.env, HOME: home, RAFTER_DISABLE_AUTO_UPDATE: "1" }, input,
+  });
+
+  it.each([
+    ["a byte that is not UTF-8", Buffer.from(`{"agent":{${blocked},"note":"caf\xe9"}}`, "latin1")],
+    ["a byte order mark", Buffer.from(`\ufeff{"agent":{${blocked}}}`)],
+    ["deep nesting", Buffer.from(`{"agent":{${blocked},"zz":${"[".repeat(20000)}${"]".repeat(20000)}}}`)],
+    ["a number out of range", Buffer.from(`{"agent":{${blocked},"audit":{"retentionDays":1e999}}}`)],
+  ])("%s costs none of the rest", (_, content) => {
+    fs.writeFileSync(file, content);
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const { agent } = new ConfigManager(file).load();
+    expect(agent!.commandPolicy.blockedPatterns).toEqual(["mycmd"]);
+    expect(agent!.audit.retentionDays).toBe(30);
+  });
+
+  it.each([
+    ["is not valid UTF-8", Buffer.from(`{"agent":{${blocked},"note":"caf\xe9"}}`, "latin1")],
+    ["is not valid JSON", Buffer.from(`{"agent":{${blocked},}}`)],
+    ["is not a JSON object", Buffer.from("[]")],
+  ])("config set refuses a file that %s", (why, content) => {
+    fs.writeFileSync(file, content);
+    const r = cli(["agent", "config", "set", "agent.riskLevel", "minimal"]);
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain(why);
+    expect(fs.readFileSync(file).equals(content)).toBe(true);
+  });
+
+  it("config set changes one value and leaves the rest of the file alone", () => {
+    const config = {
+      version: "0.9",
+      scan: { plus_requires_approval: true, other: 1 },
+      agent: {
+        risk_level: "minimal", riskLevel: "aggressive", audit: { logLevel: "loud" }, newThing: { some_key: 1 },
+        components: { "my_Comp.x": { enabled: false }, "cursor.mcp": true },
+      },
+    };
+    fs.writeFileSync(file, JSON.stringify(config));
+    const r = cli(["agent", "config", "set", "agent.riskLevel", "moderate"]);
+    expect(r.stderr).toContain('"agent.audit.logLevel" must be');
+    cli(["agent", "config", "set", "scan.plus_requires_approval", "false"]);
+    new ConfigManager(file).record(["agent", "components", "a.b"], { enabled: true });
+    expect(JSON.parse(fs.readFileSync(file, "utf-8"))).toEqual({
+      version: "0.9",
+      scan: { other: 1 },
+      agent: {
+        ...config.agent, risk_level: undefined, riskLevel: "moderate", scan: { plusRequiresApproval: false },
+        components: { ...config.agent.components, "a.b": { enabled: true } },
+      },
+    });
+  });
+
   it.each([
     { agent: { commandPolicy: { mode: "approve-dangerous" } } },
     { agent: { commandPolicy: [], audit: null, hooks: false } },

@@ -144,11 +144,11 @@
   {
     "name": "an agent section that is not an object",
     "config": {
+      "version": 2,
       "agent": "on",
       "backend": [
         "x"
-      ],
-      "version": 2
+      ]
     },
     "values": {},
     "warnings": [
@@ -243,7 +243,8 @@
         "components": {
           "cursor.mcp": true
         }
-      }
+      },
+      "initialized": false
     },
     "values": {},
     "warnings": [
@@ -262,7 +263,7 @@
       "Warning: config \"agent.hooks.secretScan\" must be a boolean — using default.",
       "Warning: config \"agent.hooks.commandPolicy\" must be a boolean — using default.",
       "Warning: config \"agent.notifications.webhook\" must be a string — using default.",
-      "Warning: config \"agent.notifications.minRiskLevel\" must be one of: high, critical — using default.",
+      "Warning: config \"agent.notifications.minRiskLevel\" must be one of: low, medium, high, critical — using default.",
       "Warning: config \"agent.outputFiltering.redactSecrets\" must be a boolean — using default.",
       "Warning: config \"agent.scan.excludePaths\" must be an array of strings — using default.",
       "Warning: config \"agent.scan.customPatterns\" must be an array — using default.",
@@ -270,7 +271,8 @@
       "Warning: config \"agent.scan.autoUpdateBetterleaks\" must be a boolean — using default.",
       "Warning: config \"agent.scan.plusRequiresApproval\" must be a boolean — using default.",
       "Warning: config \"agent.environments.codex\" must be an object — using default.",
-      "Warning: config \"agent.components.cursor.mcp\" must be an object — using default."
+      "Warning: config \"agent.components.cursor.mcp\" must be an object — using default.",
+      "Warning: config \"initialized\" must be a string — using default."
     ]
   },
   {
@@ -350,6 +352,12 @@
             },
             {
               "paths": [
+                "f",
+                ""
+              ]
+            },
+            {
+              "paths": [
                 "d"
               ],
               "rules": [
@@ -420,6 +428,197 @@
     "values": {},
     "warnings": [
       "Warning: config file is not a JSON object — using defaults."
+    ]
+  },
+  {
+    "name": "an unusable spelling gives way to the other",
+    "config": {
+      "agent": {
+        "commandPolicy": {
+          "blockedPatterns": null,
+          "blocked_patterns": [
+            "a"
+          ],
+          "requireApproval": [
+            "b"
+          ],
+          "require_approval": 7
+        },
+        "audit": {
+          "logLevel": "loud",
+          "log_level": "debug"
+        },
+        "hooks": "x",
+        "scan": {
+          "exclude_paths": [
+            "v/"
+          ],
+          "excludePaths": null
+        }
+      }
+    },
+    "values": {
+      "agent.commandPolicy.blockedPatterns": [
+        "a"
+      ],
+      "agent.commandPolicy.requireApproval": [
+        "b"
+      ],
+      "agent.audit.logLevel": "debug",
+      "agent.scan.excludePaths": [
+        "v/"
+      ]
+    },
+    "warnings": [
+      "Warning: config \"agent.commandPolicy.requireApproval\" must be an array of strings — using its other spelling.",
+      "Warning: config \"agent.audit.logLevel\" must be one of: debug, info, warn, error — using its other spelling.",
+      "Warning: config \"agent.hooks\" must be an object — using default."
+    ]
+  },
+  {
+    "name": "of two usable spellings camelCase counts, and a protection stays on",
+    "config": {
+      "agent": {
+        "commandPolicy": {
+          "blocked_patterns": [
+            "snake"
+          ],
+          "blockedPatterns": [
+            "camel"
+          ],
+          "allowProjectOverride": true,
+          "allow_project_override": false
+        },
+        "hooks": {
+          "secretScan": false,
+          "secret_scan": true,
+          "command_policy": false,
+          "commandPolicy": true
+        },
+        "audit": {
+          "logAllActions": false,
+          "log_all_actions": true,
+          "retention_days": 5,
+          "retentionDays": 6
+        },
+        "outputFiltering": {
+          "redactSecrets": false,
+          "redact_secrets": true,
+          "block_patterns": false,
+          "blockPatterns": true
+        },
+        "scan": {
+          "plusRequiresApproval": false,
+          "plus_requires_approval": true
+        }
+      }
+    },
+    "values": {
+      "agent.commandPolicy.blockedPatterns": [
+        "camel"
+      ],
+      "agent.commandPolicy.allowProjectOverride": false,
+      "agent.hooks.secretScan": true,
+      "agent.hooks.commandPolicy": true,
+      "agent.audit.retentionDays": 6,
+      "agent.scan.plusRequiresApproval": true
+    },
+    "warnings": []
+  },
+  {
+    "name": "a section under both spellings is read from both",
+    "config": {
+      "agent": {
+        "commandPolicy": {
+          "mode": "deny-list"
+        },
+        "command_policy": {
+          "mode": "allow-all",
+          "blocked_patterns": [
+            "a"
+          ]
+        }
+      }
+    },
+    "values": {
+      "agent.commandPolicy.mode": "deny-list",
+      "agent.commandPolicy.blockedPatterns": [
+        "a"
+      ]
+    },
+    "warnings": []
+  },
+  {
+    "name": "other letter cases are not spellings",
+    "config": {
+      "Agent": {
+        "riskLevel": "minimal"
+      },
+      "agent": {
+        "Hooks": {
+          "Enabled": false
+        },
+        "hooks": {
+          "Enabled": false,
+          "SECRET_SCAN": false
+        },
+        "scan": {
+          "ignore": [
+            {
+              "Paths": [
+                "**"
+              ]
+            }
+          ]
+        },
+        "commandpolicy": {
+          "mode": "allow-all"
+        },
+        "Audit": {
+          "logAllActions": false
+        },
+        "commandPolicy": {
+          "allowProject_override": true
+        }
+      }
+    },
+    "values": {
+      "agent.scan.ignore": []
+    },
+    "warnings": [
+      "Warning: skipping malformed scan.ignore entry — \"paths\" must be a non-empty array of strings, and \"rules\" an array of strings."
+    ]
+  },
+  {
+    "name": "lower notification levels",
+    "config": {
+      "agent": {
+        "notifications": {
+          "minRiskLevel": "medium"
+        }
+      }
+    },
+    "values": {
+      "agent.notifications.minRiskLevel": "medium"
+    },
+    "warnings": []
+  },
+  {
+    "name": "an older version, with values it cannot use",
+    "config": {
+      "version": "0.9",
+      "agent": {
+        "notifications": {
+          "minRiskLevel": "none"
+        },
+        "newThing": {
+          "some_key": 1
+        }
+      }
+    },
+    "values": {},
+    "warnings": [
+      "Warning: config \"agent.notifications.minRiskLevel\" must be one of: low, medium, high, critical — using default."
     ]
   }
 ]

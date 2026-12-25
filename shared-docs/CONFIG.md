@@ -76,7 +76,7 @@ protected suppression, everything else hidden, everything held, and every
 selector that matched nothing is written to `suppressed.json` beside the scan's
 `findings.json` (see CLI_SPEC, *Ignore rules*).
 
-A key that is not in this set is ignored with a warning on stderr (see CLI_SPEC, *Unknown keys*).
+The CLI ignores a key that is not in this set and says so on stderr (see CLI_SPEC, *Unknown keys*).
 
 > `.rafter.yml` does **not** contain `environments`, `components`, `outputFiltering`,
 > `skills`, `notifications`, or `hooks` — those are global-only (by design for `hooks`).
@@ -92,6 +92,11 @@ The file may hold any subset of these. A missing or `null` section or value gets
 default. One of the wrong type gets its default and a warning on stderr:
 `Warning: config "agent.audit" must be an object — using default.` In
 `agent.scan.customPatterns` and `agent.scan.ignore`, only the unusable entries are skipped.
+
+Each key may be spelled in `camelCase` or `snake_case`, in exactly that letter case; when
+the file has both, an unusable one gives way to the other, and of two usable ones the
+`camelCase` value counts, except that a switch of a protection takes the safer value.
+Reading the file never changes it.
 
 ---
 

@@ -3,10 +3,10 @@ from __future__ import annotations
 
 import json
 import re as _re
-from dataclasses import asdict, fields as _fields
+from dataclasses import asdict, fields as _fields, replace
 from pathlib import Path
 
-from .config_keys import drop_invalid_config_values
+from .config_keys import has_top_level_plus_approval, read_config_file, set_in_config_file
 from .config_schema import (
     CONFIG_VERSION,
     RafterConfig,
@@ -14,7 +14,7 @@ from .config_schema import (
     get_default_config,
     get_rafter_dir,
 )
-from .warn_once import warn_once
+from .warn_once import reading_file, warn_once
 
 # Config keys whose leaf name names a bearer credential — their values must be
 # masked before the config is shown to a human or handed to an MCP client.
@@ -48,6 +48,10 @@ def redact_config_secrets(value):
     return value
 
 
+class ConfigFileError(Exception):
+    """The config file cannot be changed without losing what is in it."""
+
+
 class ConfigManager:
     def __init__(self, config_path: Path | None = None):
         self._path = config_path or get_config_path()
@@ -57,35 +61,44 @@ class ConfigManager:
     # ------------------------------------------------------------------
 
     def load(self) -> RafterConfig:
+        return self._load()[0]
+
+    def _load(self) -> tuple[RafterConfig, dict]:
+        """The config, and the usable part of the file it came from."""
         if not self._path.exists():
-            return get_default_config()
+            return get_default_config(), {}
         try:
-            raw = json.loads(self._path.read_text())
-            if not isinstance(raw, dict):
-                warn_once("Warning: config file is not a JSON object — using defaults.")
-                return get_default_config()
-            raw = self._snake_case_keys(raw)
-            for key in ("version", "initialized"):
-                if key in raw and not isinstance(raw[key], str):
-                    if raw[key] is not None:
-                        warn_once(f'Warning: config "{key}" must be a string — using default.')
-                    del raw[key]
-            drop_invalid_config_values(raw)
-            return self._migrate(self._from_dict(raw))
+            content = self._path.read_bytes()
+            reading_file(self._path, content)
+            # One bad byte must not cost the owner the rest of the file.
+            raw = json.loads(content.decode("utf-8-sig", errors="replace"))
+        except json.JSONDecodeError as exc:
+            warn_once(f"rafter: malformed config, using defaults: {exc}")
+            return get_default_config(), {}
         except OSError as exc:
             warn_once(f"rafter: cannot read config, using defaults: {exc}")
-            return get_default_config()
-        except Exception as exc:
-            warn_once(f"rafter: malformed config, using defaults: {exc}")
-            return get_default_config()
+            return get_default_config(), {}
+        if not isinstance(raw, dict):
+            warn_once("Warning: config file is not a JSON object — using defaults.")
+            return get_default_config(), {}
+
+        usable = read_config_file([raw])
+        config = self._migrate(self._from_dict(usable))
+        if has_top_level_plus_approval(raw):
+            config.agent.scan.plus_requires_approval = True
+        return config, usable
 
     def save(self, config: RafterConfig) -> None:
+        self._write(self._to_dict(config))
+
+    def _write(self, raw: dict) -> None:
+        text = json.dumps(raw, indent=2)
         self._path.parent.mkdir(parents=True, exist_ok=True)
         try:
             self._path.parent.chmod(0o700)  # dir may hold credentials/audit log
         except OSError:
             pass
-        self._path.write_text(json.dumps(self._to_dict(config), indent=2))
+        self._path.write_text(text)
         # Config may hold a backend API key — keep it owner-only. write_text does
         # not set mode, and an existing file keeps its old perms, so chmod here.
         try:
@@ -93,21 +106,52 @@ class ConfigManager:
         except OSError:
             pass  # best effort (e.g. Windows)
 
+    def _read_for_change(self) -> dict:
+        """What the file holds, as it is; the default config when there is no file."""
+        if not self._path.exists():
+            return self._to_dict(get_default_config())
+
+        def refuse(why: str) -> ConfigFileError:
+            return ConfigFileError(f"{self._path} {why}. Fix the file first; nothing was written to it.")
+
+        try:
+            text = self._path.read_bytes().decode("utf-8-sig")
+        except UnicodeDecodeError:
+            raise refuse("is not valid UTF-8") from None
+        except OSError:
+            raise refuse("cannot be read") from None
+        try:
+            raw = json.loads(text)
+            json.dumps(raw, allow_nan=False)
+        except (ValueError, RecursionError):
+            raise refuse("is not valid JSON") from None
+        if not isinstance(raw, dict):
+            raise refuse("is not a JSON object")
+        return raw
+
     # ------------------------------------------------------------------
     # CRUD helpers
     # ------------------------------------------------------------------
 
     def update(self, updates: dict) -> RafterConfig:
-        config = self.load()
-        d = self._to_dict(config)
-        merged = self._deep_merge(d, updates)
-        cfg = self._from_dict(merged)
-        self.save(cfg)
-        return cfg
+        raw = self._read_for_change()
+
+        def apply(node: dict, path: list[str]) -> None:
+            for k, v in node.items():
+                if isinstance(v, dict):
+                    apply(v, [*path, k])
+                else:
+                    set_in_config_file(raw, [*path, k], v)
+
+        apply(updates, [])
+        self._write(raw)
+        return self.load()
 
     def get(self, key_path: str):
         """Get a config value by dot-path (e.g. 'agent.risk_level')."""
-        d = self._to_dict(self.load())
+        config, usable = self._load()
+        # The file may hold known keys that only the Node CLI uses.
+        d = self._deep_merge(usable, self._to_dict(config))
         for key in key_path.split("."):
             if isinstance(d, dict) and key in d:
                 d = d[key]
@@ -115,18 +159,20 @@ class ConfigManager:
                 return None
         return d
 
-    def set(self, key_path: str, value) -> None:
-        """Set a config value by dot-path."""
-        d = self._to_dict(self.load())
-        keys = key_path.split(".")
-        current = d
-        for k in keys[:-1]:
-            if k not in current or not isinstance(current[k], dict):
-                current[k] = {}
-            current = current[k]
-        current[keys[-1]] = value
-        cfg = self._from_dict(d)
-        self.save(cfg)
+    def set(self, key_path: str | list[str], value) -> None:
+        """Set a config value by dot-path; a list when a segment holds a dot.
+        Raises ConfigFileError when the file cannot be read in full."""
+        raw = self._read_for_change()
+        set_in_config_file(raw, key_path if isinstance(key_path, list) else key_path.split("."), value)
+        self._write(raw)
+
+    def record(self, key_path: str | list[str], value) -> None:
+        """``set``, for a caller whose own work is done whether or not the
+        config can record it."""
+        try:
+            self.set(key_path, value)
+        except ConfigFileError as exc:
+            warn_once(f"Warning: {exc}")
 
     def initialize(self) -> None:
         """Create ~/.rafter/ directory and default config."""
@@ -159,7 +205,8 @@ class ConfigManager:
         return self._path.exists()
 
     def _migrate(self, config: RafterConfig) -> RafterConfig:
-        """Upgrade known-bad config values from older installs."""
+        """Upgrade known-bad config values from older installs, in memory: a load
+        never writes the file, which may hold what this version cannot use."""
         # Fix overly broad curl/wget pipe-to-shell patterns.
         # Old pattern: r"curl.*\|.*sh" — matches any command containing "sh" after a pipe
         # (e.g. `grep "curl\|sh"` or `git stash`). Replace with word-bounded shell names.
@@ -175,10 +222,7 @@ class ConfigManager:
             r"wget.*\|\s*(bash|sh|zsh|dash)\b": wget_sh,
         }
         policy = config.agent.command_policy
-        fixed = [_bad_to_good.get(p, p) for p in policy.require_approval]
-        if fixed != policy.require_approval:
-            policy.require_approval = fixed
-            self.save(config)
+        policy.require_approval = [_bad_to_good.get(p, p) for p in policy.require_approval]
         return config
 
     # ------------------------------------------------------------------
@@ -197,6 +241,7 @@ class ConfigManager:
         from .policy_loader import find_policy_file, load_policy
 
         config = self.load()
+        allow_override = config.agent.command_policy.allow_project_override is True
         policy = load_policy(base_dir)
         if not policy:
             return config
@@ -208,12 +253,12 @@ class ConfigManager:
         if cp:
             # The global config is a FLOOR the project may raise but never
             # lower. See merge_command_policy (sable-nz4y). allow_project_override
-            # is read from self.load() — the GLOBAL config only, never from the
-            # project policy being merged.
+            # is read before the merge — from the GLOBAL config only, never from
+            # the project policy being merged.
             merge_command_policy(
                 config.agent.command_policy,
                 cp,
-                self.load().agent.command_policy.allow_project_override is True,
+                allow_override,
             )
 
         scan = policy.get("scan")
@@ -282,29 +327,6 @@ class ConfigManager:
         return asdict(config)
 
     @staticmethod
-    def _camel_to_snake(name: str) -> str:
-        """Convert camelCase to snake_case."""
-        return _re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", name).lower()
-
-    @classmethod
-    def _snake_case_keys(cls, value):
-        """Rename the camelCase keys the Node CLI writes. Where both spellings
-        exist the camelCase one wins, as in Node. Component IDs under
-        ``agent.components`` are data, not field names, and stay as they are."""
-        if isinstance(value, list):
-            return [cls._snake_case_keys(v) for v in value]
-        if not isinstance(value, dict):
-            return value
-        renamed = {cls._camel_to_snake(k) for k in value if cls._camel_to_snake(k) != k}
-        out: dict = {}
-        for k, v in value.items():
-            snake = cls._camel_to_snake(k)
-            if snake == k and k in renamed:
-                continue
-            out[snake] = v if snake == "components" else cls._snake_case_keys(v)
-        return out
-
-    @staticmethod
     def _pick_fields(dc_class: type, raw: dict) -> dict:
         """Filter a dict to the fields of a dataclass."""
         valid = {f.name for f in _fields(dc_class)}
@@ -324,26 +346,27 @@ class ConfigManager:
             OutputFilteringConfig,
             ScanConfig,
             ScanCustomPattern,
+            SkillsConfig,
             UsageConfig,
         )
 
-        d = cls._snake_case_keys(d)
+        d = read_config_file([d])
         backend = BackendConfig(**cls._pick_fields(BackendConfig, d.get("backend") or {}))
 
         agent_raw = d.get("agent") or {}
 
-        def section(dc_class: type, name: str, raw: dict = agent_raw):
-            return dc_class(**cls._pick_fields(dc_class, raw.get(name) or {}))
+        def section(dc_class: type, name: str):
+            return dc_class(**cls._pick_fields(dc_class, agent_raw.get(name) or {}))
 
         envs_raw = agent_raw.get("environments") or {}
         scan_raw = agent_raw.get("scan") or {}
         agent = AgentConfig(
             risk_level=agent_raw.get("risk_level") or "moderate",
-            environments=EnvironmentsConfig(
-                openclaw=section(EnvironmentConfig, "openclaw", envs_raw),
-                claude_code=section(EnvironmentConfig, "claude_code", envs_raw),
-                codex=section(EnvironmentConfig, "codex", envs_raw),
-            ),
+            environments=EnvironmentsConfig(**{
+                name: replace(default, **cls._pick_fields(EnvironmentConfig, envs_raw.get(name) or {}))
+                for name, default in vars(EnvironmentsConfig()).items()
+            }),
+            skills=section(SkillsConfig, "skills"),
             command_policy=section(CommandPolicyConfig, "command_policy"),
             output_filtering=section(OutputFilteringConfig, "output_filtering"),
             audit=section(AuditConfig, "audit"),
@@ -356,7 +379,7 @@ class ConfigManager:
                 ],
                 ignore=cls._parse_ignore_rules(scan_raw.get("ignore")),
                 auto_update_betterleaks=scan_raw.get("auto_update_betterleaks") is not False,
-                plus_requires_approval=cls._plus_requires_approval(d, agent_raw),
+                plus_requires_approval=scan_raw.get("plus_requires_approval") is True,
             ),
             hooks=section(HooksConfig, "hooks"),
             components=agent_raw.get("components") or {},
@@ -368,16 +391,6 @@ class ConfigManager:
             initialized=d.get("initialized", ""),
             backend=backend,
             agent=agent,
-        )
-
-    @staticmethod
-    def _plus_requires_approval(d: dict, agent_raw: dict) -> bool:
-        """The docs also give this key as ``scan.plus_requires_approval`` in the
-        global config, and Node releases through 0.13.0 wrote it there. Either
-        place turns the gate on; saving keeps only the ``agent.scan`` one."""
-        return any(
-            isinstance(scan, dict) and scan.get("plus_requires_approval") is True
-            for scan in (d.get("scan"), agent_raw.get("scan"))
         )
 
     @staticmethod

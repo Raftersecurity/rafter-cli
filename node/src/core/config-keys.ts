@@ -47,6 +47,10 @@ export const CONFIG_KEYS: Record<string, string> = {
 const ENTRIES = Object.entries(CONFIG_KEYS).map(([key, type]) => ({ segments: key.split("."), type }));
 
 const toCamel = (s: string) => s.replace(/_([a-z0-9])/g, (_, c) => c.toUpperCase());
+const toSnake = (s: string) => s.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase();
+
+/** The two spellings a key may have in the file: this CLI writes camelCase, Python snake_case. */
+const spellings = (name: string) => [...new Set([name, toSnake(name)])];
 
 /** Component IDs under `agent.components` are data, not field names. */
 function isComponentPath(segments: string[]): boolean {
@@ -176,29 +180,115 @@ const LIST_ENTRIES: Record<string, (entries: unknown[]) => unknown[]> = {
   "agent.scan.ignore": validIgnoreRules,
 };
 
-/**
- * Remove from a config read from disk every section and value of the wrong
- * type, so the caller fills in the default. A hand-written file must never
- * crash the hook or switch a protection off by accident. null means "not set":
- * the Python CLI writes it for that.
- */
-export function dropInvalidConfigValues(node: Record<string, any>, segments: string[] = []): void {
-  for (const [name, value] of Object.entries(node)) {
-    const path = [...segments, name];
-    const key = path.join(".");
-    const leaf = ENTRIES.find((e) => e.segments.length === path.length && matches(e.segments, path));
-    const isSection = isComponentPath(path) || ENTRIES.some((e) => e.segments.length > path.length && matches(e.segments, path));
-    if (!leaf && !isSection) continue;
+/** Keys of the file that `config set` does not offer. */
+const FILE_ENTRIES = [...ENTRIES, { segments: ["version"], type: "string" }, { segments: ["initialized"], type: "string" }];
 
-    const expected = leaf ? EXPECTED[leaf.type] ?? `one of: ${leaf.type.split("|").join(", ")}` : "an object";
-    const ok = !leaf ? isObject(value) : leaf.type === "object[]" ? Array.isArray(value) : !typeError(key, leaf.type, value);
-    if (!ok) {
-      if (value !== null) warnOnce(`Warning: config "${key}" must be ${expected} — using default.`);
-      delete node[name];
-    } else if (LIST_ENTRIES[key]) {
-      node[name] = LIST_ENTRIES[key](value);
-    } else if (!leaf && !(isComponentPath(path) && path.length > 2)) {
-      dropInvalidConfigValues(value, path);
+/** Values that have always worked in the file, beyond the ones `config set` offers. */
+const FILE_CHOICES: Record<string, string> = { "agent.notifications.minRiskLevel": "low|medium|high|critical" };
+
+/** Switches of a protection, with the value that keeps it on. */
+const PROTECTED_VALUE: Record<string, boolean> = {
+  "agent.hooks.enabled": true,
+  "agent.hooks.secretScan": true,
+  "agent.hooks.commandPolicy": true,
+  "agent.commandPolicy.allowProjectOverride": false,
+  "agent.outputFiltering.redactSecrets": true,
+  "agent.outputFiltering.blockPatterns": true,
+  "agent.audit.logAllActions": true,
+  "agent.scan.plusRequiresApproval": true,
+};
+
+const has = (o: object, k: string) => Object.prototype.hasOwnProperty.call(o, k);
+
+/** The table's name for a key of the section at `path`, or null when it has none. Exact letter case only. */
+function knownName(path: string[], key: string): string | null {
+  const name = toCamel(key);
+  const child = [...path, name];
+  return isComponentPath(child) || FILE_ENTRIES.some((e) => e.segments.length >= child.length && matches(e.segments, child))
+    ? name : null;
+}
+
+/** The entries of `agent.components` that are objects. The IDs are data and stay as they are. */
+function validComponents(components: Record<string, any>): Record<string, any> {
+  return Object.fromEntries(Object.entries(components).flatMap(([id, v]) => {
+    if (!isObject(v) && v !== null) warnOnce(`Warning: config "agent.components.${id}" must be an object — using default.`);
+    return isObject(v) ? [[id, Object.fromEntries(Object.entries(v).map(([k, x]) => [toCamel(k), x]))]] : [];
+  }));
+}
+
+/** The value of one known key, from what the file holds under its spellings. */
+function readValue(path: string[], found: unknown[]): unknown {
+  const key = path.join(".");
+  const type = FILE_CHOICES[key] ?? FILE_ENTRIES.find((e) => e.segments.length === path.length && matches(e.segments, path))?.type;
+  const usable = (v: unknown) => !type ? isObject(v) : type === "object[]" ? Array.isArray(v) : !typeError(key, type, v);
+
+  const values = found.filter(usable);
+  if (found.some((v) => v !== null && !usable(v))) {
+    const expected = type ? EXPECTED[type] ?? `one of: ${type.split("|").join(", ")}` : "an object";
+    warnOnce(`Warning: config "${key}" must be ${expected} — using ${values.length ? "its other spelling" : "default"}.`);
+  }
+  if (values.length === 0) return undefined;
+  if (key === "agent.components") return validComponents(values[0] as Record<string, any>);
+  if (!type) return readConfigFile(values as Record<string, any>[], path);
+  if (LIST_ENTRIES[key]) return LIST_ENTRIES[key](values[0] as unknown[]);
+  return has(PROTECTED_VALUE, key) && values.includes(PROTECTED_VALUE[key]) ? PROTECTED_VALUE[key] : values[0];
+}
+
+/**
+ * The usable content of the config file: known keys in camelCase, the rest as
+ * it is. What is missing, null (Python writes it for "not set") or of the wrong
+ * type is left out, so the caller fills in the default: a hand-written file must
+ * never crash the hook or switch a protection off by accident.
+ *
+ * `sections` has more than one member when the file spells a section both ways.
+ * Only known sections are entered, so nesting elsewhere costs nothing.
+ */
+export function readConfigFile(sections: Record<string, any>[], path: string[] = []): Record<string, any> {
+  const out: Record<string, any> = {};
+  const names = new Set<string>();
+  for (const section of sections) {
+    for (const [key, value] of Object.entries(section)) {
+      const name = knownName(path, key);
+      if (name) names.add(name);
+      else if (!has(out, key)) Object.defineProperty(out, key, { value, enumerable: true, writable: true, configurable: true });
     }
+  }
+  for (const name of names) {
+    const found = sections.flatMap((s) => spellings(name).filter((k) => has(s, k)).map((k) => s[k]));
+    const value = readValue([...path, name], found);
+    if (value !== undefined) out[name] = value;
+  }
+  return out;
+}
+
+/** Is the Plus gate on under `scan` at the top level, where releases through 0.13.0 wrote it? */
+export function hasTopLevelPlusApproval(raw: Record<string, any>): boolean {
+  return isObject(raw.scan) && spellings("plusRequiresApproval").some((k) => raw.scan[k] === true);
+}
+
+/**
+ * Set one value in the parsed config file and leave everything else in it as it
+ * was, also what this version cannot use. An existing spelling is kept.
+ */
+export function setInConfigFile(raw: Record<string, any>, path: string[], value: unknown): void {
+  const names = (i: number) => {
+    const known = isComponentPath(path) && i > 1 ? null : knownName(path.slice(0, i), path[i]);
+    return known ? spellings(known) : [path[i]];
+  };
+  let sections = [raw];
+  path.slice(0, -1).forEach((name, i) => {
+    const next = sections.flatMap((s) => names(i).filter((k) => has(s, k)).map((k) => s[k])).filter(isObject);
+    if (next.length === 0) next.push(sections[0][name] = {});
+    sections = next;
+  });
+  const last = path.length - 1;
+  const stored = names(last).find((k) => has(sections[0], k)) ?? path[last];
+  for (const s of sections) for (const k of names(last)) if (k !== stored || s !== sections[0]) delete s[k];
+  sections[0][stored] = value;
+
+  const key = path.join(".");
+  if (isObject(raw.scan) && (key === "agent" || key === "agent.scan" || key === "agent.scan.plusRequiresApproval")) {
+    for (const k of spellings("plusRequiresApproval")) delete raw.scan[k];
+    if (Object.keys(raw.scan).length === 0) delete raw.scan;
   }
 }

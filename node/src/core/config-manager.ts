@@ -2,9 +2,9 @@ import fs from "fs";
 import path from "path";
 import { RafterConfig } from "./config-schema.js";
 import { getDefaultConfig, getConfigPath, getRafterDir, CONFIG_VERSION } from "./config-defaults.js";
-import { dropInvalidConfigValues } from "./config-keys.js";
+import { hasTopLevelPlusApproval, readConfigFile, setInConfigFile } from "./config-keys.js";
 import { loadPolicy, findPolicyFile } from "./policy-loader.js";
-import { warnOnce } from "./warn-once.js";
+import { readingFile, warnOnce } from "./warn-once.js";
 
 // Config keys whose *leaf name* names a bearer credential. Values under these
 // keys must be masked before the config is shown to a human or handed to an MCP
@@ -41,41 +41,8 @@ export function redactConfigSecrets<T>(value: T): T {
   return value;
 }
 
-/**
- * The Python CLI writes the shared config file with snake_case keys
- * (`backend.api_key`, `agent.risk_level`). Rename them to camelCase so a config
- * written by either CLI reads the same here. Component IDs under
- * `agent.components` are data, not field names, and keep their spelling.
- * Where both spellings exist, the camelCase one (Node's own) wins.
- */
-function camelizeKeys(value: any, keepKeys = false): any {
-  if (Array.isArray(value)) return value.map((v) => camelizeKeys(v));
-  if (!value || typeof value !== "object") return value;
-  const out: Record<string, any> = {};
-  for (const [key, v] of Object.entries(value)) {
-    const camel = keepKeys ? key : key.replace(/_([a-z0-9])/g, (_, c) => c.toUpperCase());
-    if (camel !== key && camel in value) continue;
-    out[camel] = camelizeKeys(v, !keepKeys && camel === "components");
-  }
-  return out;
-}
-
-/**
- * The docs also give this key as `scan.plus_requires_approval` in the global
- * config, and releases through 0.13.0 wrote it there. Either place turns the
- * gate on; the stray copy goes, so a later `config set ... false` holds.
- */
-function adoptTopLevelPlusApproval(raw: any): void {
-  const scan = raw.scan;
-  if (!scan || typeof scan !== "object" || scan.plusRequiresApproval === undefined) return;
-  if (scan.plusRequiresApproval === true) {
-    raw.agent ??= {};
-    raw.agent.scan ??= {};
-    raw.agent.scan.plusRequiresApproval = true;
-  }
-  delete scan.plusRequiresApproval;
-  if (Object.keys(scan).length === 0) delete raw.scan;
-}
+/** The config file cannot be changed without losing what is in it. */
+export class ConfigFileError extends Error {}
 
 export class ConfigManager {
   private configPath: string;
@@ -92,33 +59,31 @@ export class ConfigManager {
       return getDefaultConfig();
     }
 
+    let parsed: any;
     try {
       const content = fs.readFileSync(this.configPath, "utf-8");
-      const parsed = JSON.parse(content);
-      if (!this.isObject(parsed)) {
-        warnOnce("Warning: config file is not a JSON object — using defaults.");
-        return getDefaultConfig();
-      }
-      const raw = camelizeKeys(parsed);
-      for (const key of ["version", "initialized"]) {
-        if (raw[key] === undefined || typeof raw[key] === "string") continue;
-        if (raw[key] !== null) warnOnce(`Warning: config "${key}" must be a string — using default.`);
-        delete raw[key];
-      }
-      dropInvalidConfigValues(raw);
-      adoptTopLevelPlusApproval(raw);
-
-      return this.migrate(this.deepMerge({ ...getDefaultConfig(), initialized: "" }, raw));
-    } catch (e) {
+      readingFile(this.configPath, content);
+      parsed = JSON.parse(content.replace(/^\ufeff/, ""));
+    } catch (e: any) {
+      if (!(e instanceof SyntaxError) && !e.code) throw e;
       warnOnce(`Failed to load config from ${this.configPath}: ${e}`);
       return getDefaultConfig();
     }
+    if (!this.isObject(parsed)) {
+      warnOnce("Warning: config file is not a JSON object — using defaults.");
+      return getDefaultConfig();
+    }
+
+    const config = this.deepMerge({ ...getDefaultConfig(), initialized: "" }, readConfigFile([parsed]));
+    if (hasTopLevelPlusApproval(parsed)) config.agent.scan = { ...config.agent.scan, plusRequiresApproval: true };
+    return this.migrate(config);
   }
 
   /**
    * Save config to disk
    */
   save(config: RafterConfig): void {
+    const text = JSON.stringify(config, null, 2);
     // Ensure directory exists (0700 — the dir can hold credentials/audit log).
     const dir = path.dirname(this.configPath);
     if (!fs.existsSync(dir)) {
@@ -127,7 +92,7 @@ export class ConfigManager {
 
     // Write config 0600 — it may hold a backend API key. writeFileSync's `mode`
     // only applies when the file is *created*, so chmod existing files too.
-    fs.writeFileSync(this.configPath, JSON.stringify(config, null, 2), { encoding: "utf-8", mode: 0o600 });
+    fs.writeFileSync(this.configPath, text, { encoding: "utf-8", mode: 0o600 });
     try {
       fs.chmodSync(this.configPath, 0o600);
     } catch {
@@ -139,10 +104,16 @@ export class ConfigManager {
    * Update specific config values
    */
   update(updates: Partial<RafterConfig>): RafterConfig {
-    const config = this.load();
-    const merged = this.deepMerge(config, updates);
-    this.save(merged);
-    return merged;
+    const raw = this.readForChange();
+    const apply = (node: Record<string, any>, path: string[]) => {
+      for (const [k, v] of Object.entries(node)) {
+        if (this.isObject(v)) apply(v, [...path, k]);
+        else setInConfigFile(raw, [...path, k], v);
+      }
+    };
+    apply(updates, []);
+    this.save(raw as RafterConfig);
+    return this.load();
   }
 
   /**
@@ -163,25 +134,44 @@ export class ConfigManager {
   }
 
   /**
-   * Set a specific config value by path
+   * Set a specific config value by path; an array when a segment holds a dot.
+   * Throws ConfigFileError when the file cannot be read in full.
    */
-  set(keyPath: string, value: any): void {
-    const config = this.load();
-    const keys = keyPath.split(".");
-    let current: any = config;
+  set(keyPath: string | string[], value: any): void {
+    const raw = this.readForChange();
+    setInConfigFile(raw, Array.isArray(keyPath) ? keyPath : keyPath.split("."), value);
+    this.save(raw as RafterConfig);
+  }
 
-    for (let i = 0; i < keys.length - 1; i++) {
-      const key = keys[i];
-      if (!(key in current)) {
-        current[key] = {};
-      }
-      current = current[key];
+  /** `set`, for a caller whose own work is done whether or not the config can record it. */
+  record(keyPath: string | string[], value: any): void {
+    try {
+      this.set(keyPath, value);
+    } catch (e) {
+      if (!(e instanceof ConfigFileError)) throw e;
+      warnOnce(`Warning: ${e.message}`);
     }
+  }
 
-    const lastKey = keys[keys.length - 1];
-    current[lastKey] = value;
-
-    this.save(config);
+  /** What the file holds, as it is; the default config when there is no file. */
+  private readForChange(): Record<string, any> {
+    if (!fs.existsSync(this.configPath)) return getDefaultConfig();
+    const refuse = (why: string) => new ConfigFileError(`${this.configPath} ${why}. Fix the file first; nothing was written to it.`);
+    let text: string;
+    try {
+      text = new TextDecoder("utf-8", { fatal: true }).decode(fs.readFileSync(this.configPath));
+    } catch (e: any) {
+      throw refuse(e instanceof TypeError ? "is not valid UTF-8" : "cannot be read");
+    }
+    let raw: any;
+    try {
+      raw = JSON.parse(text);
+      JSON.stringify(raw);
+    } catch {
+      throw refuse("is not valid JSON");
+    }
+    if (!this.isObject(raw)) throw refuse("is not a JSON object");
+    return raw;
   }
 
   /**
@@ -255,6 +245,7 @@ export class ConfigManager {
    */
   loadWithPolicy(baseDir?: string): RafterConfig {
     const config = this.load();
+    const allowOverride = this.allowsProjectOverride();
     const policy = loadPolicy(baseDir);
     if (!policy) return config;
 
@@ -266,7 +257,7 @@ export class ConfigManager {
     // Command policy — the global config is a FLOOR the project may raise but
     // never lower. See `mergeCommandPolicy` (sable-nz4y).
     if (policy.commandPolicy && config.agent) {
-      mergeCommandPolicy(config.agent.commandPolicy, policy.commandPolicy, this.allowsProjectOverride());
+      mergeCommandPolicy(config.agent.commandPolicy, policy.commandPolicy, allowOverride);
     }
 
     // Scan settings
@@ -332,15 +323,11 @@ export class ConfigManager {
   }
 
   /**
-   * Migrate config to latest version
+   * Migrate config to latest version, in memory: a load never writes the file,
+   * which may hold what this version cannot use.
    */
   private migrate(config: RafterConfig): RafterConfig {
-    let dirty = false;
-
-    if (config.version !== CONFIG_VERSION) {
-      config.version = CONFIG_VERSION;
-      dirty = true;
-    }
+    config.version = CONFIG_VERSION;
 
     // Fix overly broad curl/wget pipe-to-shell patterns.
     // Old pattern: "curl.*\|.*sh" — matches any command containing "sh" after a pipe
@@ -358,15 +345,7 @@ export class ConfigManager {
     };
     const approval = config.agent?.commandPolicy?.requireApproval;
     if (Array.isArray(approval)) {
-      const fixed = approval.map(p => badToGood[p] ?? p);
-      if (fixed.some((p, i) => p !== approval[i])) {
-        config.agent!.commandPolicy!.requireApproval = fixed;
-        dirty = true;
-      }
-    }
-
-    if (dirty) {
-      this.save(config);
+      config.agent!.commandPolicy.requireApproval = approval.map(p => badToGood[p] ?? p);
     }
     return config;
   }
