@@ -1,3 +1,4 @@
+import type { TimeBudget } from "../utils/time-budget.js";
 export interface Pattern {
   name: string;
   regex: string;
@@ -97,16 +98,19 @@ export class PatternEngine {
   }
 
   /**
-   * Scan text with line/column information
+   * Scan text with line/column information. A `budget` is checked before every
+   * pattern, because one minified line can hold megabytes.
    */
-  scanWithPosition(text: string): PatternMatch[] {
+  scanWithPosition(text: string, budget?: TimeBudget): PatternMatch[] {
     const matches: PatternMatch[] = [];
     const lines = text.split("\n");
 
     for (let lineNum = 0; lineNum < lines.length; lineNum++) {
       const line = lines[lineNum];
+      budget?.check();
 
       for (const pattern of this.patterns) {
+        if (line.length > 10_000) budget?.check();
         const regex = this.regexFor(pattern);
         let match;
 

@@ -3,6 +3,8 @@
  * Dependency-free — expects `git diff -U0 --no-color` output (zero context lines).
  */
 
+import { TimeBudget } from "./time-budget.js";
+
 export interface AddedDiffLine {
   /** Repo-relative path (forward slashes). */
   file: string;
@@ -42,10 +44,12 @@ export function normalizeDiffPath(raw: string): string {
  * and deletions (leading '-') are ignored. Modifications appear as `-` then `+`;
  * only the `+` side is returned.
  */
-export function parseUnifiedDiffAddedLines(patch: string): AddedDiffLine[] {
+export function parseUnifiedDiffAddedLines(patch: string, budget = new TimeBudget()): AddedDiffLine[] {
   const feed = createAddedLineParser();
   const results: AddedDiffLine[] = [];
+  let n = 0;
   for (const rawLine of patch.split(/\r?\n/)) {
+    if (n++ % 4096 === 0) budget.check();
     const added = feed(rawLine);
     if (added) results.push(added);
   }

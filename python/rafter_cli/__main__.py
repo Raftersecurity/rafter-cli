@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import copy
+import io
+import sys
 from typing import Any
 
 import typer
@@ -173,12 +175,21 @@ def _allow_agent_flag_at_any_depth(cmd: Any, template: Any = None) -> None:
             _allow_agent_flag_at_any_depth(sub, template)
 
 
+def _never_fail_to_print() -> None:
+    """Write UTF-8 to pipes and files, as the Node CLI does. On Windows they get
+    cp1252, which has no check mark, and printing one ended the command."""
+    for stream in (sys.stdout, sys.stderr):
+        if isinstance(stream, io.TextIOWrapper):
+            stream.reconfigure(encoding=None if stream.isatty() else "utf-8", errors="replace")
+
+
 def run() -> None:
     """Console-script entry point (see ``pyproject.toml``): the app, wrapped by
     the local usage counters. Builds the Click command tree once and patches it
     with the any-depth `-a` flag first, since `app()` would rebuild an unpatched
     tree itself.
     """
+    _never_fail_to_print()
     command = typer.main.get_command(app)
     _allow_agent_flag_at_any_depth(command)
     usage_counters.run_app(command)

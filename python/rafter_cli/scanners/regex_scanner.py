@@ -100,7 +100,7 @@ class RegexScanner:
     def scan_text(self, text: str) -> list[PatternMatch]:
         return self._engine.scan(text)
 
-    def scan_line(self, text: str, line_number: int) -> list[PatternMatch]:
+    def scan_line(self, text: str, line_number: int, budget=None) -> list[PatternMatch]:
         """Scan a single line at a known file line number (git diff + side)."""
         return [
             PatternMatch(
@@ -111,7 +111,7 @@ class RegexScanner:
                 redacted=m.redacted,
                 engines=m.engines,
             )
-            for m in self._engine.scan_with_position(text)
+            for m in self._engine.scan_with_position(text, budget)
         ]
 
     def redact(self, text: str) -> str:

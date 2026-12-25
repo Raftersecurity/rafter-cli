@@ -14,7 +14,7 @@ import sys
 import time
 
 import yaml
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -1830,6 +1830,57 @@ class EngineReport:
     used: str               # the engine whose findings are in this result
     degraded: bool          # betterleaks was wanted but did not contribute
     reason: str | None = None
+    # What scan.exclude_paths holds and hid, and the files the rules came from.
+    excluded: list = field(default_factory=list)
+    exclude_paths: list[str] = field(default_factory=list)
+    exclude_paths_file: str | None = None  # None when the global config sets them
+    ignore_file: str | None = None
+
+    def with_exclusions(self, scan_cfg) -> "EngineReport":
+        if scan_cfg is not None:
+            self.exclude_paths = list(scan_cfg.exclude_paths or [])
+            self.exclude_paths_file = scan_cfg.exclude_paths_file
+            self.ignore_file = scan_cfg.ignore_file
+        return self
+
+
+_EXCLUDE_PATHS = "scan.exclude_paths"
+_BASELINE = "baseline"
+
+
+def _hidden_by_source(suppressed: list, suppressions: list, report: EngineReport | None) -> list[dict]:
+    """For every source that hid something: how many findings, its file, and that file's state in git."""
+    from ..core.rule_files import rule_file_state
+
+    counts: dict[str, int] = {}
+    for s in suppressed:
+        counts[s.source] = counts.get(s.source, 0) + 1
+    out = []
+    for source, count in counts.items():
+        if source == _BASELINE:
+            # Never committed, so nobody else can see what it hides.
+            out.append({"source": source, "count": count, "file": str(_BASELINE_PATH), "state": "outside the repository"})
+            continue
+        if source == _EXCLUDE_PATHS:
+            file = report.exclude_paths_file if report else None
+        elif source == ".rafterignore":
+            base = next((s.base_dir for s in suppressions if s.source == source), None)
+            file = os.path.join(base, source) if base else None
+        else:
+            file = report.ignore_file if report else None
+        out.append({"source": source, "count": count, "file": file, "state": rule_file_state(file) if file else None})
+    return out
+
+
+def _uncounted_exclusion(report: EngineReport | None, context: str | None, hidden: list[dict]) -> dict | None:
+    """The ``scan.exclude_paths`` file when it is not committed and what it hides could not be counted."""
+    from ..core.rule_files import rule_file_state
+
+    file = report.exclude_paths_file if report else None
+    if not file or context or report.used != "patterns" or any(h["source"] == _EXCLUDE_PATHS for h in hidden):
+        return None
+    state = rule_file_state(file)
+    return {"source": _EXCLUDE_PATHS, "file": file, "state": state} if state else None
 
 
 def _build_engine_report(requested: str, resolved: str, select_reason: str | None = None) -> EngineReport:
@@ -2010,20 +2061,19 @@ def _run_git_added_line_scan(
     driver would replace the patch the scan reads (and run a command), so
     neither runs.
     """
-    from ..utils.git_diff import parse_unified_diff_added_lines
+    from ..utils.git_diff import decode_patch, parse_unified_diff_added_lines
     from ..scanners.git_diff_scan import scan_added_diff_lines
 
-    report = _diff_mode_report(engine_pref)
+    report = _diff_mode_report(engine_pref).with_exclusions(scan_cfg)
 
     try:
-        patch = subprocess.run(
-            ["git", "-c", "core.fsmonitor=false", "diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv",
+        patch = decode_patch(subprocess.run(
+            ["git", "-c", "core.fsmonitor=false", "diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--text",
              *diff_args],
             capture_output=True,
-            text=True,
             check=True,
             cwd=git_cwd,
-        ).stdout
+        ).stdout, "replace")
     except subprocess.CalledProcessError:
         print(not_repo_message, file=sys.stderr)
         raise typer.Exit(code=2)
@@ -2042,13 +2092,14 @@ def _run_git_added_line_scan(
         raise typer.Exit(code=0)
 
     try:
-        repo_root = subprocess.run(
-            ["git", "rev-parse", "--show-toplevel"],
-            capture_output=True,
-            text=True,
-            check=True,
-            cwd=git_cwd,
-        ).stdout.strip()
+        def rev_parse(arg: str) -> str:
+            return subprocess.run(
+                ["git", "rev-parse", arg], capture_output=True, text=True, check=True, cwd=git_cwd,
+            ).stdout.strip()
+
+        # A bare repository has commits to scan but no top level.
+        bare = rev_parse("--is-bare-repository") == "true"
+        repo_root = str(git_cwd or os.getcwd()) if bare else rev_parse("--show-toplevel")
     except subprocess.CalledProcessError:
         print(not_repo_message, file=sys.stderr)
         raise typer.Exit(code=2)
@@ -2062,8 +2113,8 @@ def _run_git_added_line_scan(
 
     all_results = scan_added_diff_lines(added, repo_root, custom_patterns)
     exclude = scan_cfg.exclude_paths if scan_cfg else None
-    all_results = _apply_exclude_paths(all_results, exclude, repo_root)
-    filtered = _apply_baseline(all_results, baseline_entries)
+    all_results = _apply_exclude_paths(all_results, exclude, repo_root, report.excluded)
+    filtered = _apply_baseline(all_results, baseline_entries, report.excluded)
     _output_scan_results(
         filtered, json_output, quiet, context_label, format=format, suppressions=suppressions, report=report, out=out
     )
@@ -2105,6 +2156,7 @@ def _apply_exclude_paths(
     results: list[ScanResult],
     exclude_paths: list[str] | None,
     scan_root: str,
+    hidden: list | None = None,
 ) -> list[ScanResult]:
     """Strip findings whose path matches any ``scan.exclude_paths`` entry.
 
@@ -2113,7 +2165,12 @@ def _apply_exclude_paths(
     rationale — both engines previously bypassed the policy on the
     happy-path, and the existing walker-level filter only matched
     directory NAMES, missing every multi-segment path users wrote.
+
+    What it hides is added to ``hidden``, so an empty result never looks clean
+    without saying why (sable-z5vd).
     """
+    from ..core.custom_patterns import SuppressedFinding
+
     if not exclude_paths:
         return results
     root = os.path.abspath(scan_root).replace("\\", "/")
@@ -2128,6 +2185,11 @@ def _apply_exclude_paths(
             rel = abs_p
         if not any(_path_matches_exclude_pattern(rel, pat) for pat in exclude_paths):
             kept.append(r)
+        elif hidden is not None:
+            hidden.extend(
+                SuppressedFinding(r.file, m.line, m.column, m.pattern.name, m.pattern.severity, None, _EXCLUDE_PATHS)
+                for m in r.matches
+            )
     return kept
 
 
@@ -2196,7 +2258,7 @@ def _scan_directory(
     else:
         results = run_patterns()
     # sable-yz0 — post-filter chokepoint. See _apply_exclude_paths docstring.
-    return _apply_exclude_paths(results, exclude, dir_path)
+    return _apply_exclude_paths(results, exclude, dir_path, report.excluded if report else None)
 
 
 def _write_json_output(text: str, out_path: str | None, quiet: bool) -> bool:
@@ -2238,6 +2300,24 @@ def _output_scan_results(
         print_stderr(fmt.warning(f"Could not read {len(read_errors)} file(s); results may be incomplete."))
 
     kept_results, suppressed = apply_suppressions(scan_results, suppressions)
+    suppressed = [*suppressed, *(report.excluded if report else [])]
+    hidden = _hidden_by_source(suppressed, suppressions, report)
+    # On stderr in every format, and under --quiet too: the git hooks use it, and
+    # a rule nobody else can see is hiding something.
+    for h in hidden:
+        if h["state"]:
+            name = os.path.basename(h["file"])
+            where = name if h["source"] == name else f"{h['source']} in {name}"
+            print_stderr(fmt.warning(f"{where} hides {h['count']} finding(s), and the file is {h['state']}"))
+    # The patterns engine does not open excluded directories, so a directory scan
+    # with it alone cannot tell whether an uncommitted entry hides something.
+    not_scanned = report.exclude_paths if report and report.used == "patterns" and not context else []
+    uncounted = _uncounted_exclusion(report, context, hidden)
+    if uncounted:
+        print_stderr(fmt.warning(
+            f"{_EXCLUDE_PATHS} in {os.path.basename(uncounted['file'])} leaves out paths that were not scanned, "
+            f"and the file is {uncounted['state']}"
+        ))
 
     # Exit code: findings dominate (1); otherwise an unreadable file is a scan
     # that could not complete cleanly (2); a clean, complete scan is 0.
@@ -2294,6 +2374,15 @@ def _output_scan_results(
         if suppressed:
             from dataclasses import asdict
             payload["_suppressed"] = [asdict(s) for s in suppressed]
+        uncommitted = [{k: h[k] for k in ("source", "file", "state")} for h in hidden if h["state"]]
+        if uncounted:
+            uncommitted.append(uncounted)
+        if uncommitted:
+            payload["_uncommitted_rules"] = uncommitted
+        if report is not None and report.exclude_paths:
+            payload["_exclude_paths"] = report.exclude_paths
+        if not_scanned:
+            payload["_not_scanned"] = not_scanned
         # Files that could not be read (sable-ilbx) — a reader can tell an empty
         # `results` from an incomplete scan.
         if read_errors:
@@ -2305,8 +2394,20 @@ def _output_scan_results(
             raise typer.Exit(code=scan_exit_code)
         return
 
-    if suppressed and not quiet:
-        print(f"({len(suppressed)} finding(s) hidden by .rafter.yml)", file=sys.stderr)
+    # Under --quiet too: a result with something hidden is not a plain all-clear.
+    for h in hidden:
+        where = h["source"]
+        if where == _EXCLUDE_PATHS:
+            where += f" in {os.path.basename(h['file']) if h['file'] else 'the global config'}"
+        print(f"({h['count']} finding(s) hidden by {where})", file=sys.stderr)
+    if not_scanned:
+        shown = ", ".join(not_scanned[:5])
+        more = f" and {len(not_scanned) - 5} more" if len(not_scanned) > 5 else ""
+        print(f"(not scanned, because {_EXCLUDE_PATHS} lists them: {shown}{more})", file=sys.stderr)
+    caveats = [f"{len(suppressed)} hidden by exclusions"] if suppressed else []
+    if not_scanned:
+        caveats.append("excluded paths not scanned")
+    caveat = f" ({', '.join(caveats)})" if caveats else ""
 
     if not kept_results:
         if read_errors:
@@ -2317,7 +2418,7 @@ def _output_scan_results(
                     rprint(f"  {re['file']} ({re['error']})")
                 rprint()
         elif not quiet:
-            msg = f"No secrets detected in {context}" if context else "No secrets detected"
+            msg = f"No secrets detected{f' in {context}' if context else ''}{caveat}"
             rprint(f"\n{fmt.success(msg)}")
             rprint("This covers secrets only — it is not a code security review.\n")
         if exit_on_findings:
@@ -2658,7 +2759,7 @@ def scan(
 
     scan_start = time.monotonic()
     eng, select_reason = _select_engine(engine, quiet, auto_update_enabled)
-    report = _build_engine_report(engine, eng, select_reason)
+    report = _build_engine_report(engine, eng, select_reason).with_exclusions(scan_cfg)
 
     if os.path.isdir(resolved_path):
         if not quiet:
@@ -2670,7 +2771,7 @@ def scan(
         results = _scan_file(resolved_path, eng, custom_patterns, report=report)
 
     count_scan(report, time.monotonic() - scan_start)
-    filtered = _apply_baseline(results, baseline_entries)
+    filtered = _apply_baseline(results, baseline_entries, report.excluded)
     _output_scan_results(filtered, json_output, quiet, format=format, suppressions=suppressions, report=report)
 
 
@@ -2941,23 +3042,22 @@ def exec_cmd(
             rev = None
         # Outside a git repo there is nothing staged to scan.
         if rev is not None and rev.returncode == 0:
-            from ..utils.git_diff import parse_unified_diff_added_lines
+            from ..utils.git_diff import decode_patch, parse_unified_diff_added_lines
             from ..scanners.git_diff_scan import scan_added_diff_lines
 
-            # surrogateescape: a non-UTF-8 diff is still scanned, not a crash.
             diff = subprocess.run(
-                ["git", "-c", "core.fsmonitor=false", "diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv",
+                ["git", "-c", "core.fsmonitor=false", "diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--text",
                  "--cached", "--diff-filter=ACMRT"],
-                capture_output=True, text=True, encoding="utf-8", errors="surrogateescape",
+                capture_output=True,
             )
             if diff.returncode != 0:
                 # A scan that could not run is a scan error (exit 2), never a pass.
-                detail = diff.stderr.strip() or f"git diff exited {diff.returncode}"
+                detail = decode_patch(diff.stderr, "replace").strip() or f"git diff exited {diff.returncode}"
                 print(f"Error: secret scan could not run ({detail}); command blocked", file=sys.stderr)
                 interceptor.log_evaluation(evaluation, "blocked")
                 raise typer.Exit(code=2)
             if diff.stdout.strip():
-                added = parse_unified_diff_added_lines(diff.stdout)
+                added = parse_unified_diff_added_lines(decode_patch(diff.stdout))
                 results = scan_added_diff_lines(added, rev.stdout.strip())
                 total = sum(len(r.matches) for r in results)
                 if results:
@@ -3035,29 +3135,130 @@ def install_hook(
         _install_local_hook(hook_name, quiet=quiet)
 
 
+def _shell_quote(p: str, plat: str | None = None) -> str:
+    """Single-quoted for the hook's bash, with forward slashes on Windows (Git Bash reads ``C:/...``)."""
+    # A line of the hook cannot hold a newline; without the path, the hook uses PATH.
+    if not p or re.search(r"[\r\n]", p):
+        return ""
+    value = p.replace("\\", "/") if (plat or sys.platform) == "win32" else p
+    return "'" + value.replace("'", "'\\''") + "'"
+
+
+def _stored_paths() -> dict[str, str]:
+    """How the hook starts this rafter without PATH.
+
+    git runs hooks from editors, GUIs and cron with a short PATH. The console
+    script is run with this interpreter, never ``-m rafter_cli``: that would
+    import from the repository being committed to. On Windows the script is an
+    .exe and runs by itself.
+    """
+    import sysconfig
+
+    name = "rafter.exe" if sys.platform == "win32" else "rafter"
+    candidates = [Path(sys.executable).parent / name, Path(sysconfig.get_path("scripts")) / name]
+    if Path(sys.argv[0]).name == name:
+        candidates.insert(0, Path(os.path.abspath(sys.argv[0])))
+    entry = next((str(c) for c in candidates if c.is_file()), "")
+    if not entry:
+        return {"RAFTER_RUNTIME": "", "RAFTER_RUNTIME_2": "", "RAFTER_ENTRY": ""}
+    if sys.platform == "win32":
+        return {"RAFTER_RUNTIME": entry, "RAFTER_RUNTIME_2": "", "RAFTER_ENTRY": ""}
+    return {"RAFTER_RUNTIME": sys.executable, "RAFTER_RUNTIME_2": "", "RAFTER_ENTRY": entry}
+
+
+_STORED_PATH = re.compile(r"^(RAFTER_RUNTIME|RAFTER_RUNTIME_2|RAFTER_ENTRY)=.*$", re.MULTILINE)
+
+
+def _render_hook(template: str, paths: dict[str, str], plat: str | None = None) -> str:
+    return _STORED_PATH.sub(lambda m: f"{m[1]}={_shell_quote(paths[m[1]], plat)}", template)
+
+
+def _write_hook(hook_path: Path, content: str) -> None:
+    # Bytes, so Windows does not write CRLF: bash cannot run "#!/bin/bash\r".
+    hook_path.write_bytes(content.encode("utf-8"))
+    hook_path.chmod(hook_path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+
+
+def _is_unmodified_hook(existing: str, template: str, hook_name: str) -> bool:
+    """Is this one of our hooks with nothing changed but the stored paths?"""
+    from .install_files import is_shipped
+
+    blank = _STORED_PATH.sub(r"\1=", existing.replace("\r\n", "\n"))
+    return blank == template or is_shipped(f"{hook_name}-hook.sh", blank.encode("utf-8"))
+
+
+def _git_path(*args: str) -> Path:
+    out = subprocess.run(["git", "rev-parse", *args], capture_output=True, text=True, check=True).stdout
+    return Path(os.path.abspath(out.strip()))
+
+
+def _warn_if_hooks_path_elsewhere(hooks_dir: Path, hook_name: str) -> None:
+    """core.hooksPath (husky sets it, and ``install-hook --global``) makes git ignore .git/hooks."""
+    try:
+        active = _git_path("--git-path", "hooks")
+    except subprocess.CalledProcessError:
+        return
+    if active.resolve() == hooks_dir.resolve():
+        return
+    if active.resolve() == (Path.home() / ".rafter" / "git-hooks").resolve() and (active / hook_name).exists():
+        return
+    where = f".husky/{hook_name}" if ".husky" in active.parts else active / hook_name
+    # Runs the hook just installed, so it works without rafter on PATH, and does
+    # nothing for people who share the file but have not installed the hook.
+    command = f'h="$(git rev-parse --git-common-dir)/hooks/{hook_name}"; [ ! -x "$h" ] || "$h" "$@"'
+    print(
+        fmt.warning(f"git runs this repository's hooks from {active} (core.hooksPath), so this hook will not run"),
+        file=sys.stderr,
+    )
+    print(f"   Add this line to {where}: {command}", file=sys.stderr)
+
+
 def _install_local_hook(hook_name: str = "pre-commit", quiet: bool = False) -> None:
     """Install hook for the current repository."""
     try:
-        git_dir = subprocess.run(
-            ["git", "rev-parse", "--git-dir"],
-            capture_output=True, text=True, check=True,
-        ).stdout.strip()
+        # Linked worktrees share the main repository's hooks.
+        hooks_dir = _git_path("--git-common-dir") / "hooks"
     except subprocess.CalledProcessError:
         rprint(fmt.error("Not in a git repository"), file=sys.stderr)
         print("   Run this command from inside a git repository", file=sys.stderr)
         raise typer.Exit(code=1)
 
-    hooks_dir = Path(git_dir).resolve() / "hooks"
     hook_path = hooks_dir / hook_name
 
     hooks_dir.mkdir(parents=True, exist_ok=True)
 
+    template = _get_hook_template(hook_name)
+    hook_content = _render_hook(template, _stored_paths())
+
     if hook_path.exists():
-        existing = hook_path.read_text(encoding="utf-8")
+        existing = hook_path.read_bytes().decode("utf-8", errors="replace")
         marker = f"Rafter Security Pre-{'Push' if hook_name == 'pre-push' else 'Commit'} Hook"
         if marker in existing:
-            if not quiet:
+            unmodified = _is_unmodified_hook(existing, template, hook_name)
+            if unmodified and existing != hook_content:
+                import time
+
+                # The stored paths may have been set by hand, so they are not lost.
+                def stored(text: str) -> list[str]:
+                    return [m[0] for m in _STORED_PATH.finditer(text.replace("\r\n", "\n")) if not m[0].endswith("=")]
+
+                backup = None
+                if stored(existing) and stored(existing) != stored(hook_content):
+                    backup = hook_path.with_name(f"{hook_name}.backup-{int(time.time() * 1000)}")
+                    backup.write_bytes(hook_path.read_bytes())
+                _write_hook(hook_path, hook_content)
+                if not quiet:
+                    rprint(fmt.success(f"Updated Rafter {hook_name} hook"))
+                    if backup:
+                        print(f"   Its stored paths changed. The previous hook is saved as {backup.name}")
+            elif not quiet:
                 rprint(fmt.success(f"Rafter {hook_name} hook already installed"))
+                if not unmodified:
+                    print(
+                        "   It was changed by hand, so it was not updated. For the current version, "
+                        f"delete {hook_path} and run this again."
+                    )
+            _warn_if_hooks_path_elsewhere(hooks_dir, hook_name)
             return
         import time
         backup_path = hook_path.with_name(f"{hook_name}.backup-{int(time.time() * 1000)}")
@@ -3065,9 +3266,8 @@ def _install_local_hook(hook_name: str = "pre-commit", quiet: bool = False) -> N
         if not quiet:
             rprint(fmt.info(f"Backed up existing hook to: {backup_path.name}"))
 
-    hook_content = _get_hook_template(hook_name)
-    hook_path.write_text(hook_content, encoding="utf-8")
-    hook_path.chmod(hook_path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    _write_hook(hook_path, hook_content)
+    _warn_if_hooks_path_elsewhere(hooks_dir, hook_name)
 
     if quiet:
         return
@@ -3095,9 +3295,7 @@ def _install_global_hook(hook_name: str = "pre-commit", quiet: bool = False) -> 
 
     global_hooks_dir.mkdir(parents=True, exist_ok=True)
 
-    hook_content = _get_hook_template(hook_name)
-    hook_path.write_text(hook_content, encoding="utf-8")
-    hook_path.chmod(hook_path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    _write_hook(hook_path, _render_hook(_get_hook_template(hook_name), _stored_paths()))
 
     try:
         subprocess.run(
@@ -4431,20 +4629,24 @@ def _load_baseline_entries() -> list[dict]:
     return _load_baseline().get("entries", [])
 
 
-def _apply_baseline(results: list[ScanResult], entries: list[dict]) -> list[ScanResult]:
+def _apply_baseline(results: list[ScanResult], entries: list[dict], hidden: list | None = None) -> list[ScanResult]:
+    from ..core.custom_patterns import SuppressedFinding
+
     if not entries:
         return results
     filtered = []
     for r in results:
-        kept = [
-            m for m in r.matches
+        kept = []
+        for m in r.matches:
             if not any(
                 e["file"] == r.file
                 and e["pattern"] == m.pattern.name
                 and (e.get("line") is None or e.get("line") == m.line)
                 for e in entries
-            )
-        ]
+            ):
+                kept.append(m)
+            elif hidden is not None:
+                hidden.append(SuppressedFinding(r.file, m.line, m.column, m.pattern.name, m.pattern.severity, None, _BASELINE))
         if kept:
             filtered.append(ScanResult(file=r.file, matches=kept))
         elif r.read_error:

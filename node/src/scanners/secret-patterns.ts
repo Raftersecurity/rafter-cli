@@ -63,7 +63,7 @@ export const DEFAULT_SECRET_PATTERNS: Pattern[] = [
   },
   {
     name: "Google OAuth",
-    regex: "[0-9]+-[0-9A-Za-z_]{32}\\.apps\\.googleusercontent\\.com",
+    regex: "(?<![0-9])[0-9]+-[0-9A-Za-z_]{32}\\.apps\\.googleusercontent\\.com",
     severity: "critical",
     description: "Google OAuth Client ID detected"
   },
@@ -145,13 +145,13 @@ export const DEFAULT_SECRET_PATTERNS: Pattern[] = [
   // Generic patterns
   {
     name: "Generic API Key",
-    regex: "(?i)(?<![a-zA-Z0-9_])(api[_-]?key|apikey)[\\s]*[:=][\\s]*['\"](?=[0-9a-zA-Z\\-_]*[0-9])[0-9a-zA-Z\\-_]{16,256}['\"]",
+    regex: "(?i)(?<![a-zA-Z0-9_])(api[_-]?key|apikey)[\\s]{0,64}[:=][\\s]{0,64}['\"](?=[0-9a-zA-Z\\-_]*[0-9])[0-9a-zA-Z\\-_]{16,256}['\"]",
     severity: "high",
     description: "Generic API key pattern detected"
   },
   {
     name: "Generic Secret",
-    regex: "(?i)(?<![a-zA-Z0-9_])(secret|password|passwd|pwd)[\\s]*[:=][\\s]*['\"](?=[^\\s'\"]*[0-9])(?=[^\\s'\"]*[a-zA-Z])[0-9a-zA-Z\\-_!@#$%^&*()]{12,256}['\"]",
+    regex: "(?i)(?<![a-zA-Z0-9_])(secret|password|passwd|pwd)[\\s]{0,64}[:=][\\s]{0,64}['\"](?=[^\\s'\"]*[0-9])(?=[^\\s'\"]*[a-zA-Z])[0-9a-zA-Z\\-_!@#$%^&*()]{12,256}['\"]",
     severity: "high",
     description: "Generic secret pattern detected"
   },
@@ -163,7 +163,7 @@ export const DEFAULT_SECRET_PATTERNS: Pattern[] = [
   },
   {
     name: "Bearer Token",
-    regex: "(?i)bearer[\\s]+(?=[a-zA-Z0-9\\-_\\.=]*[0-9])(?=[a-zA-Z0-9\\-_\\.=]*[a-zA-Z])[a-zA-Z0-9\\-_\\.=]{20,512}",
+    regex: "(?i)bearer[\\s]{1,64}(?=[a-zA-Z0-9\\-_\\.=]*[0-9])(?=[a-zA-Z0-9\\-_\\.=]*[a-zA-Z])[a-zA-Z0-9\\-_\\.=]{20,512}",
     severity: "high",
     description: "Bearer token detected"
   },
@@ -171,7 +171,7 @@ export const DEFAULT_SECRET_PATTERNS: Pattern[] = [
   // Database connection strings
   {
     name: "Database Connection String",
-    regex: "(?i)(postgres|mysql|mongodb)://[^\\s:@]+:[^\\s@]+@[^\\s]+",
+    regex: "(?i)(postgres|mysql|mongodb)://[^\\s:@]{1,256}:[^\\s@]{1,512}@[^\\s]+",
     severity: "critical",
     description: "Database connection string with credentials detected"
   },

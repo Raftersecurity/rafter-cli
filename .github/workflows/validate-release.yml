@@ -159,3 +159,54 @@ jobs:
           test -f "$TMPDIR/.git/hooks/pre-commit" \
             || (echo "FAIL: pre-commit hook not installed" && exit 1)
           echo "OK: pre-commit hook installed end-to-end"
+
+  # git runs hooks from editors and GUIs with a short PATH, and on Windows the
+  # hook runs in Git Bash with C:\ paths. Neither is covered by the Linux jobs.
+  git-hooks-windows:
+    if: github.event_name == 'pull_request'
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # The published packages are built on Linux, so their hooks have LF endings.
+      - name: Keep LF line endings
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Git hooks and agent hook from the npm package
+        run: |
+          DIR="$(cygpath "$RUNNER_TEMP")/npm dir"
+          mkdir -p "$DIR"
+          cp "$(command -v node)" "$DIR/node.exe"
+          (cd node && corepack enable && corepack prepare pnpm@10 --activate \
+            && pnpm install --frozen-lockfile && pnpm run build && npm pack --pack-destination "$RUNNER_TEMP")
+          npm install --prefix "$DIR" "$(cygpath -m "$RUNNER_TEMP")"/rafter-security-cli-*.tgz
+          FAILED=0
+          for test in git-hooks agent-hook; do
+            scripts/test-$test.sh "$DIR/node.exe" \
+              "$(cygpath -m "$DIR")/node_modules/@rafter-security/cli/dist/index.js" || FAILED=1
+          done
+          exit $FAILED
+
+      - name: Git hooks and agent hook from the Python package
+        if: ${{ !cancelled() }}
+        run: |
+          VENV="$(cygpath "$RUNNER_TEMP")/py dir"
+          python -m venv "$(cygpath -w "$VENV")"
+          "$VENV/Scripts/python.exe" -m pip install ./python
+          FAILED=0
+          for test in git-hooks agent-hook; do
+            scripts/test-$test.sh "$VENV/Scripts/rafter.exe" || FAILED=1
+          done
+          exit $FAILED
