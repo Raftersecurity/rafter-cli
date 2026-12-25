@@ -24,6 +24,11 @@ def test_the_hook_reads_every_command(text, encoding):
     assert b'"deny"' in r.stdout, r
 
 
+def test_the_hooks_read_input_with_a_byte_order_mark():
+    raw = json.dumps({"tool_name": "Bash", "tool_input": {"command": RISKY}}).encode("utf-8-sig")
+    assert b'"deny"' in _rafter("hook", "pretool", stdin=raw).stdout
+
+
 def test_the_post_hook_redacts_after_text_that_is_not_ascii():
     key = "AKIA" + "Z7Q2M4X9" + "K3L8WPRT"
     raw = json.dumps({"tool_name": "Bash", "tool_response": {"output": f"Á aws = {key}"}}, ensure_ascii=False).encode()

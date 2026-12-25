@@ -110,7 +110,8 @@ def _read_stdin() -> str:
             # Agents send UTF-8, whatever the locale says: on Windows text mode reads
             # cp1252, and an input it cannot read must not end as an empty one.
             raw = getattr(sys.stdin, "buffer", None)
-            result[0] = sys.stdin.read() if raw is None else raw.read().decode("utf-8", "replace")
+            # -sig: some Windows tools start UTF-8 with a byte order mark, which JSON refuses.
+            result[0] = sys.stdin.read() if raw is None else raw.read().decode("utf-8-sig", "replace")
         except Exception:
             pass
     # daemon=True: if stdin never closes, the abandoned reader thread does not

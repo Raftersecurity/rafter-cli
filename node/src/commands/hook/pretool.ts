@@ -911,7 +911,8 @@ function readStdin(): Promise<string> {
       // process can exit once the decision is written (was a hard hang on the
       // timeout path: output emitted at 5s but the process never exited).
       process.stdin.pause();
-      resolve(data);
+      // Some Windows tools start UTF-8 with a byte order mark, which JSON.parse refuses.
+      resolve(data.replace(/^\uFEFF/, ""));
     };
     const timeout = setTimeout(finish, stdinTimeoutMs());
     process.stdin.setEncoding("utf-8");

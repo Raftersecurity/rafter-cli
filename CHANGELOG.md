@@ -22,7 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The PreToolUse hook scans what a command could commit before it runs: the files it stages itself, or every change it could commit when the hook cannot fully read the command. A refusal then says how to pass. Both Node and Python.
 - Scans of git changes read more files and lines as text. Both Node and Python.
 - The git pre-push hook, on a push to a URL, does not scan again what a remote with that URL already has. Both Node and Python.
-- Python: the hooks read their input as UTF-8 on every system.
+- The agent hooks read UTF-8 input with a byte order mark, and the Python CLI reads UTF-8 whatever the system's encoding.
 - The PreToolUse hook answers within 5 seconds on any input: what it could not check in time needs approval. Both Node and Python.
 
 ### Fixed
