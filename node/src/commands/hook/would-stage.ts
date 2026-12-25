@@ -195,8 +195,11 @@ const GIT_WORD = /(?:^|[^\w./@:-]|\s-O)(?:[\w.~/-]+\/)?git(?![\w.:@=/-])((?:\s+-
 /** An alias the command sets itself: git does not know it yet. */
 const ALIAS_SET = /\balias\./i;
 const SUBMODULE_COMMANDS = /\bsubmodule\b.*\bforeach\b/s;
-/** A program whose name only the shell knows. */
-const UNKNOWN_PROGRAM = /(?:^|[\n;&|({!`]\s*|\b(?:then|do|else|sudo|env|exec|command|xargs)\s+)(?:["']?\$[\w{(]|`|eval\b)/;
+/**
+ * A program whose name only the shell knows. Only horizontal space follows a separator:
+ * a newline is a separator itself, so a run of newlines is not rescanned from each one.
+ */
+export const UNKNOWN_PROGRAM = /(?:^|[\n;&|({!`][^\S\n]*|\b(?:then|do|else|sudo|env|exec|command|xargs)\s+)(?:["']?\$[\w{(]|`|eval\b)/;
 
 /**
  * Every word of a git call. An option's value can hold spaces, as in
@@ -207,7 +210,8 @@ function wordsOfCall(command: string, bare: string, call: RegExpMatchArray): str
   const rest = bare.slice(call.index! + 1);
   return (SEPARATOR_IN_VALUE.test(command) ? rest : rest.split(/[\n;&|]/, 1)[0]).split(/[\s()`;&|]+/);
 }
-const SEPARATOR_IN_VALUE = /\s-[cC]\s+[^\s"'`$]*(?:["'][^"']*[\n;&|]|["']?[^\s"']*(?:\$\(|`))/;
+/** Each run stops at the first character that decides the match, so no run is rescanned from each of its positions. */
+export const SEPARATOR_IN_VALUE = /\s-[cC]\s+(?:[^\s"'`$]*["'][^"'\n;&|]*[\n;&|]|(?:[^\s"'`$]*["'])?(?:[^\s"'`$]|\$(?!\())*(?:\$\(|`))/;
 
 /** Could anything in `command` commit? `bare` is the command without its quotes. */
 function couldCommit(command: string, bare: string, cwd: string, depth = 0): boolean {

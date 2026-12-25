@@ -183,11 +183,16 @@ _GIT_WORD = re.compile(
 # An alias the command sets itself: git does not know it yet.
 _ALIAS_SET = re.compile(r"\balias\.", re.IGNORECASE)
 _SUBMODULE_COMMANDS = re.compile(r"\bsubmodule\b.*\bforeach\b", re.DOTALL)
+# Only horizontal space follows a separator: a newline is a separator itself, so a
+# run of newlines is not rescanned from each one.
 _UNKNOWN_PROGRAM = re.compile(
-    r"""(?:^|[\n;&|({!`]\s*|\b(?:then|do|else|sudo|env|exec|command|xargs)\s+)(?:["']?\$[\w{(]|`|eval\b)""", re.ASCII)
+    r"""(?:^|[\n;&|({!`][^\S\n]*|\b(?:then|do|else|sudo|env|exec|command|xargs)\s+)(?:["']?\$[\w{(]|`|eval\b)""", re.ASCII)
 
 
-_SEPARATOR_IN_VALUE = re.compile(r"""\s-[cC]\s+[^\s"'`$]*(?:["'][^"']*[\n;&|]|["']?[^\s"']*(?:\$\(|`))""")
+# Each run stops at the first character that decides the match, so no run is
+# rescanned from each of its positions.
+_SEPARATOR_IN_VALUE = re.compile(
+    r"""\s-[cC]\s+(?:[^\s"'`$]*["'][^"'\n;&|]*[\n;&|]|(?:[^\s"'`$]*["'])?(?:[^\s"'`$]|\$(?!\())*(?:\$\(|`))""")
 
 
 def _words_of_call(command: str, bare: str, call: re.Match) -> list[str]:

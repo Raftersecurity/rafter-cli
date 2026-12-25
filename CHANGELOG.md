@@ -16,6 +16,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Scans of git changes read file paths the same way whatever `diff.noprefix` or `diff.mnemonicPrefix` say, and read names with accents, quotes or tabs as they are, so exclusions match them. Both Node and Python.
 - The PreToolUse hook's time limit also covers the files a merge wrote and tag messages. Both Node and Python.
 
+### Fixed
+
+- The PreToolUse hook reads a long command that could commit in time linear in its length. Both Node and Python.
+
 ## [0.13.2] - 2026-12-25
 
 ### Changed
