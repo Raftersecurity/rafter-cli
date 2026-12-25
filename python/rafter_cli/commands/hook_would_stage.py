@@ -310,7 +310,9 @@ def commit_plan(command: str, cwd: str) -> dict:
         return plain
     # Commas and brackets too: run(["git", "commit"]) in a script on the command line.
     bare = re.sub(r"[,\[\]]", " ", re.sub(r"[\"'\\]", "", command.replace("\\\n", " ")))
-    if not _could_commit(command, bare, cwd):
+    segments = _read_plain(command)
+    only_echo = segments is not None and all(words[0] == "echo" for words, _ in segments)
+    if only_echo or not _could_commit(command, bare, cwd):
         return {"steps": [], "staged": [], "unknown_dir": False, "wide": False}
     dirs, unknown = _named_dirs(command, cwd)
     roots = list(dict.fromkeys(t for t in map(_top_level, dirs) if t is not None))

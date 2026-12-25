@@ -303,7 +303,8 @@ export function commitPlan(command: string, cwd: string): CommitPlan {
   if (plain) return plain;
   // Commas and brackets too: run(["git", "commit"]) in a script on the command line.
   const bare = command.replace(/\\\n/g, " ").replace(/["'\\]/g, "").replace(/[,[\]]/g, " ");
-  if (!couldCommit(command, bare, cwd)) return { steps: [], staged: [], unknownDir: false, wide: false };
+  const onlyEcho = readPlain(command)?.every(({ words }) => words[0] === "echo");
+  if (onlyEcho || !couldCommit(command, bare, cwd)) return { steps: [], staged: [], unknownDir: false, wide: false };
   const named = namedDirs(command, cwd);
   const dirs = named.dirs;
   let unknown = named.unknown;

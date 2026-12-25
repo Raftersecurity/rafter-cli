@@ -60,5 +60,8 @@
   {"key": "tracked.txt", "cmd": "git config alias.ci 'commit -a' && git ci -qm m", "deny": true},
   {"key": "sub/new.txt", "cmd": "cd ./sub && git add -A && git commit -m x", "deny": true},
   {"key": "new.txt", "cmd": "cd ./sub && git add -A . && git commit --allow-empty -m x", "deny": false},
-  {"key": "new.txt", "cmd": "git status --short; git add tracked.txt && git commit --allow-empty -m \"new.txt\"\ngit log --oneline -1", "deny": false}
+  {"key": "new.txt", "cmd": "git status --short; git add tracked.txt && git commit --allow-empty -m \"new.txt\"\ngit log --oneline -1", "deny": false},
+  {"key": "tracked.txt", "cmd": "echo \"now git commit -am x\"; echo done", "deny": false},
+  {"key": "tracked.txt", "cmd": "echo x && git commit -am x", "deny": true},
+  {"key": "tracked.txt", "cmd": "echo \"$(git commit -am x)\"", "deny": true}
 ]
