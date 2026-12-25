@@ -53,6 +53,26 @@ def test_deny_exactly_when_git_would_commit_the_key(repo, row):
         assert row["key"] in out
 
 
+def test_an_alias_is_followed_and_an_unknown_directory_asked_about(repo):
+    _git(repo, "config", "alias.everything", "add -A")
+    _git(repo, "config", "alias.snap", "!git add -A && git commit -m")
+    (repo / "new.txt").write_text(f"k = {KEY}\n")
+    assert "new.txt" in _hook(repo, "git everything && git commit -m x")
+    assert "new.txt" in _hook(repo, "git snap x")
+    (repo / "new.txt").unlink()
+    assert "deny" not in _hook(repo, "git snap x")
+    out = _hook(repo, 'cd "$(cat where)" && git commit -m x')
+    assert '"deny"' in out and "Write the directory out" in out
+
+
+def test_a_refusal_says_how_to_pass_when_more_was_scanned_than_needed(repo):
+    (repo / "new.txt").write_text(f"k = {KEY}\n")
+    how = "To pass: stage and commit in one plain command of its own"
+    assert how in _hook(repo, "f=tracked.txt; git add $f; git commit -m x")
+    assert how not in _hook(repo, "git add -A && git commit -m x")
+    assert "deny" not in _hook(repo, "git add tracked.txt && git commit --allow-empty -m x")
+
+
 def test_index_and_object_store_are_left_alone(repo):
     (repo / "new.txt").write_text("hello\n")
     # Same content, new timestamp: git diff would rewrite the index for this.

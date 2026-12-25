@@ -340,6 +340,9 @@ _GIT_CALL = (
 )
 
 # What each git scan reads, for its deny reasons.
+# For a command the hook cannot fully read, so it scans more than the command may need.
+_HOW_TO_PASS = "\nTo pass: stage and commit in one plain command of its own, such as git add <files> && git commit -m <message>."
+
 _GIT_SCAN_KINDS = {
     "staged": {"subject": "staged diff", "files": "staged file(s)", "verb": "commit", "cli": "rafter secrets --staged"},
     "to_stage": {"subject": "files this command commits", "files": "file(s) this command would commit", "verb": "commit", "cli": "git add <files> && rafter secrets --staged"},
@@ -654,10 +657,17 @@ def _evaluate_bash(command: str, control=None, cwd: str | None = None) -> dict:
     # sends, in each repo the command runs git in. Gated by secret_scan so the
     # git-commit secret check survives command_policy being disabled on its own.
     scans = []
+    unknown_dir = False
+    how_to_pass = ""
     if control.secret_scan_enabled:
-        from .hook_would_stage import stage_step_patch, stage_steps
+        from .hook_would_stage import commit_plan, stage_step_patch
 
-        for step in stage_steps(command, cwd or os.getcwd()):
+        plan = commit_plan(command, cwd or os.getcwd())
+        unknown_dir = plan["unknown_dir"]
+        how_to_pass = _HOW_TO_PASS if plan["wide"] else ""
+        for d in plan["staged"]:
+            scans.append(("staged", lambda d=d: _scan_staged_files(d)))
+        for step in plan["steps"]:
             scans.append(("to_stage", lambda s=step: _scan_patch("to_stage", lambda: stage_step_patch(s, _scan_budget), s["dir"], s["git_opts"])))
         for t in _git_targets(command, cwd or os.getcwd()):
             scans.append(("staged", lambda t=t: _scan_staged_files(t["dir"], t["git_opts"])))
@@ -673,7 +683,7 @@ def _evaluate_bash(command: str, control=None, cwd: str | None = None) -> dict:
             return {
                 "decision": "deny",
                 "reason": f"Rafter: secret scan of the {what['subject']} could not run ({result['scan_error']}); "
-                f"{what['verb']} blocked rather than allowed unscanned. Run '{what['cli']}' to investigate.",
+                f"{what['verb']} blocked rather than allowed unscanned. Run '{what['cli']}' to investigate.{how_to_pass}",
                 "risk": risk,
             }
         if result["secrets_found"]:
@@ -688,7 +698,7 @@ def _evaluate_bash(command: str, control=None, cwd: str | None = None) -> dict:
                 audit.log_secret_detected(rel, ", ".join(names), "blocked")
             return {
                 "decision": "deny",
-                "reason": _format_staged_secret_reason(result),
+                "reason": _format_staged_secret_reason(result) + (how_to_pass if kind == "to_stage" else ""),
                 "risk": risk,
             }
         if result.get("unfinished"):
@@ -700,9 +710,19 @@ def _evaluate_bash(command: str, control=None, cwd: str | None = None) -> dict:
                 "approval": True,
                 "reason": f"Rafter: not fully scanned for secrets. The {what['subject']} are too large to scan in the "
                 f"{_scan_budget_ms() / 1000:g} seconds the hook has. Nothing was found in the part that was scanned. "
-                f"Run '{what['cli']}' to scan everything, or {what['verb']} in smaller parts.",
+                f"Run '{what['cli']}' to scan everything, or {what['verb']} in smaller parts.{how_to_pass}",
                 "risk": risk,
             }
+
+    if unknown_dir:
+        audit.log_command_intercepted(command, False, "blocked", "cannot tell which repository this command commits in")
+        return {
+            "decision": "deny",
+            "approval": True,
+            "reason": "Rafter: not scanned for secrets. This command changes to a directory only the shell can work out, "
+            f"and may commit there. Write the directory out.{_HOW_TO_PASS}",
+            "risk": risk,
+        }
 
     audit.log_command_intercepted(command, True, "allowed")
     return {"decision": "allow", "risk": risk}

@@ -14,7 +14,7 @@ import { runHookAutoUpdate } from "../agent/auto-update.js";
 import { scanAddedDiffLines } from "../../scanners/git-diff-scan.js";
 import { parseUnifiedDiffAddedLines, gitDiffMaxBuffer } from "../../utils/git-diff.js";
 import { atMost, TimeBudget, TimeUp } from "../../utils/time-budget.js";
-import { stageStepPatch, stageSteps } from "./would-stage.js";
+import { commitPlan, stageStepPatch } from "./would-stage.js";
 import type { ScanIgnoreRule } from "../../core/config-schema.js";
 import { execFileSync, ExecSyncOptionsWithStringEncoding } from "child_process";
 import fs from "fs";
@@ -406,8 +406,14 @@ function evaluateBash(command: string, control: HookControl, cwd: string = proce
   // secretScan so the git-commit secret check survives `commandPolicy` being
   // disabled on its own.
   const scans: Array<[StagedScanResult["kind"], () => StagedScanResult]> = [];
+  let unknownDir = false;
+  let howToPass = "";
   if (control.secretScanEnabled) {
-    for (const step of stageSteps(command, cwd)) {
+    const plan = commitPlan(command, cwd);
+    unknownDir = plan.unknownDir;
+    if (plan.wide) howToPass = HOW_TO_PASS;
+    for (const dir of plan.staged) scans.push(["staged", () => scanStagedFiles(dir)]);
+    for (const step of plan.steps) {
       scans.push(["toStage", () => scanPatch(step.dir, "toStage", () => stageStepPatch(step, scanBudget), step.gitOpts)]);
     }
     for (const t of gitTargets(command, cwd)) {
@@ -423,7 +429,7 @@ function evaluateBash(command: string, control: HookControl, cwd: string = proce
       return {
         decision: "deny",
         reason: `Rafter: secret scan of the ${what.subject} could not run (${scanResult.scanError}); ` +
-          `${what.verb} blocked rather than allowed unscanned. Run '${what.cli}' to investigate.`,
+          `${what.verb} blocked rather than allowed unscanned. Run '${what.cli}' to investigate.${howToPass}`,
         risk,
       };
     }
@@ -436,7 +442,7 @@ function evaluateBash(command: string, control: HookControl, cwd: string = proce
       }
       return {
         decision: "deny",
-        reason: formatStagedSecretReason(scanResult),
+        reason: formatStagedSecretReason(scanResult) + (kind === "toStage" ? howToPass : ""),
         risk,
       };
     }
@@ -447,10 +453,21 @@ function evaluateBash(command: string, control: HookControl, cwd: string = proce
         approval: true,
         reason: `Rafter: not fully scanned for secrets. The ${what.subject} are too large to scan in the ` +
           `${SCAN_BUDGET_MS / 1000} seconds the hook has. Nothing was found in the part that was scanned. ` +
-          `Run '${what.cli}' to scan everything, or ${what.verb} in smaller parts.`,
+          `Run '${what.cli}' to scan everything, or ${what.verb} in smaller parts.${howToPass}`,
         risk,
       };
     }
+  }
+
+  if (unknownDir) {
+    audit.logCommandIntercepted(command, false, "blocked", "cannot tell which repository this command commits in");
+    return {
+      decision: "deny",
+      approval: true,
+      reason: "Rafter: not scanned for secrets. This command changes to a directory only the shell can work out, " +
+        `and may commit there. Write the directory out.${HOW_TO_PASS}`,
+      risk,
+    };
   }
 
   audit.logCommandIntercepted(command, true, "allowed");
@@ -589,6 +606,9 @@ const SCAN_BUDGET_MS = (() => {
   return Number.isFinite(n) && n > 0 ? n : 4000;
 })();
 let scanBudget = new TimeBudget();
+
+/** For a command the hook cannot fully read, so it scans more than the command may need. */
+const HOW_TO_PASS = "\nTo pass: stage and commit in one plain command of its own, such as git add <files> && git commit -m <message>.";
 
 /** What each git scan reads, for its deny reasons. */
 const GIT_SCAN_KINDS = {

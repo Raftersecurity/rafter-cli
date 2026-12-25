@@ -49,6 +49,25 @@ it.each(ROWS)("$key: $cmd", ({ key, cmd, deny }) => {
   if (deny) expect(out).toContain(`${key}`);
 });
 
+it("follows an alias, and asks about a directory only the shell knows", () => {
+  git("config", "alias.everything", "add -A");
+  git("config", "alias.snap", "!git add -A && git commit -m");
+  fs.writeFileSync(path.join(repo, "new.txt"), `k = ${KEY}\n`);
+  expect(denied("git everything && git commit -m x")).toContain("new.txt");
+  expect(denied("git snap x")).toContain("new.txt");
+  fs.rmSync(path.join(repo, "new.txt"));
+  expect(denied("git snap x")).not.toContain("deny");
+  expect(denied('cd "$(cat where)" && git commit -m x')).toMatch(/"deny".*Write the directory out/);
+});
+
+it("says how to pass when it scanned more than the command may need", () => {
+  fs.writeFileSync(path.join(repo, "new.txt"), `k = ${KEY}\n`);
+  const how = "To pass: stage and commit in one plain command of its own";
+  expect(denied("f=tracked.txt; git add $f; git commit -m x")).toContain(how);
+  expect(denied("git add -A && git commit -m x")).not.toContain(how);
+  expect(denied("git add tracked.txt && git commit --allow-empty -m x")).not.toContain("deny");
+});
+
 it("leaves the index and the object store alone", () => {
   fs.writeFileSync(path.join(repo, "new.txt"), "hello\n");
   // Same content, new timestamp: git diff would rewrite the index for this.
