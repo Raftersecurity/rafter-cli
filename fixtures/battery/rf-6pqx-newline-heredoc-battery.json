@@ -1609,5 +1609,73 @@
     "want": [
       "low"
     ]
+  },
+  {
+    "label": "sable-w2se: eval spelled with inner quotes runs joined text",
+    "cmd": "a='bash -c $'; b=\"'rm\\x20-rf\\x20/'\"; e'v'al \"$a$b\"",
+    "want": [
+      "critical",
+      "high"
+    ]
+  },
+  {
+    "label": "sable-w2se: eval in double quotes",
+    "cmd": "a='bash -c $'\nb=\"'rm\\x20-rf\\x20/'\"\n\"eval\" \"$a$b\"",
+    "want": [
+      "critical",
+      "high"
+    ]
+  },
+  {
+    "label": "sable-w2se: eval with a backslash",
+    "cmd": "a='bash -c $'\nb=\"'rm\\x20-rf\\x20/'\"\n\\eval \"$a$b\"",
+    "want": [
+      "critical",
+      "high"
+    ]
+  },
+  {
+    "label": "sable-w2se: a shell named in quotes",
+    "cmd": "x=\"echo hi\"; 'bash' -c \"$x\"",
+    "want": [
+      "critical",
+      "high"
+    ]
+  },
+  {
+    "label": "sable-w2se: plain eval of a stored command stays as it was",
+    "cmd": "T='npm test'; eval \"$T\"",
+    "want": [
+      "low",
+      "medium"
+    ]
+  },
+  {
+    "label": "sable-w2se: eval named as data stays low",
+    "cmd": "grep -n \"eval\" src/app.js",
+    "want": [
+      "low"
+    ]
+  },
+  {
+    "label": "sable-w2se: a shell named as data stays low",
+    "cmd": "echo \"bash\" > shell.txt",
+    "want": [
+      "low"
+    ]
+  },
+  {
+    "label": "sable-w2se: a quoted path that is not a runner stays low",
+    "cmd": "\"./node_modules/.bin/vitest\" run",
+    "want": [
+      "low"
+    ]
+  },
+  {
+    "label": "sable-w2se: a quoted ls stays low",
+    "cmd": "'ls' -la",
+    "want": [
+      "low"
+    ]
   }
 ]

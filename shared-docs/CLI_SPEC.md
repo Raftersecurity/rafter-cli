@@ -1253,6 +1253,8 @@ PreToolUse hook handler. Reads tool call JSON from stdin, evaluates risk, and wr
 
 - `--format <format>` — output format: `claude` (default, also works for Codex/Continue), `cursor`, `gemini`, `windsurf`
 
+**The hook stops mistakes, not an attacker.** It rates a command by its text. A command that builds its real text at run time, for example by joining stored strings and running them through `eval`, a shell or a file it writes, can rate low; a sandbox, not this hook, is what contains a hostile agent.
+
 **The hook only ever denies; otherwise it defers.** When rafter has no objection to a call, the hook returns the platform's no-decision answer, so the platform's own permission settings (allow/ask/deny rules, permission mode, prompts) decide the call as they would without rafter. It never approves a call: in Claude Code and Codex a PreToolUse `allow` skips the permission prompt, so an approving hook would make an agent more permissive with rafter installed than without it.
 
 | Format | Deny | No objection |

@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A command whose `eval`, `source` or shell is spelled with quotes or a backslash (`e'v'al`, `"bash"`) now rates high, as other spellings that hide a word do. Both Node and Python.
 - Rating a very long command takes time in proportion to its length. Some long commands took time that grew with the square of their length, so the hook could run out of time and refuse a harmless command. Both Node and Python.
 
 ## [0.13.2] - Unreleased

@@ -279,6 +279,13 @@ const EVAL_EXECS = new Set([
   "xargs",
 ]);
 
+/**
+ * Programs that run text, as the command word. Spelling one with quotes or a
+ * backslash (`e'v'al`, `"bash"`, `\eval`) changes nothing for the shell, so
+ * it only serves to hide the word from a reader.
+ */
+const QUOTED_RUNNERS = new Set(["eval", "source", ".", "bash", "sh", "zsh", "dash", "ksh"]);
+
 /** Flags carrying an executable string (`bash -c`, `python -c`, `mysql -e`, `find -exec`). */
 const EVAL_FLAGS = new Set(["-c", "-e", "--command", "--execute", "--eval", "-exec", "--exec"]);
 
@@ -1970,6 +1977,7 @@ const EVASION = {
   base64: "builtin: base64-decoded text piped into a shell",
   brace: "builtin: brace list as the command name (obfuscation)",
   procSubst: "builtin: process substitution run by a shell",
+  quotedRunner: "builtin: eval, source or a shell named with quotes or a backslash (obfuscation)",
 } as const;
 
 /**
@@ -2006,6 +2014,7 @@ export function evasionConstruct(command: string): string | null {
     const exec = resolveExecPiece(segment);
     if (!exec) continue;
     if (exec.text && /^\{[^{}]*,[^{}]*\}/.test(exec.text)) return EVASION.brace;
+    if ((exec.quoted || exec.escaped) && QUOTED_RUNNERS.has(execName(exec.text))) return EVASION.quotedRunner;
     const name = execName(exec.text);
     if (SHELL_EXECS.has(name) || EVAL_EXECS.has(name)) {
       for (const p of segment) {

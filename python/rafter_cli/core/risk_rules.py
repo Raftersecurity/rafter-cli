@@ -227,6 +227,11 @@ DEFAULT_REQUIRE_APPROVAL: list[str] = [
 # Shells whose `-c` argument is a command string to execute.
 _SHELL_EXECS = {"bash", "sh", "zsh", "dash", "ksh", "ash", "fish", "su"}
 
+# Programs that run text, as the command word. Spelling one with quotes or a
+# backslash (``e'v'al``, ``"bash"``, ``\eval``) changes nothing for the shell,
+# so it only serves to hide the word from a reader.
+_QUOTED_RUNNERS = {"eval", "source", ".", "bash", "sh", "zsh", "dash", "ksh"}
+
 # Execs whose arguments are executable text (a remote command, a script).
 _EVAL_EXECS = {
     # `trap 'cmd' EXIT` registers a command string that runs when the shell
@@ -2104,6 +2109,7 @@ _EVASION_ANSI_C = "builtin: $'...' string that decodes to several words (obfusca
 _EVASION_BASE64 = "builtin: base64-decoded text piped into a shell"
 _EVASION_BRACE = "builtin: brace list as the command name (obfuscation)"
 _EVASION_PROC_SUBST = "builtin: process substitution run by a shell"
+_EVASION_QUOTED_RUNNER = "builtin: eval, source or a shell named with quotes or a backslash (obfuscation)"
 
 
 def evasion_construct_risk(command: str) -> bool:
@@ -2147,6 +2153,8 @@ def evasion_construct(command: str) -> str | None:
             continue
         if exec_piece.text and _BRACE_CMD.match(exec_piece.text):
             return _EVASION_BRACE
+        if (exec_piece.quoted or exec_piece.escaped) and _exec_name(exec_piece.text) in _QUOTED_RUNNERS:
+            return _EVASION_QUOTED_RUNNER
         name = _exec_name(exec_piece.text)
         if name in _SHELL_EXECS or name in _EVAL_EXECS:
             for p in segment:
