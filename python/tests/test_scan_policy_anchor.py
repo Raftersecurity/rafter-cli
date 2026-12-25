@@ -26,6 +26,7 @@ def _run_scan(target: str, capsys) -> tuple[dict, int]:
             staged=False,
             diff=None,
             range_=None,
+            range_exclude=None,
             engine="patterns",
             baseline=False,
             watch=False,

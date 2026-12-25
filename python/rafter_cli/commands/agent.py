@@ -1835,6 +1835,8 @@ class EngineReport:
     exclude_paths: list[str] = field(default_factory=list)
     exclude_paths_file: str | None = None  # None when the global config sets them
     ignore_file: str | None = None
+    # A shallow clone: the commits of the range whose changes were not scanned.
+    history_cut_off: list[str] | None = None
 
     def with_exclusions(self, scan_cfg) -> "EngineReport":
         if scan_cfg is not None:
@@ -2061,14 +2063,14 @@ def _run_git_added_line_scan(
     driver would replace the patch the scan reads (and run a command), so
     neither runs.
     """
-    from ..utils.git_diff import decode_patch, parse_unified_diff_added_lines
+    from ..utils.git_diff import DIFF_PREFIXES, decode_patch, parse_unified_diff_added_lines
     from ..scanners.git_diff_scan import scan_added_diff_lines
 
     report = _diff_mode_report(engine_pref).with_exclusions(scan_cfg)
 
     try:
         patch = decode_patch(subprocess.run(
-            ["git", "-c", "core.fsmonitor=false", "diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--text",
+            ["git", "-c", "core.fsmonitor=false", "-c", "core.quotePath=false", "diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--text", *DIFF_PREFIXES,
              *diff_args],
             capture_output=True,
             check=True,
@@ -2117,6 +2119,94 @@ def _run_git_added_line_scan(
     filtered = _apply_baseline(all_results, baseline_entries, report.excluded)
     _output_scan_results(
         filtered, json_output, quiet, context_label, format=format, suppressions=suppressions, report=report, out=out
+    )
+
+
+_FETCH_ALL = "Fetch the full history (actions/checkout: fetch-depth: 0) to scan every commit."
+
+
+def _shallow_hint(git_cwd: str | None) -> str:
+    """Why a ref may not resolve here, when the clone is shallow."""
+    try:
+        r = subprocess.run(["git", "rev-parse", "--is-shallow-repository"], capture_output=True, text=True, cwd=git_cwd)
+    except OSError:
+        return ""
+    return f". This is a shallow clone. {_FETCH_ALL}" if r.stdout.strip() == "true" else ""
+
+
+def _run_git_range_scan(
+    range_: str,
+    excludes: list[str] | None,
+    git_cwd: str | None,
+    custom_patterns,
+    scan_cfg,
+    baseline_entries: list,
+    suppressions,
+    *,
+    json_output: bool,
+    quiet: bool,
+    format: str,
+    engine_pref: str = "auto",
+    out: str | None = None,
+) -> None:
+    """Scan what the commits of a range carry: the lines each one adds, their
+    messages, and the message of an annotated tag at the end. Patterns engine;
+    git line scope is incompatible with betterleaks' whole-file ``dir`` scan.
+    """
+    from ..scanners.git_range_scan import BadRange, CutOffRange, parse_range, scan_git_range
+
+    # git would parse a leading "-" as one of its own options, not a revision range.
+    for value in [range_, *(excludes or [])]:
+        if value.startswith("-"):
+            print(f'Error: invalid range "{value}" (a git range cannot start with "-")', file=sys.stderr)
+            raise typer.Exit(code=2)
+    report = _diff_mode_report(engine_pref).with_exclusions(scan_cfg)
+    context = f"commits in {range_}"
+    try:
+        def rev_parse(arg: str) -> str:
+            return subprocess.run(
+                ["git", "rev-parse", arg], capture_output=True, text=True, check=True, cwd=git_cwd,
+            ).stdout.strip()
+
+        # A bare repository has commits to scan but no top level.
+        bare = rev_parse("--is-bare-repository") == "true"
+        repo_root = str(git_cwd or os.getcwd()) if bare else rev_parse("--show-toplevel")
+        found = scan_git_range(repo_root, git_cwd, parse_range(git_cwd, range_, excludes), custom_patterns)
+    except CutOffRange as exc:
+        print(f"Error: shallow clone: {exc}. {_FETCH_ALL}", file=sys.stderr)
+        raise typer.Exit(code=2)
+    except (BadRange, subprocess.CalledProcessError):
+        print("Error: Not in a git repository or invalid ref" + _shallow_hint(git_cwd), file=sys.stderr)
+        raise typer.Exit(code=2)
+    except (OSError, RuntimeError) as exc:
+        print(f"Error: secret scan could not run ({exc}); no scan was performed", file=sys.stderr)
+        raise typer.Exit(code=2)
+
+    if not quiet:
+        if found.commits == 0 and found.added_lines == 0:
+            rprint(fmt.success(f"No commits in {range_}"), file=sys.stderr)
+        else:
+            print(
+                f"Scanning {found.added_lines} added line(s) and {found.commits} commit message(s) ({context})...",
+                file=sys.stderr,
+            )
+    if found.cut_off:
+        # Under --quiet too: without this a result here reads as exact.
+        not_scanned, compared_ends = found.cut_off
+        report.history_cut_off = not_scanned
+        left_out = ""
+        if not_scanned:
+            ends = ", only what differs between the two ends" if compared_ends else ""
+            left_out = f"The changes of {len(not_scanned)} commit(s) were not scanned one by one{ends}. "
+        print_stderr(fmt.warning(
+            f"Shallow clone: history is cut off, so this scan of {range_} is not exact. {left_out}"
+            f"Commits older than the range may count as part of it. {_FETCH_ALL}"
+        ))
+    exclude = scan_cfg.exclude_paths if scan_cfg else None
+    files = _apply_exclude_paths(found.files, exclude, repo_root, report.excluded)
+    results = _apply_baseline([*files, *found.messages], baseline_entries, report.excluded)
+    _output_scan_results(
+        results, json_output, quiet, context, format=format, suppressions=suppressions, report=report, out=out
     )
 
 
@@ -2347,7 +2437,8 @@ def _output_scan_results(
                 {"pattern": {"name": m.pattern.name, "severity": m.pattern.severity, "description": m.pattern.description or ""},
                  "line": m.line, "column": m.column, "redacted": m.redacted,
                  # sable-j85 — present only for auto-mode (both-engine) scans.
-                 **({"engines": m.engines} if m.engines else {})}
+                 **({"engines": m.engines} if m.engines else {}),
+                 **({"commit": m.commit} if m.commit else {})}
                 for m in r.matches
             ]}
             for r in kept_results
@@ -2383,6 +2474,8 @@ def _output_scan_results(
             payload["_exclude_paths"] = report.exclude_paths
         if not_scanned:
             payload["_not_scanned"] = not_scanned
+        if report is not None and report.history_cut_off is not None:
+            payload["_history_cut_off"] = report.history_cut_off
         # Files that could not be read (sable-ilbx) — a reader can tell an empty
         # `results` from an incomplete scan.
         if read_errors:
@@ -2407,6 +2500,8 @@ def _output_scan_results(
     caveats = [f"{len(suppressed)} hidden by exclusions"] if suppressed else []
     if not_scanned:
         caveats.append("excluded paths not scanned")
+    if report and report.history_cut_off is not None:
+        caveats.append("shallow clone: history cut off")
     caveat = f" ({', '.join(caveats)})" if caveats else ""
 
     if not kept_results:
@@ -2425,7 +2520,8 @@ def _output_scan_results(
             raise typer.Exit(code=scan_exit_code)
         return
 
-    rprint(f"\n{fmt.warning(f'Found secrets in {len(kept_results)} file(s):')}\n")
+    places = "place(s)" if any(r.not_a_file for r in kept_results) else "file(s)"
+    rprint(f"\n{fmt.warning(f'Found secrets in {len(kept_results)} {places}:')}\n")
 
     total = 0
     for r in kept_results:
@@ -2433,13 +2529,15 @@ def _output_scan_results(
         for m in r.matches:
             total += 1
             loc = f"Line {m.line}" if m.line else "Unknown location"
+            if m.commit and not r.not_a_file:
+                loc += f" (added by commit {m.commit[:12]})"
             rprint(f"  {fmt.severity(m.pattern.severity)} {m.pattern.name}")
             rprint(f"     Location: {loc}")
             rprint(f"     Pattern: {m.pattern.description or m.pattern.regex}")
             rprint(f"     Redacted: {m.redacted}")
             rprint()
 
-    rprint(f"\n{fmt.warning(f'Total: {total} secret(s) detected in {len(kept_results)} file(s)')}\n")
+    rprint(f"\n{fmt.warning(f'Total: {total} secret(s) detected in {len(kept_results)} {places}')}\n")
 
     if read_errors and not quiet:
         rprint(f"{fmt.warning(f'{len(read_errors)} file(s) could not be read:')}")
@@ -2613,14 +2711,19 @@ def _output_sarif(
                 }
             level = "error" if m.pattern.severity in ("critical", "high") else "warning"
             location: dict[str, Any] = {
-                "artifactLocation": {"uri": r.file.replace("\\", "/"), "uriBaseId": "%SRCROOT%"},
+                # Code scanning needs a URI, so a message gets one made from its name.
+                "artifactLocation": {
+                    "uri": re.sub(r"[^\w.-]+", "-", r.file, flags=re.ASCII) if r.not_a_file else r.file.replace("\\", "/"),
+                    "uriBaseId": "%SRCROOT%",
+                },
             }
             if m.line:
                 location["region"] = {"startLine": m.line, "startColumn": m.column or 1}
             sarif_results.append({
                 "ruleId": rule_id,
                 "level": level,
-                "message": {"text": f"{m.pattern.name} detected"},
+                "message": {"text": f"{m.pattern.name} detected" + (
+                    f" in {r.file}" if r.not_a_file else f" (added by commit {m.commit[:12]})" if m.commit else "")},
                 "locations": [{"physicalLocation": location}],
             })
     sarif = {
@@ -2653,7 +2756,8 @@ def scan(
     format: str = typer.Option("text", "--format", help="Output format: text, json, sarif"),
     staged: bool = typer.Option(False, "--staged", help="Scan only git staged files"),
     diff: str = typer.Option(None, "--diff", help="Scan files changed since a git ref"),
-    range_: str = typer.Option(None, "--range", help="Scan only files changed in a git commit range, e.g. main..HEAD"),
+    range_: str = typer.Option(None, "--range", help="Scan what the commits of a git range add, and their messages, e.g. main..HEAD"),
+    range_exclude: list[str] = typer.Option(None, "--range-exclude", help="With --range: leave out commits reachable from a revision or refs/ prefix (repeatable)"),
     engine: str = typer.Option("auto", "--engine", help="betterleaks or patterns"),
     baseline: bool = typer.Option(False, "--baseline", help="Filter findings present in the saved baseline"),
     watch: bool = typer.Option(False, "--watch", help="Watch for file changes and re-scan on change"),
@@ -2688,6 +2792,10 @@ def scan(
     resolved_scan_path = os.path.abspath(path)
     git_cwd = resolved_scan_path if os.path.isdir(resolved_scan_path) else None
 
+    if range_exclude and not range_:
+        print("Error: --range-exclude needs --range", file=sys.stderr)
+        raise typer.Exit(code=2)
+
     # --diff
     if diff:
         _reject_option_like_ref(diff)
@@ -2707,19 +2815,16 @@ def scan(
         )
         return
 
-    # --range (a commit range a..b; reuses the diff plumbing so a user can scope
-    # the scan to the changed files on a huge repo)
+    # --range (what the commits of a range a..b carry)
     if range_:
-        _reject_option_like_ref(range_)
-        _run_git_added_line_scan(
-            ["--diff-filter=ACMRT", range_],
+        _run_git_range_scan(
+            range_,
+            range_exclude,
             git_cwd,
             custom_patterns,
             scan_cfg,
             baseline_entries,
             suppressions,
-            f"files changed in {range_}",
-            f"No files changed in {range_}",
             json_output=json_output,
             quiet=quiet,
             format=format,
@@ -3042,11 +3147,11 @@ def exec_cmd(
             rev = None
         # Outside a git repo there is nothing staged to scan.
         if rev is not None and rev.returncode == 0:
-            from ..utils.git_diff import decode_patch, parse_unified_diff_added_lines
+            from ..utils.git_diff import DIFF_PREFIXES, decode_patch, parse_unified_diff_added_lines
             from ..scanners.git_diff_scan import scan_added_diff_lines
 
             diff = subprocess.run(
-                ["git", "-c", "core.fsmonitor=false", "diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--text",
+                ["git", "-c", "core.fsmonitor=false", "-c", "core.quotePath=false", "diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--text", *DIFF_PREFIXES,
                  "--cached", "--diff-filter=ACMRT"],
                 capture_output=True,
             )

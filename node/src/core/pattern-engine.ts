@@ -18,6 +18,8 @@ export interface PatternMatch {
    * scans leave it undefined — the engine is already implied by `--engine`.
    */
   engines?: string[];
+  /** The commit that added it, in a scan of a commit range. */
+  commit?: string;
   /**
    * Every engine's rule name for a finding the union merged. `pattern.name`
    * shows only the betterleaks one, so suppression checks all of these.

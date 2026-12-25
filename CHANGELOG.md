@@ -10,6 +10,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - GitHub Action (`github-action/`): the log and the PR comment say which findings `severity-threshold` does not check: those with an unknown or missing severity, and with `severity-threshold: critical` those rated `error`, which count as high. The job's result does not change. The README explains how severities are counted.
+- `rafter secrets --range` scans the lines each commit in the range adds, not the difference between its two ends, and names the commit in each finding (`commit` in JSON). New `--range-exclude` leaves out commits reachable from a revision or ref prefix. `--diff` is unchanged. In a shallow clone, where this cannot be exact, it warns and says to fetch the full history. Run `rafter agent install-hook --push` again to update the pre-push hook. Both Node and Python.
+- `rafter secrets --range`, `--history` and the PreToolUse hook's push scan also read the lines a merge commit adds by itself. Both Node and Python.
+- `rafter secrets --range`, the pre-push hook and the PreToolUse hook's push scan read commit messages and annotated tag messages. Run `rafter agent install-hook --push` again to update the pre-push hook. Both Node and Python.
+- The PreToolUse hook scans the text of a command that could commit, and the file `git commit -F` names. Both Node and Python.
+- Scans of git changes read file paths the same way whatever `diff.noprefix` or `diff.mnemonicPrefix` say, and read names with accents, quotes or tabs as they are, so exclusions match them. Both Node and Python.
+- The PreToolUse hook's time limit also covers the files a merge wrote and tag messages. Both Node and Python.
 
 ### Fixed
 
@@ -20,6 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `rafter gates` maps Java files with long whitespace lines in seconds. Both Node and Python.
 - A command whose `eval`, `source` or shell is spelled with quotes or a backslash (`e'v'al`, `"bash"`) now rates high, as other spellings that hide a word do. Both Node and Python.
 - Rating a very long command takes time in proportion to its length. Some long commands took time that grew with the square of their length, so the hook could run out of time and refuse a harmless command. Both Node and Python.
+- The PreToolUse hook reads a long command that could commit in time linear in its length. Both Node and Python.
 
 ## [0.13.2] - 2026-12-25
 
