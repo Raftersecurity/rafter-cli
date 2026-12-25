@@ -210,3 +210,11 @@ jobs:
             scripts/test-$test.sh "$VENV/Scripts/rafter.exe" || FAILED=1
           done
           exit $FAILED
+
+      # -X utf8=0: the system's own encoding, cp1252, which is what users get.
+      - name: Files and git output in the system encoding (Python)
+        if: ${{ !cancelled() }}
+        run: |
+          python -m pip install -e ./python pytest pytest-asyncio
+          cd python
+          python -X utf8=0 -m pytest tests/test_encoding_named.py tests/test_encoding_files.py -q -rs

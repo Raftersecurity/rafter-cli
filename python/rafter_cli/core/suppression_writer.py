@@ -55,8 +55,16 @@ def write_suppression(
     raw: dict = {}
 
     if target and Path(target).exists():
-        parsed = yaml.safe_load(Path(target).read_text(encoding="utf-8-sig"))
-        raw = parsed if isinstance(parsed, dict) else {}
+        # Strict: rewriting a file that was misread would damage its rules.
+        try:
+            parsed = yaml.safe_load(Path(target).read_text(encoding="utf-8-sig"))
+        except UnicodeDecodeError:
+            raise ValueError(f"Left {target} unchanged: it is not UTF-8. Save it as UTF-8 and try again.") from None
+        except yaml.YAMLError as e:
+            raise ValueError(f"Left {target} unchanged: it is not valid YAML ({' '.join(str(e).split())}).") from None
+        if parsed is not None and not isinstance(parsed, dict):
+            raise ValueError(f"Left {target} unchanged: its YAML is not a mapping of keys to values.")
+        raw = parsed or {}
         action = "appended"
     else:
         root = get_git_root() or base_dir

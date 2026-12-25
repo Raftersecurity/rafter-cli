@@ -13,6 +13,7 @@ import {
 } from "../core/usage-counters.js";
 import { getConfigPath } from "../core/config-defaults.js";
 import { listBundledSkills, readSkillFrontmatter, skillDestPath, SKILL_PLATFORMS } from "./skill/registry.js";
+import { stripBom } from "../utils/config-file.js";
 
 const require = createRequire(import.meta.url);
 const { version: VERSION } = require("../../package.json");
@@ -61,7 +62,7 @@ function skillStaleness(): SkillStaleness[] {
   }
   let openclaw: unknown;
   try {
-    const cfg = JSON.parse(fs.readFileSync(getConfigPath(), "utf-8"));
+    const cfg = JSON.parse(stripBom(fs.readFileSync(getConfigPath(), "utf-8")));
     openclaw = cfg?.agent?.skills?.installedVersion ?? cfg?.agent?.skills?.installed_version;
   } catch {
     openclaw = undefined;

@@ -13,6 +13,7 @@ import {
   stripMarkerBlock,
 } from "./instruction-block.js";
 import { ConfigManager } from "../../core/config-manager.js";
+import { loadConfig, UnusableConfig } from "../../utils/config-file.js";
 import { KNOWN_SKILL_NAMES } from "../skill/registry.js";
 import {
   InstallSession,
@@ -82,9 +83,10 @@ const RAFTER_MCP_ENTRY = {
 
 // ── helpers ────────────────────────────────────────────────────────────
 
+/** For status checks only. Before writing a file back, use `loadConfig`. */
 function readJson(p: string): Record<string, any> {
   try {
-    return JSON.parse(fs.readFileSync(p, "utf-8"));
+    return loadConfig(p);
   } catch {
     return {};
   }
@@ -147,9 +149,7 @@ function claudeCodeHooks(): ComponentSpec {
       if (!fs.existsSync(path.join(home, ".claude"))) {
         fs.mkdirSync(path.join(home, ".claude"), { recursive: true });
       }
-      const settings: Record<string, any> = fs.existsSync(settingsPath)
-        ? readJson(settingsPath)
-        : {};
+      const settings: Record<string, any> = loadConfig(settingsPath);
       settings.hooks ??= {};
       settings.hooks.PreToolUse ??= [];
       settings.hooks.PostToolUse ??= [];
@@ -187,7 +187,7 @@ function claudeCodeHooks(): ComponentSpec {
     },
     uninstall: () => {
       if (!fs.existsSync(settingsPath)) return;
-      const settings = readJson(settingsPath);
+      const settings = loadConfig(settingsPath);
       if (settings.hooks?.PreToolUse) {
         settings.hooks.PreToolUse = filterOutRafter(
           settings.hooks.PreToolUse,
@@ -335,7 +335,7 @@ function codexHooks(): ComponentSpec {
     install: () => {
       const dir = path.join(home, ".codex");
       if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-      const cfg: Record<string, any> = fs.existsSync(hooksPath) ? readJson(hooksPath) : {};
+      const cfg: Record<string, any> = loadConfig(hooksPath);
       cfg.hooks ??= {};
       cfg.hooks.PreToolUse ??= [];
       cfg.hooks.PostToolUse ??= [];
@@ -358,7 +358,7 @@ function codexHooks(): ComponentSpec {
     },
     uninstall: () => {
       if (!fs.existsSync(hooksPath)) return;
-      const cfg = readJson(hooksPath);
+      const cfg = loadConfig(hooksPath);
       if (cfg.hooks?.PreToolUse) {
         cfg.hooks.PreToolUse = filterOutRafter(
           cfg.hooks.PreToolUse,
@@ -398,14 +398,14 @@ function claudeCodeMcp(): ComponentSpec {
       return !!cfg.mcpServers?.rafter;
     },
     install: () => {
-      const cfg: Record<string, any> = fs.existsSync(mcpPath) ? readJson(mcpPath) : {};
+      const cfg: Record<string, any> = loadConfig(mcpPath);
       cfg.mcpServers ??= {};
       cfg.mcpServers.rafter = { ...RAFTER_MCP_ENTRY };
       writeJson(mcpPath, cfg);
     },
     uninstall: () => {
       if (!fs.existsSync(mcpPath)) return;
-      const cfg = readJson(mcpPath);
+      const cfg = loadConfig(mcpPath);
       if (!removeKey(cfg.mcpServers, "rafter")) return;
       if (cfg.mcpServers && Object.keys(cfg.mcpServers).length === 0) {
         delete cfg.mcpServers;
@@ -449,7 +449,7 @@ function cursorHooks(): ComponentSpec {
     install: () => {
       const dir = path.join(home, ".cursor");
       if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-      const cfg: Record<string, any> = fs.existsSync(hooksPath) ? readJson(hooksPath) : {};
+      const cfg: Record<string, any> = loadConfig(hooksPath);
       cfg.version ??= 1;
       cfg.hooks ??= {};
       for (const { event, command } of CURSOR_HOOK_EVENTS) {
@@ -464,7 +464,7 @@ function cursorHooks(): ComponentSpec {
     },
     uninstall: () => {
       if (!fs.existsSync(hooksPath)) return;
-      const cfg = readJson(hooksPath);
+      const cfg = loadConfig(hooksPath);
       for (const { event } of CURSOR_HOOK_EVENTS) {
         if (cfg.hooks?.[event]) {
           cfg.hooks[event] = filterOutRafter(
@@ -533,14 +533,14 @@ function cursorMcp(): ComponentSpec {
     install: () => {
       const dir = path.join(home, ".cursor");
       if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-      const cfg: Record<string, any> = fs.existsSync(mcpPath) ? readJson(mcpPath) : {};
+      const cfg: Record<string, any> = loadConfig(mcpPath);
       cfg.mcpServers ??= {};
       cfg.mcpServers.rafter = { ...RAFTER_MCP_ENTRY };
       writeJson(mcpPath, cfg);
     },
     uninstall: () => {
       if (!fs.existsSync(mcpPath)) return;
-      const cfg = readJson(mcpPath);
+      const cfg = loadConfig(mcpPath);
       if (removeKey(cfg.mcpServers, "rafter")) writeJson(mcpPath, cfg);
     },
   };
@@ -567,7 +567,7 @@ function geminiHooks(): ComponentSpec {
     install: () => {
       const dir = path.join(home, ".gemini");
       if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-      const s: Record<string, any> = fs.existsSync(settingsPath) ? readJson(settingsPath) : {};
+      const s: Record<string, any> = loadConfig(settingsPath);
       s.hooks ??= {};
       s.hooks.BeforeTool ??= [];
       s.hooks.AfterTool ??= [];
@@ -594,7 +594,7 @@ function geminiHooks(): ComponentSpec {
     },
     uninstall: () => {
       if (!fs.existsSync(settingsPath)) return;
-      const s = readJson(settingsPath);
+      const s = loadConfig(settingsPath);
       if (s.hooks?.BeforeTool) {
         s.hooks.BeforeTool = filterOutRafter(
           s.hooks.BeforeTool,
@@ -630,14 +630,14 @@ function geminiMcp(): ComponentSpec {
     install: () => {
       const dir = path.join(home, ".gemini");
       if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-      const s: Record<string, any> = fs.existsSync(settingsPath) ? readJson(settingsPath) : {};
+      const s: Record<string, any> = loadConfig(settingsPath);
       s.mcpServers ??= {};
       s.mcpServers.rafter = { ...RAFTER_MCP_ENTRY };
       writeJson(settingsPath, s);
     },
     uninstall: () => {
       if (!fs.existsSync(settingsPath)) return;
-      const s = readJson(settingsPath);
+      const s = loadConfig(settingsPath);
       if (removeKey(s.mcpServers, "rafter")) writeJson(settingsPath, s);
     },
   };
@@ -698,14 +698,14 @@ function windsurfMcp(): ComponentSpec {
     install: () => {
       const dir = path.join(home, ".codeium", "windsurf");
       if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-      const cfg: Record<string, any> = fs.existsSync(mcpPath) ? readJson(mcpPath) : {};
+      const cfg: Record<string, any> = loadConfig(mcpPath);
       cfg.mcpServers ??= {};
       cfg.mcpServers.rafter = { ...RAFTER_MCP_ENTRY };
       writeJson(mcpPath, cfg);
     },
     uninstall: () => {
       if (!fs.existsSync(mcpPath)) return;
-      const cfg = readJson(mcpPath);
+      const cfg = loadConfig(mcpPath);
       if (removeKey(cfg.mcpServers, "rafter")) writeJson(mcpPath, cfg);
     },
   };
@@ -759,7 +759,7 @@ function continueMcp(): ComponentSpec {
     install: () => {
       const dir = path.join(home, ".continue");
       if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-      const cfg: Record<string, any> = fs.existsSync(configPath) ? readJson(configPath) : {};
+      const cfg: Record<string, any> = loadConfig(configPath);
       if (Array.isArray(cfg.mcpServers)) {
         cfg.mcpServers = cfg.mcpServers.filter((s: any) => s?.name !== "rafter");
         cfg.mcpServers.push({ name: "rafter", ...RAFTER_MCP_ENTRY });
@@ -771,7 +771,7 @@ function continueMcp(): ComponentSpec {
     },
     uninstall: () => {
       if (!fs.existsSync(configPath)) return;
-      const cfg = readJson(configPath);
+      const cfg = loadConfig(configPath);
       let changed = false;
       if (Array.isArray(cfg.mcpServers)) {
         const before = cfg.mcpServers.length;
@@ -822,7 +822,7 @@ function hermesMcp(): ComponentSpec {
     install: () => {
       const dir = path.join(home, ".hermes");
       if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-      const cfg = readYaml();
+      const cfg = loadConfig(configPath, "YAML");
       if (!cfg.mcp_servers || typeof cfg.mcp_servers !== "object" || Array.isArray(cfg.mcp_servers)) {
         cfg.mcp_servers = {};
       }
@@ -831,7 +831,7 @@ function hermesMcp(): ComponentSpec {
     },
     uninstall: () => {
       if (!fs.existsSync(configPath)) return;
-      const cfg = readYaml();
+      const cfg = loadConfig(configPath, "YAML");
       const servers = cfg.mcp_servers;
       if (servers && typeof servers === "object" && !Array.isArray(servers) && removeKey(servers, "rafter")) {
         fs.writeFileSync(configPath, yaml.dump(cfg), "utf-8");
@@ -871,7 +871,7 @@ function openCodeMcp(): ComponentSpec {
     install: () => {
       const dir = path.join(home, ".config", "opencode");
       if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-      let cfg: Record<string, any> = fs.existsSync(configPath) ? readJson(configPath) : {};
+      let cfg: Record<string, any> = loadConfig(configPath);
       // Guard against valid-but-non-object top-level JSON (array/string/number).
       if (!cfg || typeof cfg !== "object" || Array.isArray(cfg)) cfg = {};
       if (!cfg.$schema) cfg.$schema = "https://opencode.ai/config.json";
@@ -881,7 +881,7 @@ function openCodeMcp(): ComponentSpec {
     },
     uninstall: () => {
       if (!fs.existsSync(configPath)) return;
-      const cfg = readJson(configPath);
+      const cfg = loadConfig(configPath);
       if (removeKey(cfg.mcp, "rafter")) writeJson(configPath, cfg);
     },
   };
@@ -941,8 +941,11 @@ function aiderRead(): ComponentSpec {
           const loaded = yaml.load(raw);
           if (loaded && typeof loaded === "object" && !Array.isArray(loaded)) {
             parsed = loaded as Record<string, any>;
+          } else if (loaded !== null && loaded !== undefined) {
+            throw new UnusableConfig(configPath, "its YAML is not a mapping of keys to values");
           }
-        } catch {
+        } catch (e) {
+          if (e instanceof UnusableConfig) throw e;
           // Unparseable YAML — append safely without touching existing content.
           if (!new RegExp(`\\b${READ_ENTRY}\\b`).test(raw)) {
             const sep = raw.length > 0 && !raw.endsWith("\n") ? "\n" : "";
@@ -977,6 +980,7 @@ function aiderRead(): ComponentSpec {
       const raw = fs.readFileSync(configPath, "utf-8");
       try {
         const parsed = yaml.load(raw) as any;
+        if (parsed !== undefined && parsed !== null && (typeof parsed !== "object" || Array.isArray(parsed))) return;
         if (parsed && Array.isArray(parsed.read)) {
           parsed.read = parsed.read.filter((p: any) => String(p) !== READ_ENTRY);
           if (parsed.read.length === 0) delete parsed.read;

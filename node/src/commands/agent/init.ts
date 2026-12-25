@@ -11,6 +11,7 @@ import { fileURLToPath } from "url";
 import { createRequire } from "module";
 import { askYesNo } from "../../utils/prompt.js";
 import { fmt } from "../../utils/formatter.js";
+import { loadConfig, UnusableConfig } from "../../utils/config-file.js";
 import { injectInstructionFile, injectAiderNote, retireInstructionFile } from "./instruction-block.js";
 import { KNOWN_SKILL_NAMES } from "../skill/registry.js";
 import {
@@ -476,6 +477,20 @@ function installGlobalInstructions(
   // in rf-svn3 in favor of per-skill rules with trigger-first descriptions.
 }
 
+/**
+ * Run one step that adds to another tool's config file. A file that cannot be
+ * read is left alone and reported (null); the other steps still run.
+ */
+function configStep<T>(step: () => T): T | null {
+  try {
+    return step();
+  } catch (e) {
+    if (!(e instanceof UnusableConfig)) throw e;
+    console.error(fmt.error(e.message));
+    return null;
+  }
+}
+
 /** The command of the first hook in `entries` whose command contains `marker`. */
 function existingHookCommand(entries: any[], marker: string): string | null {
   for (const entry of entries) {
@@ -496,15 +511,7 @@ function installClaudeCodeHooks(root: string, out: InitOutput): ClaudeHookInstal
   }
 
   // Read existing settings or start fresh
-  let settings: Record<string, any> = {};
-  if (fs.existsSync(settingsPath)) {
-    try {
-      settings = JSON.parse(fs.readFileSync(settingsPath, "utf-8"));
-    } catch {
-      // Corrupted file — start fresh but warn
-      out.warn(fmt.warning("Existing settings.json was unreadable, creating new one"));
-    }
-  }
+  const settings = loadConfig(settingsPath);
 
   // Merge hooks — don't overwrite existing non-Rafter hooks
   if (!settings.hooks) settings.hooks = {};
@@ -578,14 +585,7 @@ function installCodexHooks(root: string, out: InitOutput): void {
 
   const hooksPath = path.join(codexDir, "hooks.json");
 
-  let config: Record<string, any> = {};
-  if (fs.existsSync(hooksPath)) {
-    try {
-      config = JSON.parse(fs.readFileSync(hooksPath, "utf-8"));
-    } catch {
-      out.warn(fmt.warning("Existing Codex hooks.json was unreadable, creating new one"));
-    }
-  }
+  const config = loadConfig(hooksPath);
 
   if (!config.hooks) config.hooks = {};
   if (!config.hooks.PreToolUse) config.hooks.PreToolUse = [];
@@ -643,14 +643,7 @@ function installCursorHooks(root: string, out: InitOutput): void {
 
   const hooksPath = path.join(cursorDir, "hooks.json");
 
-  let config: Record<string, any> = {};
-  if (fs.existsSync(hooksPath)) {
-    try {
-      config = JSON.parse(fs.readFileSync(hooksPath, "utf-8"));
-    } catch {
-      out.warn(fmt.warning("Existing Cursor hooks.json was unreadable, creating new one"));
-    }
-  }
+  const config = loadConfig(hooksPath);
 
   if (!config.version) config.version = 1;
   if (!config.hooks) config.hooks = {};
@@ -723,14 +716,7 @@ function installGeminiHooks(root: string, out: InitOutput): void {
 
   const settingsPath = path.join(geminiDir, "settings.json");
 
-  let settings: Record<string, any> = {};
-  if (fs.existsSync(settingsPath)) {
-    try {
-      settings = JSON.parse(fs.readFileSync(settingsPath, "utf-8"));
-    } catch {
-      out.warn(fmt.warning("Existing Gemini settings.json was unreadable, creating new one"));
-    }
-  }
+  const settings = loadConfig(settingsPath);
 
   if (!settings.hooks) settings.hooks = {};
   if (!settings.hooks.BeforeTool) settings.hooks.BeforeTool = [];
@@ -794,14 +780,7 @@ const RAFTER_MCP_ENTRY = {
 function installClaudeCodeMcp(root: string, out: InitOutput): boolean {
   const mcpPath = path.join(root, ".mcp.json");
 
-  let config: Record<string, any> = {};
-  if (fs.existsSync(mcpPath)) {
-    try {
-      config = JSON.parse(fs.readFileSync(mcpPath, "utf-8"));
-    } catch {
-      out.warn(fmt.warning("Existing .mcp.json was unreadable, creating new one"));
-    }
-  }
+  const config = loadConfig(mcpPath);
 
   if (!config.mcpServers) config.mcpServers = {};
   config.mcpServers.rafter = { ...RAFTER_MCP_ENTRY };
@@ -822,14 +801,7 @@ function installGeminiMcp(root: string, out: InitOutput): boolean {
     fs.mkdirSync(geminiDir, { recursive: true });
   }
 
-  let settings: Record<string, any> = {};
-  if (fs.existsSync(settingsPath)) {
-    try {
-      settings = JSON.parse(fs.readFileSync(settingsPath, "utf-8"));
-    } catch {
-      out.warn(fmt.warning("Existing Gemini settings.json was unreadable, creating new one"));
-    }
-  }
+  const settings = loadConfig(settingsPath);
 
   if (!settings.mcpServers) settings.mcpServers = {};
   settings.mcpServers.rafter = { ...RAFTER_MCP_ENTRY };
@@ -850,14 +822,7 @@ function installCursorMcp(root: string, out: InitOutput): boolean {
     fs.mkdirSync(cursorDir, { recursive: true });
   }
 
-  let config: Record<string, any> = {};
-  if (fs.existsSync(mcpPath)) {
-    try {
-      config = JSON.parse(fs.readFileSync(mcpPath, "utf-8"));
-    } catch {
-      out.warn(fmt.warning("Existing Cursor mcp.json was unreadable, creating new one"));
-    }
-  }
+  const config = loadConfig(mcpPath);
 
   if (!config.mcpServers) config.mcpServers = {};
   config.mcpServers.rafter = { ...RAFTER_MCP_ENTRY };
@@ -878,14 +843,7 @@ function installWindsurfMcp(root: string, out: InitOutput): boolean {
     fs.mkdirSync(windsurfDir, { recursive: true });
   }
 
-  let config: Record<string, any> = {};
-  if (fs.existsSync(mcpPath)) {
-    try {
-      config = JSON.parse(fs.readFileSync(mcpPath, "utf-8"));
-    } catch {
-      out.warn(fmt.warning("Existing Windsurf mcp_config.json was unreadable, creating new one"));
-    }
-  }
+  const config = loadConfig(mcpPath);
 
   if (!config.mcpServers) config.mcpServers = {};
   config.mcpServers.rafter = { ...RAFTER_MCP_ENTRY };
@@ -921,14 +879,7 @@ function installContinueDevMcp(root: string, out: InitOutput): boolean {
     fs.mkdirSync(continueDir, { recursive: true });
   }
 
-  let config: Record<string, any> = {};
-  if (fs.existsSync(configPath)) {
-    try {
-      config = JSON.parse(fs.readFileSync(configPath, "utf-8"));
-    } catch {
-      out.warn(fmt.warning("Existing Continue.dev config.json was unreadable, creating new one"));
-    }
-  }
+  const config = loadConfig(configPath);
 
   if (!config.mcpServers) config.mcpServers = [];
 
@@ -989,18 +940,7 @@ function installHermesMcp(root: string, out: InitOutput): boolean {
     fs.mkdirSync(hermesDir, { recursive: true });
   }
 
-  let config: Record<string, any> = {};
-  if (fs.existsSync(configPath)) {
-    const raw = fs.readFileSync(configPath, "utf-8");
-    try {
-      const loaded = yaml.load(raw);
-      if (loaded && typeof loaded === "object" && !Array.isArray(loaded)) {
-        config = loaded as Record<string, any>;
-      }
-    } catch {
-      out.warn(fmt.warning(`Existing Hermes config.yaml was not valid YAML, creating new one`));
-    }
-  }
+  const config = loadConfig(configPath, "YAML");
 
   if (!config.mcp_servers || typeof config.mcp_servers !== "object" || Array.isArray(config.mcp_servers)) {
     config.mcp_servers = {};
@@ -1041,22 +981,7 @@ function installOpenCodeMcp(root: string, out: InitOutput): boolean {
     fs.mkdirSync(openCodeDir, { recursive: true });
   }
 
-  let config: Record<string, any> = {};
-  if (fs.existsSync(configPath)) {
-    try {
-      const parsed = JSON.parse(fs.readFileSync(configPath, "utf-8"));
-      // Guard against valid-but-non-object top-level JSON (array/string/number).
-      // Mirrors the Python `isinstance(loaded, dict)` check so a wrong-shaped
-      // file is replaced rather than silently mangled by property assignment.
-      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-        config = parsed;
-      } else {
-        out.warn(fmt.warning("Existing OpenCode opencode.json was not a JSON object, creating new one"));
-      }
-    } catch {
-      out.warn(fmt.warning("Existing OpenCode opencode.json was unreadable, creating new one"));
-    }
-  }
+  const config = loadConfig(configPath);
 
   if (!config.$schema) config.$schema = "https://opencode.ai/config.json";
   if (!config.mcp || typeof config.mcp !== "object" || Array.isArray(config.mcp)) {
@@ -1101,8 +1026,11 @@ function installAiderRead(root: string, out: InitOutput): boolean {
       const loaded = yaml.load(raw);
       if (loaded && typeof loaded === "object" && !Array.isArray(loaded)) {
         parsed = loaded as Record<string, any>;
+      } else if (loaded !== null && loaded !== undefined) {
+        throw new UnusableConfig(configPath, "its YAML is not a mapping of keys to values");
       }
-    } catch {
+    } catch (e) {
+      if (e instanceof UnusableConfig) throw e;
       out.warn(fmt.warning(`Existing ${configPath} was not valid YAML — preserving raw content and appending read: entry`));
       // Append the read: line at the bottom rather than rewriting an
       // unparseable file. We still need to make sure RAFTER.md ends up in it.
@@ -1586,19 +1514,18 @@ export async function runAgentInit(opts: AgentInitOptions): Promise<void> {
     try {
       await installClaudeCodeSkills(session, root, out);
       installClaudeCodeSubAgents(session, root, out);
-      claudeHookInstall = installClaudeCodeHooks(root, out);
+      claudeHookInstall = configStep(() => installClaudeCodeHooks(root, out));
       if (scope === "project") {
         const components = (manager.get("agent.components") ?? {}) as Record<string, any>;
         if (components["claude-code.mcp"]?.enabled === false) {
           out.info(fmt.info("Skipped .mcp.json (claude-code.mcp disabled; re-enable with `rafter agent enable claude-code.mcp`)"));
-        } else {
-          installClaudeCodeMcp(root, out);
+        } else if (configStep(() => installClaudeCodeMcp(root, out)) !== null) {
           components["claude-code.mcp"] = { enabled: true, updatedAt: new Date().toISOString() };
           manager.set("agent.components", components);
         }
       }
-      if (scope === "user") manager.set("agent.environments.claudeCode.enabled", true);
-      claudeCodeOk = true;
+      if (claudeHookInstall && scope === "user") manager.set("agent.environments.claudeCode.enabled", true);
+      claudeCodeOk = claudeHookInstall !== null;
     } catch (e) {
       console.error(fmt.error(`Failed to install Claude Code integration: ${e}`));
     }
@@ -1609,9 +1536,8 @@ export async function runAgentInit(opts: AgentInitOptions): Promise<void> {
   if ((hasCodex || (opts.local && wantCodex)) && wantCodex) {
     try {
       installCodexSkills(session, root, out);
-      installCodexHooks(root, out);
-      if (scope === "user") manager.set("agent.environments.codex.enabled", true);
-      codexOk = true;
+      codexOk = configStep(() => installCodexHooks(root, out)) !== null;
+      if (codexOk && scope === "user") manager.set("agent.environments.codex.enabled", true);
     } catch (e) {
       console.error(fmt.error(`Failed to install Codex CLI integration: ${e}`));
     }
@@ -1621,10 +1547,11 @@ export async function runAgentInit(opts: AgentInitOptions): Promise<void> {
   let geminiOk = false;
   if ((hasGemini || (opts.local && wantGemini)) && wantGemini) {
     try {
-      geminiOk = installGeminiMcp(root, out);
+      geminiOk = configStep(() => installGeminiMcp(root, out)) === true;
       installGeminiSkills(session, root, out);
       registerGeminiSkills(path.join(root, ".agents", "skills"), out);
-      installGeminiHooks(root, out);
+      // The hooks go into the same settings.json; one report is enough.
+      if (geminiOk) geminiOk = configStep(() => installGeminiHooks(root, out)) !== null;
       if (geminiOk && scope === "user") manager.set("agent.environments.gemini.enabled", true);
     } catch (e) {
       console.error(fmt.error(`Failed to install Gemini CLI integration: ${e}`));
@@ -1635,8 +1562,8 @@ export async function runAgentInit(opts: AgentInitOptions): Promise<void> {
   let cursorOk = false;
   if ((hasCursor || (opts.local && wantCursor)) && wantCursor) {
     try {
-      cursorOk = installCursorMcp(root, out);
-      installCursorHooks(root, out);
+      const mcpOk = configStep(() => installCursorMcp(root, out)) === true;
+      cursorOk = configStep(() => installCursorHooks(root, out)) !== null && mcpOk;
       installCursorRules(session, root, out);
       installCursorSubAgents(session, root, out);
       if (cursorOk && scope === "user") manager.set("agent.environments.cursor.enabled", true);
@@ -1657,7 +1584,7 @@ export async function runAgentInit(opts: AgentInitOptions): Promise<void> {
   if (wantWindsurf && (hasWindsurf || opts.local)) {
     try {
       if (hasWindsurf) {
-        windsurfOk = installWindsurfMcp(root, out);
+        windsurfOk = configStep(() => installWindsurfMcp(root, out)) === true;
         if (windsurfOk) manager.set("agent.environments.windsurf.enabled", true);
       }
       installWindsurfRules(session, root, out);
@@ -1679,7 +1606,7 @@ export async function runAgentInit(opts: AgentInitOptions): Promise<void> {
   if (wantContinue && (hasContinueDev || opts.local)) {
     try {
       if (hasContinueDev) {
-        continueOk = installContinueDevMcp(root, out);
+        continueOk = configStep(() => installContinueDevMcp(root, out)) === true;
         if (continueOk) manager.set("agent.environments.continueDev.enabled", true);
       }
       installContinueDevRules(session, root, out);
@@ -1697,7 +1624,7 @@ export async function runAgentInit(opts: AgentInitOptions): Promise<void> {
   let aiderOk = false;
   if (wantAider && (hasAider || opts.local)) {
     try {
-      aiderOk = installAiderRead(root, out);
+      aiderOk = configStep(() => installAiderRead(root, out)) === true;
       if (aiderOk && hasAider) manager.set("agent.environments.aider.enabled", true);
     } catch (e) {
       console.error(fmt.error(`Failed to install Aider integration: ${e}`));
@@ -1710,7 +1637,7 @@ export async function runAgentInit(opts: AgentInitOptions): Promise<void> {
   let hermesOk = false;
   if (wantHermes && hasHermes) {
     try {
-      hermesOk = installHermesMcp(root, out);
+      hermesOk = configStep(() => installHermesMcp(root, out)) === true;
       if (hermesOk) manager.set("agent.environments.hermes.enabled", true);
     } catch (e) {
       console.error(fmt.error(`Failed to install Hermes integration: ${e}`));
@@ -1724,7 +1651,7 @@ export async function runAgentInit(opts: AgentInitOptions): Promise<void> {
   let openCodeOk = false;
   if (wantOpenCode && hasOpenCode) {
     try {
-      openCodeOk = installOpenCodeMcp(root, out);
+      openCodeOk = configStep(() => installOpenCodeMcp(root, out)) === true;
       if (openCodeOk) manager.set("agent.environments.opencode.enabled", true);
     } catch (e) {
       console.error(fmt.error(`Failed to install OpenCode integration: ${e}`));

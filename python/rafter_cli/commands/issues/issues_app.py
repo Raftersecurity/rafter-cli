@@ -325,7 +325,7 @@ def _read_input(text: str | None, file: str | None) -> str:
     if file:
         return Path(file).read_text(encoding="utf-8-sig", errors="replace")
     if not sys.stdin.isatty():
-        return sys.stdin.read()
+        return sys.stdin.buffer.read().decode("utf-8-sig", "replace")
     return ""
 
 

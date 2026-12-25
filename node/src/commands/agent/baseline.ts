@@ -5,6 +5,7 @@ import path from "path";
 import { fmt } from "../../utils/formatter.js";
 import { ConfigManager } from "../../core/config-manager.js";
 import { selectEngine, scanFile, scanDirectory } from "./scan.js";
+import { stripBom } from "../../utils/config-file.js";
 
 const BASELINE_PATH = path.join(os.homedir(), ".rafter", "baseline.json");
 
@@ -27,7 +28,7 @@ function loadBaseline(): Baseline {
     return { version: 1, created: "", updated: "", entries: [] };
   }
   try {
-    return JSON.parse(fs.readFileSync(BASELINE_PATH, "utf-8")) as Baseline;
+    return JSON.parse(stripBom(fs.readFileSync(BASELINE_PATH, "utf-8"))) as Baseline;
   } catch {
     return { version: 1, created: "", updated: "", entries: [] };
   }

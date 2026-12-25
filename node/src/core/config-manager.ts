@@ -3,6 +3,7 @@ import path from "path";
 import { RafterConfig } from "./config-schema.js";
 import { getDefaultConfig, getConfigPath, getRafterDir, CONFIG_VERSION } from "./config-defaults.js";
 import { loadPolicy, findPolicyFile } from "./policy-loader.js";
+import { stripBom } from "../utils/config-file.js";
 
 const VALID_RISK_LEVELS = new Set(["minimal", "moderate", "aggressive"]);
 const VALID_COMMAND_MODES = new Set(["allow-all", "approve-dangerous", "deny-list"]);
@@ -213,7 +214,7 @@ export class ConfigManager {
     }
 
     try {
-      const content = fs.readFileSync(this.configPath, "utf-8");
+      const content = stripBom(fs.readFileSync(this.configPath, "utf-8"));
       const parsed = JSON.parse(content);
       const raw = camelizeKeys(parsed);
       adoptTopLevelPlusApproval(raw);

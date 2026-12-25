@@ -9,6 +9,7 @@ import { minimatch } from "minimatch";
 import { Pattern, PatternMatch } from "./pattern-engine.js";
 import { getRafterDir } from "./config-defaults.js";
 import type { ScanIgnoreRule } from "./config-schema.js";
+import { stripBom } from "../utils/config-file.js";
 
 // ---------------------------------------------------------------------------
 // Custom pattern loading
@@ -71,7 +72,7 @@ function loadTxtPatterns(file: string): Pattern[] {
 
 function loadJsonPatterns(file: string): Pattern[] {
   try {
-    const data = JSON.parse(fs.readFileSync(file, "utf-8"));
+    const data = JSON.parse(stripBom(fs.readFileSync(file, "utf-8")));
     if (!Array.isArray(data)) return [];
     const patterns: Pattern[] = [];
     for (const entry of data) {

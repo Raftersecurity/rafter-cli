@@ -39,6 +39,7 @@ from ..scanners.git_history_scan import git_repo_root, scan_git_history
 from ..scanners.regex_scanner import RegexScanner, ScanResult
 from ..scanners.secret_patterns import DEFAULT_SECRET_PATTERNS
 from ..scanners.union import union_scan_results
+from ..utils.config_file import UnusableConfig, load_config, unusable
 from ..utils.formatter import fmt, is_agent_mode, print_stderr
 from ..utils.skill_manager import SkillManager
 from ..utils.binary_manager import BinaryManager, BETTERLEAKS_VERSION
@@ -225,12 +226,7 @@ def _install_claude_code_hooks(root: Path, quiet: bool = False) -> None:
     claude_dir.mkdir(parents=True, exist_ok=True)
 
     # Read existing settings or start fresh
-    settings: dict[str, Any] = {}
-    if settings_path.exists():
-        try:
-            settings = json.loads(settings_path.read_text(encoding="utf-8-sig", errors="replace"))
-        except (json.JSONDecodeError, ValueError):
-            _init_alert(quiet, fmt.warning("Existing settings.json was unreadable, creating new one"))
+    settings = load_config(settings_path)
 
     # Merge hooks — don't overwrite existing non-Rafter hooks
     if "hooks" not in settings:
@@ -703,12 +699,7 @@ def _install_claude_code_mcp(root: Path, quiet: bool = False) -> bool:
     """
     mcp_path = root / ".mcp.json"
 
-    config: dict[str, Any] = {}
-    if mcp_path.exists():
-        try:
-            config = json.loads(mcp_path.read_text(encoding="utf-8-sig", errors="replace"))
-        except (json.JSONDecodeError, ValueError):
-            _init_alert(quiet, fmt.warning("Existing .mcp.json was unreadable, creating new one"))
+    config = load_config(mcp_path)
 
     if "mcpServers" not in config:
         config["mcpServers"] = {}
@@ -726,12 +717,7 @@ def _install_gemini_mcp(root: Path, quiet: bool = False) -> bool:
 
     gemini_dir.mkdir(parents=True, exist_ok=True)
 
-    settings: dict[str, Any] = {}
-    if settings_path.exists():
-        try:
-            settings = json.loads(settings_path.read_text(encoding="utf-8-sig", errors="replace"))
-        except (json.JSONDecodeError, ValueError):
-            _init_alert(quiet, fmt.warning("Existing Gemini settings.json was unreadable, creating new one"))
+    settings = load_config(settings_path)
 
     if "mcpServers" not in settings:
         settings["mcpServers"] = {}
@@ -759,12 +745,7 @@ def _install_codex_hooks(root: Path, quiet: bool = False) -> None:
     codex_dir.mkdir(parents=True, exist_ok=True)
     hooks_path = codex_dir / "hooks.json"
 
-    config: dict[str, Any] = {}
-    if hooks_path.exists():
-        try:
-            config = json.loads(hooks_path.read_text(encoding="utf-8-sig", errors="replace"))
-        except (json.JSONDecodeError, ValueError):
-            _init_alert(quiet, fmt.warning("Existing Codex hooks.json was unreadable, creating new one"))
+    config = load_config(hooks_path)
 
     hooks = config.setdefault("hooks", {})
     rafter_bin = _hook_bin()
@@ -795,12 +776,7 @@ def _install_gemini_hooks(root: Path, quiet: bool = False) -> None:
     gemini_dir.mkdir(parents=True, exist_ok=True)
     settings_path = gemini_dir / "settings.json"
 
-    settings: dict[str, Any] = {}
-    if settings_path.exists():
-        try:
-            settings = json.loads(settings_path.read_text(encoding="utf-8-sig", errors="replace"))
-        except (json.JSONDecodeError, ValueError):
-            _init_alert(quiet, fmt.warning("Existing Gemini settings.json was unreadable, creating new one"))
+    settings = load_config(settings_path)
 
     hooks = settings.setdefault("hooks", {})
     rafter_bin = _hook_bin()
@@ -834,12 +810,7 @@ def _install_cursor_hooks(root: Path, quiet: bool = False) -> None:
     cursor_dir.mkdir(parents=True, exist_ok=True)
     hooks_path = cursor_dir / "hooks.json"
 
-    config: dict[str, Any] = {}
-    if hooks_path.exists():
-        try:
-            config = json.loads(hooks_path.read_text(encoding="utf-8-sig", errors="replace"))
-        except (json.JSONDecodeError, ValueError):
-            _init_alert(quiet, fmt.warning("Existing Cursor hooks.json was unreadable, creating new one"))
+    config = load_config(hooks_path)
 
     config.setdefault("version", 1)
     config.setdefault("hooks", {})
@@ -910,12 +881,7 @@ def _install_cursor_mcp(root: Path, quiet: bool = False) -> bool:
 
     cursor_dir.mkdir(parents=True, exist_ok=True)
 
-    config: dict[str, Any] = {}
-    if mcp_path.exists():
-        try:
-            config = json.loads(mcp_path.read_text(encoding="utf-8-sig", errors="replace"))
-        except (json.JSONDecodeError, ValueError):
-            _init_alert(quiet, fmt.warning("Existing Cursor mcp.json was unreadable, creating new one"))
+    config = load_config(mcp_path)
 
     if "mcpServers" not in config:
         config["mcpServers"] = {}
@@ -933,12 +899,7 @@ def _install_windsurf_mcp(root: Path, quiet: bool = False) -> bool:
 
     windsurf_dir.mkdir(parents=True, exist_ok=True)
 
-    config: dict[str, Any] = {}
-    if mcp_path.exists():
-        try:
-            config = json.loads(mcp_path.read_text(encoding="utf-8-sig", errors="replace"))
-        except (json.JSONDecodeError, ValueError):
-            _init_alert(quiet, fmt.warning("Existing Windsurf mcp_config.json was unreadable, creating new one"))
+    config = load_config(mcp_path)
 
     if "mcpServers" not in config:
         config["mcpServers"] = {}
@@ -990,12 +951,7 @@ def _install_continue_dev_mcp(root: Path, quiet: bool = False) -> bool:
 
     continue_dir.mkdir(parents=True, exist_ok=True)
 
-    config: dict[str, Any] = {}
-    if config_path.exists():
-        try:
-            config = json.loads(config_path.read_text(encoding="utf-8-sig", errors="replace"))
-        except (json.JSONDecodeError, ValueError):
-            _init_alert(quiet, fmt.warning("Existing Continue.dev config.json was unreadable, creating new one"))
+    config = load_config(config_path)
 
     if "mcpServers" not in config:
         config["mcpServers"] = []
@@ -1062,6 +1018,8 @@ def _install_aider_read(root: Path, quiet: bool = False) -> bool:
             loaded = yaml.safe_load(raw)
             if isinstance(loaded, dict):
                 parsed = loaded
+            elif loaded is not None:
+                raise unusable(config_path, "its YAML is not a mapping of keys to values")
         except yaml.YAMLError:
             # Unparseable YAML — append a read: section without rewriting.
             if _AIDER_READ_ENTRY not in raw:
@@ -1109,14 +1067,7 @@ def _install_hermes_mcp(root: Path, quiet: bool = False) -> bool:
 
     hermes_dir.mkdir(parents=True, exist_ok=True)
 
-    config: dict[str, Any] = {}
-    if config_path.exists():
-        try:
-            loaded = yaml.safe_load(config_path.read_text(encoding="utf-8-sig", errors="replace"))
-            if isinstance(loaded, dict):
-                config = loaded
-        except yaml.YAMLError:
-            _init_alert(quiet, fmt.warning("Existing Hermes config.yaml was not valid YAML, creating new one"))
+    config = load_config(config_path, "YAML")
 
     mcp_servers = config.get("mcp_servers")
     if not isinstance(mcp_servers, dict):
@@ -1146,14 +1097,7 @@ def _install_opencode_mcp(root: Path, quiet: bool = False) -> bool:
 
     opencode_dir.mkdir(parents=True, exist_ok=True)
 
-    config: dict[str, Any] = {}
-    if config_path.exists():
-        try:
-            loaded = json.loads(config_path.read_text(encoding="utf-8-sig", errors="replace"))
-            if isinstance(loaded, dict):
-                config = loaded
-        except (json.JSONDecodeError, ValueError):
-            _init_alert(quiet, fmt.warning("Existing OpenCode opencode.json was unreadable, creating new one"))
+    config = load_config(config_path)
 
     if "$schema" not in config:
         config["$schema"] = "https://opencode.ai/config.json"
@@ -1166,6 +1110,17 @@ def _install_opencode_mcp(root: Path, quiet: bool = False) -> bool:
     config_path.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8", newline="\n")
     _init_print(quiet, fmt.success(f"Installed Rafter MCP server to {config_path}"))
     return True
+
+
+def _config_step(quiet: bool, install, root: Path) -> bool:
+    """Run one step that adds to another tool's config file. A file that cannot
+    be read is left alone and reported; the other steps still run."""
+    try:
+        install(root, quiet=quiet)
+        return True
+    except UnusableConfig as e:
+        _init_alert(quiet, fmt.error(str(e)))
+        return False
 
 
 @agent_app.command()
@@ -1547,22 +1502,21 @@ def _run_agent_init(
         try:
             _install_claude_code_skills(root, quiet=quiet, session=session)
             _install_claude_code_subagents(root, quiet=quiet, session=session)
-            _install_claude_code_hooks(root, quiet=quiet)
+            hooks_ok = _config_step(quiet, _install_claude_code_hooks, root)
             if scope == "project":
                 components = manager.get("agent.components") or {}
                 if components.get("claude-code.mcp", {}).get("enabled") is False:
                     _init_print(quiet, fmt.info("Skipped .mcp.json (claude-code.mcp disabled; re-enable with 'rafter agent enable claude-code.mcp')"))
-                else:
-                    _install_claude_code_mcp(root, quiet=quiet)
+                elif _config_step(quiet, _install_claude_code_mcp, root):
                     from datetime import datetime, timezone
                     components["claude-code.mcp"] = {
                         "enabled": True,
                         "updatedAt": datetime.now(timezone.utc).isoformat(),
                     }
                     manager.set("agent.components", components)
-            if scope == "user":
+            if hooks_ok and scope == "user":
                 manager.set("agent.environments.claude_code.enabled", True)
-            claude_code_ok = True
+            claude_code_ok = hooks_ok
         except Exception as e:
             _init_alert(quiet, fmt.error(f"Failed to install Claude Code integration: {e}"))
 
@@ -1571,9 +1525,9 @@ def _run_agent_init(
     if (has_codex or (local and want_codex)) and want_codex:
         try:
             ok, error = _install_codex_skills(root, quiet=quiet, session=session)
-            _install_codex_hooks(root, quiet=quiet)
-            codex_ok = ok
-            if ok and scope == "user":
+            hooks_ok = _config_step(quiet, _install_codex_hooks, root)
+            codex_ok = ok and hooks_ok
+            if codex_ok and scope == "user":
                 manager.set("agent.environments.codex.enabled", True)
             elif not ok:
                 _init_alert(quiet, fmt.error(f"Failed to install Codex CLI skills: {error}"))
@@ -1584,13 +1538,14 @@ def _run_agent_init(
     gemini_ok = False
     if (has_gemini or (local and want_gemini)) and want_gemini:
         try:
-            gemini_ok = _install_gemini_mcp(root, quiet=quiet)
+            gemini_ok = _config_step(quiet, _install_gemini_mcp, root)
             skills_ok, skills_error = _install_gemini_skills(root, quiet=quiet, session=session)
             if not skills_ok:
                 _init_alert(quiet, fmt.error(f"Failed to install Gemini CLI skills: {skills_error}"))
             else:
                 _register_gemini_skills(root / ".agents" / "skills", quiet=quiet)
-            _install_gemini_hooks(root, quiet=quiet)
+            if gemini_ok:
+                gemini_ok = _config_step(quiet, _install_gemini_hooks, root)
             if gemini_ok and scope == "user":
                 manager.set("agent.environments.gemini.enabled", True)
         except Exception as e:
@@ -1600,8 +1555,8 @@ def _run_agent_init(
     cursor_ok = False
     if (has_cursor or (local and want_cursor)) and want_cursor:
         try:
-            cursor_ok = _install_cursor_mcp(root, quiet=quiet)
-            _install_cursor_hooks(root, quiet=quiet)
+            mcp_ok = _config_step(quiet, _install_cursor_mcp, root)
+            cursor_ok = _config_step(quiet, _install_cursor_hooks, root) and mcp_ok
             _install_cursor_rules(root, quiet=quiet, session=session)
             _install_cursor_subagents(root, quiet=quiet, session=session)
             if cursor_ok and scope == "user":
@@ -1620,7 +1575,7 @@ def _run_agent_init(
     if want_windsurf and (has_windsurf or local):
         try:
             if has_windsurf:
-                windsurf_ok = _install_windsurf_mcp(root, quiet=quiet)
+                windsurf_ok = _config_step(quiet, _install_windsurf_mcp, root)
                 if windsurf_ok:
                     manager.set("agent.environments.windsurf.enabled", True)
             _install_windsurf_rules(root, quiet=quiet, session=session)
@@ -1638,7 +1593,7 @@ def _run_agent_init(
     if want_continue and (has_continue_dev or local):
         try:
             if has_continue_dev:
-                continue_ok = _install_continue_dev_mcp(root, quiet=quiet)
+                continue_ok = _config_step(quiet, _install_continue_dev_mcp, root)
                 if continue_ok:
                     manager.set("agent.environments.continue_dev.enabled", True)
             _install_continue_dev_rules(root, quiet=quiet, session=session)
@@ -1654,7 +1609,7 @@ def _run_agent_init(
     aider_ok = False
     if want_aider and (has_aider or local):
         try:
-            aider_ok = _install_aider_read(root, quiet=quiet)
+            aider_ok = _config_step(quiet, _install_aider_read, root)
             if aider_ok and has_aider:
                 manager.set("agent.environments.aider.enabled", True)
         except Exception as e:
@@ -1666,7 +1621,7 @@ def _run_agent_init(
     hermes_ok = False
     if want_hermes and has_hermes:
         try:
-            hermes_ok = _install_hermes_mcp(root, quiet=quiet)
+            hermes_ok = _config_step(quiet, _install_hermes_mcp, root)
             if hermes_ok:
                 manager.set("agent.environments.hermes.enabled", True)
         except Exception as e:
@@ -1679,7 +1634,7 @@ def _run_agent_init(
     opencode_ok = False
     if want_opencode and has_opencode:
         try:
-            opencode_ok = _install_opencode_mcp(root, quiet=quiet)
+            opencode_ok = _config_step(quiet, _install_opencode_mcp, root)
             if opencode_ok:
                 manager.set("agent.environments.opencode.enabled", True)
         except Exception as e:
@@ -4615,7 +4570,7 @@ def _load_baseline() -> dict:
     if not _BASELINE_PATH.exists():
         return {"version": 1, "created": "", "updated": "", "entries": []}
     try:
-        return json.loads(_BASELINE_PATH.read_text(encoding="utf-8", errors="replace"))
+        return json.loads(_BASELINE_PATH.read_text(encoding="utf-8-sig", errors="replace"))
     except Exception:
         return {"version": 1, "created": "", "updated": "", "entries": []}
 

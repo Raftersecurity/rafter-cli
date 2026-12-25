@@ -21,7 +21,7 @@ def locale_env(tmp_path_factory) -> dict:
     """Environment variables that give Python a system encoding other than UTF-8."""
     base = {"PYTHONUTF8": "0", "PYTHONCOERCECLOCALE": "0"}
     if sys.platform == "win32":
-        return base
+        return base  # the system's own encoding, cp1252
 
     def works(env: dict) -> bool:
         r = subprocess.run([sys.executable, "-c", _PROBE], capture_output=True, env={**os.environ, **env})
@@ -51,13 +51,13 @@ def home(tmp_path):
 
 @pytest.fixture
 def rafter(locale_env, home):
-    def run(*args, cwd=None):
+    def run(*args, cwd=None, input=None):
         env = {
             **os.environ, **locale_env,
             "HOME": str(home), "USERPROFILE": str(home), "RAFTER_DISABLE_AUTO_UPDATE": "1",
         }
         env.pop("PYTHONIOENCODING", None)
-        return subprocess.run([sys.executable, "-m", "rafter_cli", *args], capture_output=True, cwd=cwd, env=env)
+        return subprocess.run([sys.executable, "-m", "rafter_cli", *args], input=input, capture_output=True, cwd=cwd, env=env)
 
     return run
 
@@ -221,3 +221,25 @@ def test_config_with_a_mark_and_other_letters_is_read(rafter, home):
     )
     r = rafter("agent", "config", "get", "agent.riskLevel")
     assert r.returncode == 0 and b"aggressive" in r.stdout, r.stdout + r.stderr
+
+
+SCAN = [{"file": "données/é.py", "matches": [{"line": 1, "redacted": "AKIA****", "pattern": {"name": "Clé", "severity": "high"}}]}]
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ("report",),
+        ("notify", "--dry-run", "--webhook", "https://example.invalid/hook"),
+        ("issues", "create", "from-text", "--dry-run", "--repo", "o/r"),
+    ],
+    ids=["report", "notify", "issues"],
+)
+def test_piped_input_is_utf8_with_or_without_a_mark(rafter, tmp_path, args):
+    page = tmp_path / "report.html"
+    args = (*args, "-o", str(page)) if args == ("report",) else args
+    r = rafter(*args, input=json.dumps(SCAN, ensure_ascii=False).encode("utf-8-sig"))
+    assert r.returncode == 0, r.stderr
+    # `report` writes its page to the file, the others JSON with its letters escaped.
+    out = page.read_text(encoding="utf-8") if page.exists() else json.dumps(json.loads(r.stdout), ensure_ascii=False)
+    assert "données/é.py" in out, out

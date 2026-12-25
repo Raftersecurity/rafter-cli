@@ -11,6 +11,7 @@ import { detectRepo } from "../../utils/git.js";
 import { fmt } from "../../utils/formatter.js";
 import { EXIT_GENERAL_ERROR } from "../../utils/api.js";
 import { createIssue } from "./github-client.js";
+import { stripBom } from "../../utils/config-file.js";
 
 export function createFromTextCommand(): Command {
   return new Command("from-text")
@@ -106,7 +107,7 @@ async function readInput(opts: {
   file?: string;
 }): Promise<string> {
   if (opts.text) return opts.text;
-  if (opts.file) return fs.readFileSync(opts.file, "utf-8");
+  if (opts.file) return stripBom(fs.readFileSync(opts.file, "utf-8"));
 
   // Read from stdin if available (piped input)
   if (!process.stdin.isTTY) {

@@ -114,18 +114,13 @@ describe("agent init --with-opencode", () => {
     expect(second).toBe(first);
   });
 
-  it("recovers from an unreadable / malformed JSON config", () => {
-    fs.writeFileSync(
-      openCodeConfigPath(home),
-      "{ this is not valid json",
-      "utf-8",
-    );
+  it("leaves an unreadable / malformed JSON config as it is", () => {
+    fs.writeFileSync(openCodeConfigPath(home), "{ this is not valid json", "utf-8");
 
     const r = runCli(["agent", "init", "--with-opencode"], home);
     expect(r.exitCode).toBe(0);
-    const cfg = readOpenCodeConfig(home);
-    expect(cfg.mcp?.rafter?.type).toBe("local");
-    expect(cfg.mcp?.rafter?.command).toEqual(["rafter", "mcp", "serve"]);
+    expect(r.stderr).toMatch(/unchanged/);
+    expect(fs.readFileSync(openCodeConfigPath(home), "utf-8")).toBe("{ this is not valid json");
   });
 
   it("coerces an array-shaped mcp block (wrong shape) into an object", () => {

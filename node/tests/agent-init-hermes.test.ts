@@ -103,17 +103,15 @@ describe("agent init --with-hermes", () => {
     expect(second).toBe(first);
   });
 
-  it("recovers from an unreadable / malformed YAML config", () => {
-    fs.writeFileSync(
-      path.join(home, ".hermes", "config.yaml"),
-      "mcp_servers: [this is not\n  a valid: mapping",
-      "utf-8",
-    );
+  it("leaves an unreadable / malformed YAML config as it is", () => {
+    const file = path.join(home, ".hermes", "config.yaml");
+    const broken = "mcp_servers: [this is not\n  a valid: mapping";
+    fs.writeFileSync(file, broken, "utf-8");
 
     const r = runCli(["agent", "init", "--with-hermes"], home);
     expect(r.exitCode).toBe(0);
-    const cfg = readHermesConfig(home);
-    expect(cfg.mcp_servers?.rafter?.command).toBe("rafter");
+    expect(r.stderr).toMatch(/unchanged/);
+    expect(fs.readFileSync(file, "utf-8")).toBe(broken);
   });
 
   it("coerces an array-shaped mcp_servers (wrong shape) into a dict", () => {
