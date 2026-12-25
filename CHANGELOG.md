@@ -16,7 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - GitHub Action (`github-action/`): an empty report, or a reply that is not one JSON document, is `status: unreadable` and fails the job with any jq version. A scan that fails before its report is read has `status: failed` and gives the reason.
 - GitHub Action (`github-action/`): text from the server takes one line in the job log, without control characters, and a `%` in it shows as sent.
 - GitHub Action (`github-action/`): a report whose `status` is something other than `completed` is `status: unreadable` and fails the job, and the message names it. A report with no `status` is still counted.
-- GitHub Action (`github-action/`): the PR comment needs no checkout, fits GitHub's length limit and says when the end of the report is left out. The previous comment is deleted only after the new one is posted.
+- GitHub Action (`github-action/`): the PR comment needs no checkout, fits GitHub's length limit and says when the report is cut. Earlier comments are deleted only after the new one is posted, on every page of a long conversation, and only when the action wrote them. The report is now the last part of the comment.
 
 ## [0.13.2] - Unreleased
 

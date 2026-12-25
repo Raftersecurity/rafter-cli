@@ -27,8 +27,8 @@ rafter_say() {
 
 # rafter_fit_report MAX_CHARS < MARKDOWN
 #
-# Prints the leading lines that fit in MAX_CHARS, closing a code block that the
-# cut leaves open, then one last line with the number of lines left out.
+# Prints the first MAX_CHARS characters, then one last line with the number of
+# lines that are not shown in full.
 rafter_fit_report() {
   LC_ALL=C awk -v max="$1" '
     left { left++; next }
@@ -36,20 +36,18 @@ rafter_fit_report() {
       # Without UTF-8 continuation bytes, length() counts characters.
       chars = $0
       gsub(/[\200-\277]/, "", chars)
-      size += length(chars) + 1
-      if (size > max) { left = 1; next }
-      print
-      if (match($0, /^ *(```+|~~~+)/)) {
-        mark = substr($0, 1, RLENGTH)
-        gsub(/ /, "", mark)
-        if (fence == "") fence = mark
-        else if (index(mark, fence) == 1 && substr($0, RLENGTH + 1) ~ /^[ \t\r]*$/) fence = ""
+      if (size + length(chars) + 1 > max) {
+        line = substr($0, 1, 4 * (max - size))
+        for (i = 1; i <= length(line); i++)
+          if (substr(line, i, 1) !~ /[\200-\277]/ && ++size >= max) break
+        print substr(line, 1, i - 1)
+        left = 1
+        next
       }
+      size += length(chars) + 1
+      print
     }
-    END {
-      if (left && fence != "") print fence
-      print left + 0
-    }'
+    END { print left + 0 }'
 }
 
 # rafter_uncounted THRESHOLD UNKNOWN ERROR_RATED

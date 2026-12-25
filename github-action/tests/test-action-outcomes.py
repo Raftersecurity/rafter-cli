@@ -231,55 +231,80 @@ def main():
             SEVERITY_THRESHOLD="none", PARTIAL="", ALLOW_PARTIAL="", SCAN_ID="s1",
             files={"rafter-results.md": '{"markdown": ""}'},
         )
-        gh.write_text('#!/bin/sh\n[ "$1" = api ] && exit 0\nwhile [ $# -gt 0 ]; do [ "$1" = --body-file ] && cat "$2"; shift; done\n')
-        _, body, _ = run(
-            "Comment on PR", PATH=f"{bin_dir}:{os.environ['PATH']}", FINDINGS_COUNT="0",
-            CRITICAL_COUNT="0", HIGH_COUNT="0", MEDIUM_COUNT="0", LOW_COUNT="0",
-            SEVERITY_THRESHOLD="high", PARTIAL="true", ALLOW_PARTIAL="", SCAN_ID="s1",
-            files={"rafter-results.md": '{"markdown": ""}'},
-        )
+        check("a comment the token cannot post is a warning, not a failure",
+              code == 0 and "::warning::" in log, log)
 
-        def comment(report, post_exit=0):
-            """Post `report` over an earlier comment 77; return (exit, log, gh calls, body)."""
-            calls, posted = Path(bin_dir, "calls"), Path(bin_dir, "posted")
+        marker = "<!-- rafter-security-scan -->"
+        heading = "## :warning: Rafter Security Scan\n\n**3 security findings detected**"
+        pages = [[
+            {"id": 10, "body": heading},
+            {"id": 11, "body": f"> {heading}\n\nIs this one real?"},
+            {"id": 12, "body": "The Rafter Security Scan is green now."},
+            {"id": 13, "body": f"The bot starts with `{marker}`."},
+        ], [{"id": 20, "body": f"{marker}\n{heading}"}]]
+        calls, posted, listed = (Path(bin_dir, n) for n in ("calls", "posted", "listed"))
+        for number, page in enumerate(pages, 1):
+            Path(f"{listed}{number}").write_text(json.dumps(page))
+
+        def comment(report, post_exit=0, **env):
+            """Comment on a pull request that has `pages`; return (exit, log, gh calls, body)."""
             calls.write_text("")
-            gh.write_text(f'''#!/bin/sh
+            gh.write_text(f'''#!/bin/bash
 echo "$@" >> {calls}
-if [ "$1" = api ]; then [ "$2" = -X ] || echo 77; exit 0; fi
+if [ "$1 $2" = "api -X" ]; then exit 0; fi
+if [ "$1" = api ]; then
+  for last; do :; done
+  jq -r "$last" {listed}1
+  [[ " $* " != *" --paginate "* ]] || jq -r "$last" {listed}2
+  exit 0
+fi
 while [ $# -gt 0 ]; do [ "$1" = --body-file ] && cat "$2" > {posted}; shift; done
 exit {post_exit}
 ''')
-            code, log, _ = run(
-                "Comment on PR", PATH=f"{bin_dir}:{os.environ['PATH']}", FINDINGS_COUNT="3",
+            code, log, _ = run("Comment on PR", **{**dict(
+                PATH=f"{bin_dir}:{os.environ['PATH']}", FINDINGS_COUNT="3",
                 CRITICAL_COUNT="0", HIGH_COUNT="1", MEDIUM_COUNT="0", LOW_COUNT="0",
                 ERROR_COUNT="1", UNKNOWN_COUNT="2", SEVERITY_THRESHOLD="critical",
-                PARTIAL="true", ALLOW_PARTIAL="", SCAN_ID="s1",
+                PARTIAL="", ALLOW_PARTIAL="", SCAN_ID="s1",
                 files={"rafter-results.md": json.dumps({"markdown": report})},
-            )
+            ), **env})
             return code, log, calls.read_text().splitlines(), posted.read_text()
 
-        code, log, calls, body = comment("# Short report\n\nlast line")
-        verbs = [" ".join(c.split()[:3]) for c in calls]
-        check("the new comment is posted before the previous one is deleted",
-              code == 0 and verbs[1:] == ["pr comment 1", "api -X DELETE"] and calls[2].endswith("/77"), str(calls))
-        check("the comment is posted without needing a checkout", "--repo 1" in calls[1], str(calls))
+        code, log, made, body = comment("# Short report\n\nlast line")
+        check("the new comment is posted, then exactly the action's own old ones are deleted",
+              code == 0 and "pr comment 1" in made[1]
+              and [c.split("/")[-1] for c in made[2:]] == ["10", "20"]
+              and all("-X DELETE" in c for c in made[2:]), str(made))
+        check("the new comment starts with the marker that finds it later",
+              body.startswith(f"{marker}\n## :rotating_light: Rafter Security Scan\n"), body)
+        check("the comment is posted without needing a checkout", "--repo 1" in made[1], str(made))
         check("the comment says which findings the threshold does not check",
               "| Unknown | 2 |" in body and "unknown or missing severity: 2." in body
               and "Findings rated 'error': 1." in body, body)
-        check("a short report is posted whole", "\nlast line\n" in body and "left out" not in body, body)
-        code, log, calls, _ = comment("x", post_exit=1)
+        check("a short report is posted whole", "\nlast line\n\n</details>\n" in body and "cut here" not in body, body)
+        code, log, made, _ = comment("x", post_exit=1)
         check("a comment that cannot be posted leaves the previous one in place",
-              code == 0 and "::warning::" in log and not any("DELETE" in c for c in calls), str(calls))
-        code, _, _, body = comment("```\n" + "\u00e9 finding line\n" * 6000 + "```\nlast line")
-        shown = body.count("\u00e9 finding line\n")
-        check("a long report is cut to GitHub's limit, says so, and closes its code block",
-              code == 0 and 60000 < len(body) <= 65536 and f"lines left out: {6002 - shown}" in body
-              and "\u00e9 finding line\n```\n\n</details>" in body and "Scan ID: s1" in body,
-              f"length {len(body)}\n{body[-300:]}")
-        check("the comment on a partial scan shows no check mark and names both choices",
-              "allow-partial: false" in body and "allow-partial: true" in body and "Partial scan" in body and "white_check_mark" not in body and "No security findings" not in body, body)
-        check("a comment the token cannot post is a warning, not a failure",
-              code == 0 and "::warning::" in log, log)
+              code == 0 and "::warning::" in log and not any("DELETE" in c for c in made), str(made))
+
+        wide = "\u00e9" * 20 + "\n"
+        code, _, _, body = comment(wide * 6000 + "last line", SEVERITY_THRESHOLD="none")
+        shown = body.count(wide)
+        check("a long report is cut near GitHub's limit in characters, and the comment says so",
+              code == 0 and 63000 < len(body) <= 65536 and f"not shown in full: {6001 - shown})" in body,
+              f"length {len(body)}, shown {shown}\n{body[:900]}")
+        check("nothing but the report comes after the start of the report",
+              all(0 <= body.find(t) < body.find("<details>") for t in ("cut here", "report-only", "Scan ID: s1"))
+              and body.endswith("\u00e9\n\n</details>\n"), body[:900] + body[-60:])
+        code, _, _, body = comment("# Title\n" + "\u00e9" * 70000 + "\nend")
+        check("a line over the limit is shown in part",
+              code == 0 and 63000 < len(body) <= 65536 and "# Title\n" + "\u00e9" * 60000 in body
+              and "not shown in full: 2)" in body, f"length {len(body)}\n{body[:900]}")
+
+        _, _, _, body = comment("", FINDINGS_COUNT="0", HIGH_COUNT="0", ERROR_COUNT="0",
+                                UNKNOWN_COUNT="0", SEVERITY_THRESHOLD="high", PARTIAL="true")
+        check("the comment on a partial scan with no findings shows no check mark and names both choices",
+              "allow-partial: false" in body and "allow-partial: true" in body and "Partial scan" in body
+              and ":warning:" in body and "white_check_mark" not in body and "No security findings" not in body, body)
 
     server.shutdown()
     print(f"Failures: {len(failures)}")

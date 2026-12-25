@@ -583,9 +583,9 @@ runs:
         MD_REPORT=$(jq -r '.markdown // empty' "${{ runner.temp }}/rafter-results.md" 2>/dev/null || cat "${{ runner.temp }}/rafter-results.md")
 
         # GitHub takes 65536 characters; the rest of the comment needs under 2500.
-        MD_REPORT=$(printf '%s\n' "$MD_REPORT" | rafter_fit_report 63000)
-        LINES_CUT="${MD_REPORT##*$'\n'}"
-        MD_REPORT="${MD_REPORT%$'\n'*}"
+        FITTED=$(printf '%s\n' "$MD_REPORT" | rafter_fit_report 63000)
+        LINES_CUT=$(printf '%s\n' "$FITTED" | tail -n 1)
+        MD_REPORT=$(printf '%s\n' "$FITTED" | LC_ALL=C sed '$d')
 
         if [ "$FINDINGS_COUNT" -eq 0 ]; then
           ICON="white_check_mark"
@@ -607,6 +607,7 @@ runs:
         # an unindented heredoc body breaks the outer YAML `run: |` block scalar.
         COMMENT_FILE="${{ runner.temp }}/rafter-pr-comment.md"
         {
+          echo "<!-- rafter-security-scan -->"
           echo "## :${ICON}: Rafter Security Scan"
           echo ""
           echo "**${HEADLINE}**"
@@ -625,14 +626,16 @@ runs:
           echo ""
           rafter_uncounted "$SEVERITY_THRESHOLD" "$UNKNOWN_COUNT" "$ERROR_COUNT" | sed G
           if [ "$LINES_CUT" -gt 0 ]; then
-            echo "The full report is too long for a comment, so its end is left out here (lines left out: ${LINES_CUT}). The complete report is in this run's \`rafter-security-results\` artifact."
+            echo "The full report is too long for a comment, so it is cut here (lines not shown in full: ${LINES_CUT}). The complete report is in this run's \`rafter-security-results\` artifact."
             echo ""
           fi
-          echo "<details>"
-          echo ""
           rafter_report_only_tip "$FINDINGS_COUNT" "$SEVERITY_THRESHOLD"
           echo "---"
           echo "<sub>Scan ID: ${SCAN_ID} | Powered by [Rafter](https://rafter.so)</sub>"
+          echo ""
+          # Last, because an open code block or HTML tag in the report takes in
+          # everything after it.
+          echo "<details>"
           echo "<summary>Full Report</summary>"
           echo ""
         } > "$COMMENT_FILE"
@@ -644,9 +647,10 @@ runs:
         } >> "$COMMENT_FILE"
 
         # Listed before posting so the new comment is not in it, and deleted only
-        # after posting so a failure leaves the previous comment in place.
-        EXISTING=$(gh api "repos/${{ github.repository }}/issues/${{ github.event.pull_request.number }}/comments" \
-          --jq '.[] | select(.body | contains("Rafter Security Scan")) | .id' 2>/dev/null || true)
+        # after posting so a failure leaves the previous comment in place. Matched
+        # by how the body starts: a person's comment can quote the heading.
+        EXISTING=$(gh api --paginate "repos/${{ github.repository }}/issues/${{ github.event.pull_request.number }}/comments" \
+          --jq '.[] | select(.body | startswith("<!-- rafter-security-scan -->") or test("^## :[a-z_]+: Rafter Security Scan")) | .id' 2>/dev/null || true)
 
         # Fork, Dependabot and read-only tokens cannot comment; that is not a finding.
         # --repo: without it gh looks for a checkout, which the job may not have.

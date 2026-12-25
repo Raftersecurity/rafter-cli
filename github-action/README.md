@@ -106,7 +106,7 @@ Rafter rates a finding `error`, `warning` or `note`. The action counts these as 
 
 ## PR comments
 
-Each run posts a new comment and then deletes the previous one. If the comment cannot be posted, the previous one stays and the job goes on with a warning. GitHub limits the length of a comment, so the end of a very long report is left out and the comment says so; the `rafter-security-results` artifact has the complete report. Commenting does not need a checkout.
+Each run posts a new comment and then deletes the action's own earlier ones; other comments stay, also when they quote it. If the comment cannot be posted, the previous one stays and the job goes on with a warning. GitHub limits the length of a comment, so a very long report is cut and the comment says so; the `rafter-security-results` artifact has the complete report. Commenting does not need a checkout.
 
 ## Setup
 
