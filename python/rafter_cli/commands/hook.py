@@ -378,11 +378,14 @@ def _format_staged_secret_reason(result: dict) -> str:
             continue
         break
     what = _GIT_SCAN_KINDS[result.get("kind", "staged")]
+    # --history reads no messages.
+    cli = ("rafter secrets --range <remote>/<branch>..HEAD"
+           if any(r.file.endswith(" message") for r in result["findings"]) else what["cli"])
     return "\n".join([
         f"{result['count']} secret(s) detected in {result['files']} {what['files']}:",
         *lines,
         "Hook scan is pattern-only (betterleaks version is irrelevant). "
-        f"Run '{what['cli']}' for full detail, or add an exclude_paths/ignore "
+        f"Run '{cli}' for full detail, or add an exclude_paths/ignore "
         "rule to .rafter.yml if this is a false positive.",
     ])
 
@@ -413,7 +416,20 @@ def _scan_unpushed_commits(revisions: list[str], cwd: str | None = None, git_opt
         return {"kind": "unpushed", "secrets_found": False, "count": 0, "files": 0, "findings": [], "repo_root": cwd}
     from ..scanners.git_history_scan import LOG_CONFIG, LOG_PATCH
 
-    return _scan_git_patch("unpushed", ["git", *opts, *LOG_CONFIG, *LOG_PATCH, *revs, "--not", "--remotes"], cwd, opts)
+    sent = [*revs, "--not", "--remotes"]
+
+    def messages() -> list:
+        from ..scanners.git_range_scan import commit_message_lines, message_args, tag_message_lines
+        from ..utils.git_diff import decode_patch
+
+        log = _scan_budget.run(["git", *opts, *message_args(sent)], capture_output=True, cwd=cwd, check=True)
+        lines = commit_message_lines(decode_patch(log.stdout, "replace"))[1]
+        for rev in revs:
+            if not rev.startswith("--"):
+                lines += tag_message_lines(cwd, rev, opts)
+        return lines
+
+    return _scan_git_patch("unpushed", ["git", *opts, *LOG_CONFIG, *LOG_PATCH, *sent], cwd, opts, messages)
 
 
 def _resolves_to_commit(rev: str, cwd: str, git_opts: list[str]) -> bool:
@@ -533,7 +549,91 @@ def _shell_word(word: str) -> str | None:
     return None if re.search(r"""[$`*?\[\\"'~]""", w) else w
 
 
-def _scan_git_patch(kind: str, git_args: list[str], cwd: str, git_opts: list[str]) -> dict:
+_COMMIT_CALL = re.compile(_GIT_CALL + r"commit(?![\w-])")
+# The rest of one command: up to a separator outside quotes.
+_COMMAND_REST = re.compile(r"""(?:"(?:[^"\\]|\\.)*"|'[^']*'|[^;&|\n"'])*""")
+_MESSAGE_FILE = re.compile(
+    r"""(?:^|\s)(?:-[a-zA-Z]*F[ \t]*|--file(?:=|[ \t]+))("[^"\n]*"|'[^'\n]*'|[^\s;&|()<>]+)""")
+_MAX_MESSAGE_FILE = 1024 * 1024
+_COMMAND_TEXT = "command text"
+
+
+def _message_file_lines(command: str, cwd: str) -> tuple[list, str | None]:
+    """The lines of each file a literal ``git commit -F`` in ``command`` reads and
+    that exists by now, and the name of one too large to read. A file the command
+    writes itself has its text in the command."""
+    from ..utils.git_diff import AddedDiffLine
+
+    lines: list = []
+    for m in _COMMIT_CALL.finditer(command):
+        shell_dir = _shell_dir_at(command[:m.start()], cwd)
+        where = _git_option_dir(m.group(1), shell_dir if shell_dir is not None else cwd)
+        directory = where[0] if where else cwd
+        rest = _COMMAND_REST.match(command, m.end()).group(0)
+        for option in _MESSAGE_FILE.finditer(rest):
+            name = _shell_word(option.group(1))
+            if name is None or name == "-":
+                continue
+            file = os.path.join(directory, name)
+            try:
+                if not os.path.isfile(file):
+                    continue
+                if os.path.getsize(file) > _MAX_MESSAGE_FILE:
+                    return lines, name
+                with open(file, "rb") as f:
+                    text = f.read().decode("utf-8", errors="replace")
+            except (OSError, ValueError):
+                continue  # git cannot read it either.
+            lines += [AddedDiffLine(file=f"message file {name}", line=i + 1, text=t)
+                      for i, t in enumerate(text.split("\n"))]
+    return lines, None
+
+
+def _scan_message_text(command: str, cwd: str) -> dict | None:
+    """A secret in the text of a command that could commit, or in the file it
+    takes its message from. The message is pushed with the commit, and no diff
+    holds it."""
+    from ..core.custom_patterns import apply_suppressions
+    from ..scanners.git_diff_scan import scan_added_diff_lines
+    from ..utils.git_diff import AddedDiffLine
+
+    file_lines, too_large = _message_file_lines(command, cwd)
+    lines = [AddedDiffLine(file=_COMMAND_TEXT, line=i + 1, text=t) for i, t in enumerate(command.split("\n"))]
+    _cfg, suppressions, custom_patterns = _load_scan_config(cwd)
+    unfinished = False
+    try:
+        raw = scan_added_diff_lines(lines + file_lines, cwd, custom_patterns, _scan_budget)
+    except TimeUp as exc:
+        unfinished = True
+        raw = exc.partial
+    kept, _suppressed = apply_suppressions(raw, suppressions)
+    if kept:
+        audit = AuditLogger()
+        found = []
+        for r in kept:
+            rel = os.path.relpath(r.file, cwd)
+            audit.log_secret_detected(rel, ", ".join(dict.fromkeys(m.pattern.name for m in r.matches)), "blocked")
+            found += [f"  {rel}:{m.line} — {m.pattern.name}" for m in r.matches]
+        return {
+            "audit_reason": "secret in the text of a command that could commit",
+            "reason": "\n".join([
+                "Rafter: secret in the text of a command that could commit:",
+                *found[:_MAX_REASON_FINDINGS],
+                "A commit message is pushed with its commit. Take the secret out. If it is not meant for the commit, "
+                "run that part in a command of its own, or add an ignore rule to .rafter.yml if this is a false positive.",
+            ]),
+        }
+    if unfinished or too_large:
+        what = f"message file {too_large} is too large" if too_large else "command text is too large to scan in time"
+        return {
+            "approval": True,
+            "audit_reason": "commit message not fully scanned",
+            "reason": f"Rafter: not fully scanned for secrets. The {what}.",
+        }
+    return None
+
+
+def _scan_git_patch(kind: str, git_args: list[str], cwd: str, git_opts: list[str], messages=None) -> dict:
     def read_patch() -> str:
         from ..utils.git_diff import decode_patch
 
@@ -542,10 +642,11 @@ def _scan_git_patch(kind: str, git_args: list[str], cwd: str, git_opts: list[str
             raise RuntimeError(decode_patch(diff.stderr, "replace").strip() or f"git exited {diff.returncode}")
         return decode_patch(diff.stdout)
 
-    return _scan_patch(kind, read_patch, cwd, git_opts)
+    return _scan_patch(kind, read_patch, cwd, git_opts, messages)
 
 
-def _scan_patch(kind: str, read_patch, cwd: str, git_opts: list[str]) -> dict:
+def _scan_patch(kind: str, read_patch, cwd: str, git_opts: list[str], messages=None) -> dict:
+    """``messages`` returns lines of no file, which ``exclude_paths`` cannot name."""
     empty = {"kind": kind, "secrets_found": False, "count": 0, "files": 0, "findings": [], "repo_root": cwd}
     try:
         rev = subprocess.run(
@@ -559,9 +660,6 @@ def _scan_patch(kind: str, read_patch, cwd: str, git_opts: list[str]) -> dict:
     repo_root = rev.stdout.strip() or cwd
     try:
         output = read_patch()
-        if not output.strip():
-            return {**empty, "repo_root": repo_root}
-
         from ..utils.git_diff import parse_unified_diff_added_lines
         from ..scanners.git_diff_scan import scan_added_diff_lines
         from ..core.custom_patterns import apply_suppressions
@@ -573,19 +671,24 @@ def _scan_patch(kind: str, read_patch, cwd: str, git_opts: list[str]) -> dict:
         added = parse_unified_diff_added_lines(output, _scan_budget, lambda c, f: binaries.append((c, f)))
         for commit, file in binaries:
             added.extend(merged_binary_lines(repo_root, commit, file, git_opts))
-        if not added:
+        message_lines = messages() if messages else []
+        if not added and not message_lines:
             return {**empty, "repo_root": repo_root}
 
         scan_cfg, suppressions, custom_patterns = _load_scan_config(cwd)
         unfinished = False
-        try:
-            raw = scan_added_diff_lines(added, repo_root, custom_patterns, _scan_budget)
-        except TimeUp as exc:
-            unfinished = True
-            raw = exc.partial
+        def scan(lines: list) -> list:
+            nonlocal unfinished
+            try:
+                return scan_added_diff_lines(lines, repo_root, custom_patterns, _scan_budget)
+            except TimeUp as exc:
+                unfinished = True
+                return exc.partial
 
+        # Messages first: there is little of them.
+        in_messages = scan(message_lines)
         exclude = scan_cfg.exclude_paths if scan_cfg else None
-        after_exclude = _apply_exclude_paths(raw, exclude, repo_root)
+        after_exclude = [*_apply_exclude_paths(scan(added), exclude, repo_root), *in_messages]
         kept, _suppressed = apply_suppressions(after_exclude, suppressions)
         total = sum(len(r.matches) for r in kept)
         return {
@@ -671,6 +774,11 @@ def _evaluate_bash(command: str, control=None, cwd: str | None = None) -> dict:
         from .hook_would_stage import commit_plan, stage_step_patch
 
         plan = commit_plan(command, cwd or os.getcwd())
+        # Before the git scans: a finding here is certain, whatever time they need.
+        in_text = _scan_message_text(command, cwd or os.getcwd()) if plan["commits"] else None
+        if in_text:
+            audit.log_command_intercepted(command, False, "blocked", in_text.pop("audit_reason"))
+            return {"decision": "deny", **in_text, "risk": risk}
         unknown_dir = plan["unknown_dir"]
         how_to_pass = _HOW_TO_PASS if plan["wide"] else ""
         for d in plan["staged"]:

@@ -13,7 +13,8 @@ import { shellQuote } from "../agent/exec.js";
 import { runHookAutoUpdate } from "../agent/auto-update.js";
 import { scanAddedDiffLines } from "../../scanners/git-diff-scan.js";
 import { LOG_CONFIG, LOG_PATCH, mergedBinaryLines } from "../../scanners/git-history-scan.js";
-import { parseUnifiedDiffAddedLines, gitDiffMaxBuffer } from "../../utils/git-diff.js";
+import { commitMessageLines, messageArgs, tagMessageLines } from "../../scanners/git-range-scan.js";
+import { AddedDiffLine, parseUnifiedDiffAddedLines, gitDiffMaxBuffer } from "../../utils/git-diff.js";
 import { atMost, TimeBudget, TimeUp } from "../../utils/time-budget.js";
 import { commitPlan, stageStepPatch } from "./would-stage.js";
 import type { ScanIgnoreRule } from "../../core/config-schema.js";
@@ -411,6 +412,12 @@ function evaluateBash(command: string, control: HookControl, cwd: string = proce
   let howToPass = "";
   if (control.secretScanEnabled) {
     const plan = commitPlan(command, cwd);
+    // Before the git scans: a finding here is certain, whatever time they need.
+    const inText = plan.commits ? scanMessageText(command, cwd) : null;
+    if (inText) {
+      audit.logCommandIntercepted(command, false, "blocked", inText.auditReason);
+      return { decision: "deny", approval: inText.approval, reason: inText.reason, risk };
+    }
     unknownDir = plan.unknownDir;
     if (plan.wide) howToPass = HOW_TO_PASS;
     for (const dir of plan.staged) scans.push(["staged", () => scanStagedFiles(dir)]);
@@ -473,6 +480,84 @@ function evaluateBash(command: string, control: HookControl, cwd: string = proce
 
   audit.logCommandIntercepted(command, true, "allowed");
   return { decision: "allow", risk };
+}
+
+/** The rest of one command: up to a separator outside quotes. */
+const COMMAND_REST = /^(?:"(?:[^"\\]|\\.)*"|'[^']*'|[^;&|\n"'])*/;
+const MESSAGE_FILE = /(?:^|\s)(?:-[a-zA-Z]*F[ \t]*|--file(?:=|[ \t]+))("[^"\n]*"|'[^'\n]*'|[^\s;&|()<>]+)/g;
+const MAX_MESSAGE_FILE = 1024 * 1024;
+const COMMAND_TEXT = "command text";
+
+/**
+ * The lines of each file a literal `git commit -F` in `command` reads and that
+ * exists by now. One the command writes itself has its text in the command.
+ */
+function messageFileLines(command: string, cwd: string): { lines: AddedDiffLine[]; tooLarge?: string } {
+  const lines: AddedDiffLine[] = [];
+  for (const m of command.matchAll(new RegExp(`${GIT_CALL}commit(?![\\w-])`, "g"))) {
+    const dir = gitOptionDir(m[1], shellDirAt(command.slice(0, m.index), cwd) ?? cwd)?.dir ?? cwd;
+    const rest = COMMAND_REST.exec(command.slice(m.index! + m[0].length))![0];
+    for (const option of rest.matchAll(MESSAGE_FILE)) {
+      const name = shellWord(option[1]);
+      if (name === null || name === "-") continue;
+      const file = path.resolve(dir, name);
+      try {
+        const stat = fs.statSync(file);
+        if (!stat.isFile()) continue;
+        if (stat.size > MAX_MESSAGE_FILE) return { lines, tooLarge: name };
+        fs.readFileSync(file, "utf-8").split("\n")
+          .forEach((text, i) => lines.push({ file: `message file ${name}`, line: i + 1, text }));
+      } catch {
+        // git cannot read it either.
+      }
+    }
+  }
+  return { lines };
+}
+
+/**
+ * A secret in the text of a command that could commit, or in the file it takes
+ * its message from. The message is pushed with the commit, and no diff holds it.
+ */
+function scanMessageText(command: string, cwd: string): { reason: string; auditReason: string; approval?: boolean } | null {
+  const files = messageFileLines(command, cwd);
+  const lines = command.split("\n").map((text, i) => ({ file: COMMAND_TEXT, line: i + 1, text })).concat(files.lines);
+  const { scanCfg, suppressions } = loadScanConfig(cwd);
+  let raw: ScanResult[];
+  let unfinished = false;
+  try {
+    raw = scanAddedDiffLines(lines, cwd, scanCfg?.customPatterns, scanBudget);
+  } catch (error) {
+    if (!(error instanceof TimeUp)) throw error;
+    unfinished = true;
+    raw = error.partial as ScanResult[];
+  }
+  const { results: kept } = applySuppressions(raw, suppressions);
+  if (kept.length > 0) {
+    const found = kept.flatMap((r) => r.matches.map((m) => `  ${path.relative(cwd, r.file)}:${m.line} — ${m.pattern.name}`));
+    const audit = new AuditLogger();
+    for (const r of kept) {
+      audit.logSecretDetected(path.relative(cwd, r.file), [...new Set(r.matches.map((m) => m.pattern.name))].join(", "), "blocked");
+    }
+    return {
+      auditReason: "secret in the text of a command that could commit",
+      reason: [
+        "Rafter: secret in the text of a command that could commit:",
+        ...found.slice(0, MAX_REASON_FINDINGS),
+        "A commit message is pushed with its commit. Take the secret out. If it is not meant for the commit, " +
+          "run that part in a command of its own, or add an ignore rule to .rafter.yml if this is a false positive.",
+      ].join("\n"),
+    };
+  }
+  if (unfinished || files.tooLarge) {
+    return {
+      approval: true,
+      auditReason: "commit message not fully scanned",
+      reason: "Rafter: not fully scanned for secrets. The " +
+        (files.tooLarge ? `message file ${files.tooLarge} is too large` : "command text is too large to scan in time") + ".",
+    };
+  }
+  return null;
 }
 
 /**
@@ -661,9 +746,15 @@ export function scanUnpushedCommits(cwd: string, revisions: string[], gitOpts: s
   if (revs.length === 0) {
     return { kind: "unpushed", secretsFound: false, count: 0, files: 0, findings: [], repoRoot: cwd };
   }
-  return scanGitPatch(cwd, "unpushed", [
-    ...gitOpts, ...LOG_CONFIG, ...LOG_PATCH, ...revs, "--not", "--remotes",
-  ], gitOpts);
+  const sent = [...revs, "--not", "--remotes"];
+  const messages = () => {
+    const log = scanBudget.child(() => execFileSync("git", [...gitOpts, ...messageArgs(sent)], {
+      cwd, encoding: "utf-8", stdio: ["pipe", "pipe", "ignore"], maxBuffer: gitDiffMaxBuffer(), timeout: scanBudget.childTimeout,
+    }));
+    const tags = revs.filter((r) => !r.startsWith("--")).flatMap((r) => tagMessageLines(cwd, r, gitOpts));
+    return [...commitMessageLines(log).lines, ...tags];
+  };
+  return scanGitPatch(cwd, "unpushed", [...gitOpts, ...LOG_CONFIG, ...LOG_PATCH, ...sent], gitOpts, messages);
 }
 
 function resolvesToCommit(cwd: string, rev: string, gitOpts: string[]): boolean {
@@ -781,15 +872,20 @@ function shellWord(word: string): string | null {
   return /[$`*?[\\"'~]/.test(w) ? null : w;
 }
 
-function scanGitPatch(cwd: string, kind: StagedScanResult["kind"], gitArgs: string[], gitOpts: string[] = []): StagedScanResult {
+function scanGitPatch(
+  cwd: string, kind: StagedScanResult["kind"], gitArgs: string[], gitOpts: string[] = [], messages?: () => AddedDiffLine[],
+): StagedScanResult {
   // At the default 1 MiB buffer a larger staged diff threw ENOBUFS, the catch in
   // scanPatch returned "no secrets", and the commit skipped the scan (#274).
   return scanPatch(cwd, kind, () => scanBudget.child(() => execFileSync("git", gitArgs, {
     cwd, encoding: "utf-8", stdio: ["pipe", "pipe", "ignore"], maxBuffer: gitDiffMaxBuffer(), timeout: scanBudget.childTimeout,
-  })), gitOpts);
+  })), gitOpts, messages);
 }
 
-function scanPatch(cwd: string, kind: StagedScanResult["kind"], readPatch: () => string, gitOpts: string[]): StagedScanResult {
+/** `messages` are lines of no file, which `exclude_paths` cannot name. */
+function scanPatch(
+  cwd: string, kind: StagedScanResult["kind"], readPatch: () => string, gitOpts: string[], messages?: () => AddedDiffLine[],
+): StagedScanResult {
   const execOpts: ExecSyncOptionsWithStringEncoding = {
     cwd, encoding: "utf-8", stdio: ["pipe", "pipe", "ignore"],
   };
@@ -804,29 +900,28 @@ function scanPatch(cwd: string, kind: StagedScanResult["kind"], readPatch: () =>
   }
   try {
     const patch = readPatch().trim();
-    if (!patch) {
-      return { ...empty, repoRoot };
-    }
-
     const binaries: Array<[string, string]> = [];
     const addedLines = parseUnifiedDiffAddedLines(patch, scanBudget, (commit, file) => binaries.push([commit, file]));
     for (const [commit, file] of binaries) addedLines.push(...mergedBinaryLines(repoRoot, commit, file, gitOpts));
-    if (addedLines.length === 0) {
+    const messageLines = messages?.() ?? [];
+    if (addedLines.length === 0 && messageLines.length === 0) {
       return { ...empty, repoRoot };
     }
 
     const { scanCfg, suppressions } = loadScanConfig(cwd);
     let unfinished = false;
-    let raw: ScanResult[];
-    try {
-      raw = scanAddedDiffLines(addedLines, repoRoot, scanCfg?.customPatterns, scanBudget);
-    } catch (error) {
-      if (!(error instanceof TimeUp)) throw error;
-      unfinished = true;
-      raw = error.partial as ScanResult[];
-    }
-
-    const afterExclude = applyExcludePaths(raw, scanCfg?.excludePaths, repoRoot);
+    const scan = (lines: AddedDiffLine[]): ScanResult[] => {
+      try {
+        return scanAddedDiffLines(lines, repoRoot, scanCfg?.customPatterns, scanBudget);
+      } catch (error) {
+        if (!(error instanceof TimeUp)) throw error;
+        unfinished = true;
+        return error.partial as ScanResult[];
+      }
+    };
+    // Messages first: there is little of them.
+    const inMessages = scan(messageLines);
+    const afterExclude = applyExcludePaths(scan(addedLines), scanCfg?.excludePaths, repoRoot).concat(inMessages);
     const { results: kept } = applySuppressions(afterExclude, suppressions);
     const count = kept.reduce((sum, r) => sum + r.matches.length, 0);
 
@@ -872,11 +967,15 @@ export function formatStagedSecretReason(scan: StagedScanResult): string {
       shown++;
     }
   }
+  // --history reads no messages.
+  const cli = scan.findings.some((r) => r.file.endsWith(" message"))
+    ? "rafter secrets --range <remote>/<branch>..HEAD"
+    : GIT_SCAN_KINDS[scan.kind].cli;
   return [
     `${scan.count} secret(s) detected in ${scan.files} ${GIT_SCAN_KINDS[scan.kind].files}:`,
     ...lines,
     "Hook scan is pattern-only (betterleaks version is irrelevant). " +
-      `Run '${GIT_SCAN_KINDS[scan.kind].cli}' for full detail, or add an exclude_paths/ignore rule to .rafter.yml if this is a false positive.`,
+      `Run '${cli}' for full detail, or add an exclude_paths/ignore rule to .rafter.yml if this is a false positive.`,
   ].join("\n");
 }
 

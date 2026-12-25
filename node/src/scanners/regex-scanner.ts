@@ -15,6 +15,8 @@ export interface ScanResult {
    * "could not open". The scan command surfaces these separately.
    */
   readError?: string;
+  /** `file` names a commit or tag message, so path rules do not apply to it. */
+  notAFile?: boolean;
 }
 
 /** A human-readable reason for a file read failure. */

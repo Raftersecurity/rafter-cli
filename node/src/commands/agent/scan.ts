@@ -190,7 +190,7 @@ export function createScanCommand(): Command {
     .option("--out <file>", "Write the --json/--format output to this file instead of stdout (status lines still go to stderr)")
     .option("--staged", "Scan only git staged files")
     .option("--diff <ref>", "Scan files changed since a git ref")
-    .option("--range <range>", "Scan what the commits of a git range add, e.g. main..HEAD")
+    .option("--range <range>", "Scan what the commits of a git range add, and their messages, e.g. main..HEAD")
     .option("--range-exclude <rev>", "With --range: leave out commits reachable from a revision or refs/ prefix (repeatable)",
       (value: string, previous: string[] = []) => [...previous, value])
     .option("--engine <engine>", "Scan engine: betterleaks or patterns", "auto")
@@ -448,11 +448,15 @@ function outputSarif(
       sarifResults.push({
         ruleId,
         level: m.pattern.severity === "critical" || m.pattern.severity === "high" ? "error" : "warning",
-        message: { text: `${m.pattern.name} detected` + (m.commit ? ` (added by commit ${m.commit.slice(0, 12)})` : "") },
+        message: {
+          text: `${m.pattern.name} detected` +
+            (r.notAFile ? ` in ${r.file}` : m.commit ? ` (added by commit ${m.commit.slice(0, 12)})` : ""),
+        },
         locations: [
           {
             physicalLocation: {
-              artifactLocation: { uri: r.file.replace(/\\/g, "/"), uriBaseId: "%SRCROOT%" },
+              // Code scanning needs a URI, so a message gets one made from its name.
+              artifactLocation: { uri: r.notAFile ? r.file.replace(/[^\w.-]+/g, "-") : r.file.replace(/\\/g, "/"), uriBaseId: "%SRCROOT%" },
               region: m.line ? { startLine: m.line, startColumn: m.column ?? 1 } : undefined,
             },
           },
@@ -675,7 +679,8 @@ function outputScanResults(
     return;
   }
 
-  console.log(`\n${fmt.warning(`Found secrets in ${keptResults.length} file(s):`)}\n`);
+  const places = keptResults.some((r) => r.notAFile) ? "place(s)" : "file(s)";
+  console.log(`\n${fmt.warning(`Found secrets in ${keptResults.length} ${places}:`)}\n`);
 
   let totalMatches = 0;
   for (const result of keptResults) {
@@ -683,7 +688,7 @@ function outputScanResults(
 
     for (const match of result.matches) {
       totalMatches++;
-      const added = match.commit ? ` (added by commit ${match.commit.slice(0, 12)})` : "";
+      const added = match.commit && !result.notAFile ? ` (added by commit ${match.commit.slice(0, 12)})` : "";
       const location = (match.line ? `Line ${match.line}` : "Unknown location") + added;
       const sev = fmt.severity(match.pattern.severity);
 
@@ -695,7 +700,7 @@ function outputScanResults(
     }
   }
 
-  console.log(`\n${fmt.warning(`Total: ${totalMatches} secret(s) detected in ${keptResults.length} file(s)`)}\n`);
+  console.log(`\n${fmt.warning(`Total: ${totalMatches} secret(s) detected in ${keptResults.length} ${places}`)}\n`);
 
   if (readErrors.length > 0 && !opts.quiet) {
     console.log(`${fmt.warning(`${readErrors.length} file(s) could not be read:`)}`);
@@ -741,7 +746,8 @@ async function scanDiffFiles(
 }
 
 /**
- * Scan the lines each commit of a range adds. Patterns engine;
+ * Scan what the commits of a range carry: the lines each one adds, their
+ * messages, and the message of an annotated tag at the end. Patterns engine;
  * git line scope is incompatible with betterleaks' whole-file `dir` scan.
  */
 async function scanRangeFiles(
@@ -783,10 +789,10 @@ async function scanRangeFiles(
   if (!opts.quiet) {
     console.error(found.commits === 0 && found.addedLines === 0
       ? fmt.success(`No commits in ${range}`)
-      : `Scanning ${found.addedLines} added line(s) in ${found.commits} commit(s) (${context})...`);
+      : `Scanning ${found.addedLines} added line(s) and ${found.commits} commit message(s) (${context})...`);
   }
   const files = applyExcludePaths(found.files, scanCfg?.excludePaths, repoRoot, report.exclusions?.findings);
-  const results = applyBaseline(files, baselineEntries, report.exclusions?.findings);
+  const results = applyBaseline([...files, ...found.messages], baselineEntries, report.exclusions?.findings);
   outputScanResults(results, opts, context, true, suppressions, report);
 }
 

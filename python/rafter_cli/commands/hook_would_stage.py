@@ -173,7 +173,7 @@ def _plain_plan(command: str, cwd: str) -> dict | None:
         if words[1] == "commit":
             commits = True
             up_to_commit = len(steps)
-    return {"steps": steps[:up_to_commit], "staged": [directory] if commits else [], "unknown_dir": False, "wide": False}
+    return {"steps": steps[:up_to_commit], "staged": [directory] if commits else [], "unknown_dir": False, "wide": False, "commits": commits}
 
 
 # ── The wide scan ────────────────────────────────────────────────────
@@ -303,8 +303,9 @@ def commit_plan(command: str, cwd: str) -> dict:
     """What to scan before ``command`` runs, because it may commit it: ``steps`` in
     the working tree, ``staged`` repositories to scan besides those a literal
     ``git commit`` names, ``unknown_dir`` when the command changes to a
-    directory only the shell can work out, and ``wide`` when it is not a plain
-    command, so more than its own files may be scanned."""
+    directory only the shell can work out, ``wide`` when it is not a plain
+    command, so more than its own files may be scanned, and ``commits`` when it
+    could commit, so its own text may become a commit message."""
     plain = _plain_plan(command, cwd)
     if plain is not None:
         return plain
@@ -313,7 +314,7 @@ def commit_plan(command: str, cwd: str) -> dict:
     segments = _read_plain(command)
     only_echo = segments is not None and all(words[0] == "echo" for words, _ in segments)
     if only_echo or not _could_commit(command, bare, cwd):
-        return {"steps": [], "staged": [], "unknown_dir": False, "wide": False}
+        return {"steps": [], "staged": [], "unknown_dir": False, "wide": False, "commits": False}
     dirs, unknown = _named_dirs(command, cwd)
     roots = list(dict.fromkeys(t for t in map(_top_level, dirs) if t is not None))
     if _SUBMODULE_COMMANDS.search(bare):
@@ -335,6 +336,7 @@ def commit_plan(command: str, cwd: str) -> dict:
         "staged": roots,
         "unknown_dir": unknown,
         "wide": True,
+        "commits": True,
     }
 
 

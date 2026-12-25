@@ -1,6 +1,7 @@
-"""What a commit range carries: the lines each of its commits adds. A key added
-in one commit and removed in the next is in neither end of the range, but it
-is pushed all the same.
+"""What a commit range carries: the lines each of its commits adds, the commit
+messages, and the message of an annotated tag at its end. A key added in one
+commit and removed in the next is in none of the range's ends, but it is pushed
+all the same.
 
 Twin of node/src/scanners/git-range-scan.ts.
 """
@@ -23,6 +24,8 @@ _NO_REPLACE = "--no-replace-objects"
 class Range:
     # Arguments for `git log` that select the range's commits; empty when there are none to walk.
     revs: list[str] = field(default_factory=list)
+    # The revision at the end, whose tag messages count.
+    tip: str | None = None
     # Also scan `git diff <this>`, for a form that is not a list of commits.
     diff: str | None = None
 
@@ -69,20 +72,62 @@ def parse_range(cwd: str | None, range_: str, excludes: list[str] | None = None)
     # The empty tree, the start of a range that includes a first commit.
     if not start and not resolve(from_, "tree"):
         raise BadRange(f"bad range: {range_}")
-    return Range(revs=[f"{start}..{end}" if start else end, *skip])
+    return Range(revs=[f"{start}..{end}" if start else end, *skip], tip=to)
+
+
+def _message_lines(label: str, message: str, commit: str | None = None) -> list[AddedDiffLine]:
+    lines = message.rstrip("\n").split("\n")
+    return [AddedDiffLine(file=label, line=i + 1, text=text, commit=commit) for i, text in enumerate(lines)]
+
+
+def message_args(revs: list[str]) -> list[str]:
+    """`git <these>` prints the messages of ``revs``, for ``commit_message_lines``."""
+    return [_NO_REPLACE, "-c", "log.showSignature=false", "log", "-z", "--reverse", "--no-color", "--format=%H%n%B", *revs]
+
+
+def commit_message_lines(output: str) -> tuple[int, list[AddedDiffLine]]:
+    """The number of commits and the lines of their messages."""
+    records = [r for r in output.split("\0") if r]
+    lines: list[AddedDiffLine] = []
+    for record in records:
+        sha, _, message = record.partition("\n")
+        lines += _message_lines(f"commit {sha[:12]} message", message, sha)
+    return len(records), lines
+
+
+def tag_message_lines(cwd: str | None, rev: str, git_opts: list[str] | None = None) -> list[AddedDiffLine]:
+    """The message of ``rev`` when it is an annotated tag, and of each tag it tags."""
+    def git(*args: str) -> str:
+        return decode_patch(subprocess.run(
+            ["git", *(git_opts or []), _NO_REPLACE, *args], cwd=cwd, capture_output=True, check=True,
+        ).stdout, "replace")
+
+    lines: list[AddedDiffLine] = []
+    obj = git("rev-parse", "--verify", "--end-of-options", rev).strip()
+    while git("cat-file", "-t", obj).strip() == "tag":
+        header, blank, message = git("cat-file", "tag", obj).partition("\n\n")
+        name = re.search(r"^tag (.*)$", header, re.M)
+        if blank:
+            lines += _message_lines(f"tag {name.group(1) if name else obj[:12]} message", message)
+        obj = re.search(r"^object ([0-9a-f]+)$", header, re.M).group(1)
+    return lines
 
 
 @dataclass
 class RangeScan:
-    # Findings at absolute paths under the repo root.
+    # Findings in files, at absolute paths under the repo root.
     files: list[ScanResult]
+    # Findings in commit and tag messages.
+    messages: list[ScanResult]
     commits: int
     added_lines: int
 
 
 def scan_git_range(repo_root: str, cwd: str | None, range_: Range, custom_patterns=None) -> RangeScan:
     """Scan ``range_`` with the patterns engine. Each finding names the first commit that added it."""
-    files = Findings(RegexScanner(custom_patterns))
+    scanner = RegexScanner(custom_patterns)
+    files = Findings(scanner)
+    messages = Findings(scanner)
     commits = 0
     added_lines = 0
 
@@ -91,16 +136,27 @@ def scan_git_range(repo_root: str, cwd: str | None, range_: Range, custom_patter
         added_lines += 1
         files.add(os.path.join(repo_root, added.file), added.line, added.text, added.commit)
 
+    def add_message(line: AddedDiffLine) -> None:
+        messages.add(line.file, line.line, line.text, line.commit)
+
     def git(args: list[str]) -> str:
         return decode_patch(subprocess.run(["git", *args], cwd=cwd, capture_output=True, check=True).stdout, "replace")
 
     if range_.revs:
         read_added_lines(
             repo_root, [_NO_REPLACE, *LOG_CONFIG, *LOG_PATCH, "--reverse", *range_.revs, "--"], add_file)
-        commits = int(git([_NO_REPLACE, "rev-list", "--count", *range_.revs, "--"]).strip())
+        commits, lines = commit_message_lines(git(message_args([*range_.revs, "--"])))
+        for line in lines:
+            add_message(line)
+    if range_.tip:
+        for line in tag_message_lines(cwd, range_.tip):
+            add_message(line)
     if range_.diff:
         patch = git(["-c", "core.fsmonitor=false", "-c", "diff.relative=false", "diff", "-U0", "--no-color", "--no-ext-diff",
                      "--no-textconv", "--text", range_.diff, "--"])
         for added in parse_unified_diff_added_lines(patch):
             add_file(added)
-    return RangeScan(files=files.results(), commits=commits, added_lines=added_lines)
+    in_messages = messages.results()
+    for r in in_messages:
+        r.not_a_file = True
+    return RangeScan(files=files.results(), messages=in_messages, commits=commits, added_lines=added_lines)

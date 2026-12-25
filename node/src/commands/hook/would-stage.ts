@@ -47,6 +47,8 @@ export interface CommitPlan {
   unknownDir: boolean;
   /** Not a plain command, so more than its own files may be scanned. */
   wide: boolean;
+  /** The command could commit, so its own text may become a commit message. */
+  commits: boolean;
 }
 
 // ── Reading a plain command ──────────────────────────────────────────
@@ -183,7 +185,7 @@ function plainPlan(command: string, cwd: string): CommitPlan | null {
     if (verb === "commit") upToCommit = steps.length;
   }
   const commits = segments.some(({ words }) => words[1] === "commit");
-  return { steps: steps.slice(0, upToCommit), staged: commits ? [dir] : [], unknownDir: false, wide: false };
+  return { steps: steps.slice(0, upToCommit), staged: commits ? [dir] : [], unknownDir: false, wide: false, commits };
 }
 
 // ── The wide scan ────────────────────────────────────────────────────
@@ -304,7 +306,7 @@ export function commitPlan(command: string, cwd: string): CommitPlan {
   // Commas and brackets too: run(["git", "commit"]) in a script on the command line.
   const bare = command.replace(/\\\n/g, " ").replace(/["'\\]/g, "").replace(/[,[\]]/g, " ");
   const onlyEcho = readPlain(command)?.every(({ words }) => words[0] === "echo");
-  if (onlyEcho || !couldCommit(command, bare, cwd)) return { steps: [], staged: [], unknownDir: false, wide: false };
+  if (onlyEcho || !couldCommit(command, bare, cwd)) return { steps: [], staged: [], unknownDir: false, wide: false, commits: false };
   const named = namedDirs(command, cwd);
   const dirs = named.dirs;
   let unknown = named.unknown;
@@ -327,6 +329,7 @@ export function commitPlan(command: string, cwd: string): CommitPlan {
     staged: roots,
     unknownDir: unknown,
     wide: true,
+    commits: true,
   };
 }
 

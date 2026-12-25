@@ -136,7 +136,8 @@ while read -r name; do
 done < <(git remote)
 
 # Set RANGE to what a ref sends: from the last commit the remote has to the
-# pushed one, whatever is checked out. Empty when there is nothing new. A branch
+# pushed one, whatever is checked out. An annotated tag is sent with its message,
+# so the range ends at the tag itself. Empty when there is nothing new. A branch
 # with its own root commit starts at the empty tree, so that commit counts too.
 # Set EXCLUDE to what the remote has, so that a merge of its commits into the
 # pushed ones does not scan them again.
@@ -155,10 +156,14 @@ find_range() {
         [ -z "$old" ] || EXCLUDE+=(--range-exclude "$old")
     fi
     commits=$(git rev-list --topo-order --reverse "$tip" --not ${old:+"$old"} ${KNOWN[@]+"${KNOWN[@]}"}) || return 1
-    [ -n "$commits" ] || return 0
+    if [ -z "$commits" ]; then
+        # A new tag on a commit the remote has.
+        [ "$(git cat-file -t "$1")" != tag ] || RANGE="$tip..$1"
+        return 0
+    fi
     first=${commits%%$'\n'*}
     old=$(git rev-parse -q --verify "$first^" 2>/dev/null) || old=$(git hash-object -t tree --stdin < /dev/null) || return 1
-    RANGE="$old..$tip"
+    RANGE="$old..$1"
 }
 
 # One line per pushed ref: <local ref> <local sha> <remote ref> <remote sha>.

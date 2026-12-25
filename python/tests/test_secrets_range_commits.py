@@ -231,3 +231,97 @@ def test_pre_push_lets_a_published_key_merged_into_a_new_branch_pass(repo):
     repo.git("merge", "-q", "--no-edit", "main")
     p = _push(repo, "feature")
     assert p.returncode == 0, p.stdout + p.stderr
+
+
+# ── Commit and tag messages (sable-q9nw)
+
+
+def test_range_reports_a_message_as_the_commit_and_exclude_paths_cannot_hide_it(repo):
+    repo.write(".rafter.yml", "scan:\n  exclude_paths: ['*']\n")
+    repo.git("add", "-A")
+    repo.git("commit", "-qm", "deploy", "-m", f"use {KEY}")
+    sha = repo.git("rev-parse", "HEAD")
+    code, _, data = repo.scan(f"{repo.base}..HEAD")
+    assert code == 1
+    assert [r["file"] for r in data["results"]] == [f"commit {sha[:12]} message"]
+    match = data["results"][0]["matches"][0]
+    assert (match["line"], match["commit"]) == (3, sha)
+    sarif = repo.rafter("secrets", "--range", f"{repo.base}..HEAD", "--engine", "patterns", "--format", "sarif")
+    location = json.loads(sarif.stdout)["runs"][0]["results"][0]["locations"][0]["physicalLocation"]
+    assert location["artifactLocation"]["uri"] == f"commit-{sha[:12]}-message"
+
+
+def test_range_reads_the_message_of_a_tag_at_its_end(repo):
+    repo.git("tag", "-a", "v1", "-m", f"use {KEY}")
+    assert repo.scan(f"{repo.base}..v1")[2]["results"][0]["file"] == "tag v1 message"
+
+
+def test_pre_push_blocks_a_key_in_a_commit_message(repo):
+    _with_hook(repo)
+    repo.write("m.txt", "m\n")
+    repo.commit(f"use {KEY}")
+    assert _push(repo, "main").returncode != 0
+
+
+def test_pre_push_blocks_a_key_in_a_tag_message(repo):
+    _with_hook(repo)
+    repo.git("tag", "-a", "published", "-m", f"use {KEY}")
+    assert _push(repo, "published").returncode != 0
+    repo.write("m.txt", "m\n")
+    repo.commit("m")
+    repo.git("tag", "-a", "new", "-m", f"use {KEY}")
+    assert _push(repo, "new").returncode != 0
+    repo.git("tag", "-a", "fine", "-m", "fine", "HEAD~1")
+    assert _push(repo, "fine").returncode == 0
+
+
+def _hook(repo, command: str) -> str:
+    payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(repo.dir)})
+    return repo.rafter("hook", "pretool", stdin=payload).stdout
+
+
+@pytest.mark.parametrize("command", [
+    f'git commit --allow-empty -m "use {KEY}"',
+    f"git commit --allow-empty --message='use {KEY}'",
+    f"git commit --allow-empty -m \"$(cat <<'EOF'\nsubject\n\nuse {KEY}\nEOF\n)\"",
+    f"git commit --allow-empty -F - <<'EOF'\nuse {KEY}\nEOF",
+    f"echo {KEY} > /tmp/m && git commit --allow-empty -F /tmp/m",
+    f"git init new && cd new && git commit --allow-empty -m {KEY}",
+], ids=["m", "message", "heredoc", "stdin", "written-file", "new-repository"])
+def test_pretool_denies_a_key_in_the_message(repo, command):
+    out = _hook(repo, command)
+    assert '"deny"' in out and "command text" in out
+    assert KEY not in out
+
+
+@pytest.mark.parametrize("command", [
+    "git commit --allow-empty -F msg.txt", "git commit --allow-empty -qF msg.txt", "git commit --file=msg.txt",
+    "git -C sub commit --file ../msg.txt", "cd sub && git commit -F ../msg.txt",
+])
+def test_pretool_reads_the_message_file(repo, command):
+    (repo.dir / "sub").mkdir()
+    repo.write(".git/info/exclude", "msg.txt\n")
+    repo.write("msg.txt", f"use {KEY}\n")
+    out = _hook(repo, command)
+    assert '"deny"' in out and "message file" in out
+
+
+@pytest.mark.parametrize("command", [
+    f"echo {KEY}", f"git log --grep {KEY}", f"git add f.txt && export K={KEY}",
+    "git commit --allow-empty -m x && grep -F msg.txt f.txt",
+])
+def test_pretool_allows_what_commits_no_key(repo, command):
+    repo.write(".git/info/exclude", "msg.txt\n")
+    repo.write("msg.txt", f"use {KEY}\n")
+    assert '"deny"' not in _hook(repo, command)
+
+
+def test_pretool_denies_a_push_of_a_message_or_tag_with_a_key(repo):
+    _with_hook(repo)
+    repo.write("m.txt", "m\n")
+    repo.commit("m")
+    assert '"deny"' not in _hook(repo, "git push origin main")
+    repo.git("tag", "-a", "v1", "-m", f"use {KEY}")
+    assert "tag v1 message" in _hook(repo, "git push origin v1")
+    repo.git("commit", "-q", "--allow-empty", "-m", f"use {KEY}")
+    assert "message:1" in _hook(repo, "git push origin main")

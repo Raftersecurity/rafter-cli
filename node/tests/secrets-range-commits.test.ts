@@ -230,3 +230,106 @@ describe.skipIf(process.platform === "win32")("the pre-push hook", () => {
     expect(p.status, p.stdout + p.stderr).toBe(0);
   });
 });
+
+describe.skipIf(process.platform === "win32")("secrets in commit and tag messages (sable-q9nw)", () => {
+  it("--range reports the commit, not a file, and exclude_paths cannot hide it", () => {
+    const r = repo();
+    r.write(".rafter.yml", "scan:\n  exclude_paths: ['*']\n");
+    r.git("add", "-A");
+    r.git("commit", "-qm", "deploy", "-m", `use ${KEY}`);
+    const sha = r.git("rev-parse", "HEAD");
+    const found = r.scan(`${r.base}..HEAD`);
+    expect(found.code).toBe(1);
+    expect(found.json.results).toHaveLength(1);
+    expect(found.json.results[0].file).toBe(`commit ${sha.slice(0, 12)} message`);
+    expect(found.json.results[0].matches[0]).toMatchObject({ line: 3, commit: sha });
+    const sarif = r.rafter(["secrets", "--range", `${r.base}..HEAD`, "--engine", "patterns", "--format", "sarif"]);
+    expect(JSON.parse(sarif.stdout).runs[0].results[0].locations[0].physicalLocation.artifactLocation.uri)
+      .toBe(`commit-${sha.slice(0, 12)}-message`);
+  });
+
+  it("--range reads the message of an annotated tag at its end", () => {
+    const r = repo();
+    r.git("tag", "-a", "v1", "-m", `use ${KEY}`);
+    expect(r.scan(`${r.base}..v1`).json.results[0].file).toBe("tag v1 message");
+  });
+
+  function pushed() {
+    const r = repo();
+    r.git("init", "-q", "--bare", path.join(r.top, "o.git"));
+    r.git("remote", "add", "origin", path.join(r.top, "o.git"));
+    r.git("push", "-q", "origin", "main");
+    fs.copyFileSync(PRE_PUSH, path.join(r.dir, ".git", "hooks", "pre-push"));
+    fs.chmodSync(path.join(r.dir, ".git", "hooks", "pre-push"), 0o755);
+    const push = (...a: string[]) => spawnSync("git", ["push", "-q", "origin", ...a], { cwd: r.dir, env: r.env, encoding: "utf-8", timeout: 60_000 });
+    return { ...r, push };
+  }
+
+  it("the pre-push hook blocks a key in a commit message", () => {
+    const r = pushed();
+    r.write("m.txt", "m\n");
+    r.commit(`use ${KEY}`);
+    expect(r.push("main").status).not.toBe(0);
+  });
+
+  it("the pre-push hook blocks a key in a tag message, on a new or a published commit", () => {
+    const r = pushed();
+    r.git("tag", "-a", "published", "-m", `use ${KEY}`);
+    expect(r.push("published").status).not.toBe(0);
+    r.write("m.txt", "m\n");
+    r.commit("m");
+    r.git("tag", "-a", "new", "-m", `use ${KEY}`);
+    expect(r.push("new").status).not.toBe(0);
+    r.git("tag", "-a", "fine", "-m", "fine", "HEAD~1");
+    expect(r.push("fine").status).toBe(0);
+  });
+
+  const hook = (r: ReturnType<typeof repo>, command: string) =>
+    r.rafter(["hook", "pretool"], JSON.stringify({ tool_name: "Bash", tool_input: { command }, cwd: r.dir })).stdout;
+  const DENIED = /"permissionDecision":\s*"deny"/;
+
+  it.each([
+    ["-m", `git commit --allow-empty -m "use ${KEY}"`],
+    ["--message=", `git commit --allow-empty --message='use ${KEY}'`],
+    ["a heredoc", `git commit --allow-empty -m "$(cat <<'EOF'\nsubject\n\nuse ${KEY}\nEOF\n)"`],
+    ["-F -", `git commit --allow-empty -F - <<'EOF'\nuse ${KEY}\nEOF`],
+    ["a file the command writes", `echo ${KEY} > /tmp/m && git commit --allow-empty -F /tmp/m`],
+    ["a repository the command creates", `git init new && cd new && git commit --allow-empty -m ${KEY}`],
+  ])("the agent hook denies a key in the message: %s", (_name, command) => {
+    const r = repo();
+    const out = hook(r, command);
+    expect(out).toMatch(DENIED);
+    expect(out).toContain("command text");
+    expect(out).not.toContain(KEY);
+  });
+
+  it.each(["git commit --allow-empty -F msg.txt", "git commit --allow-empty -qF msg.txt", "git commit --file=msg.txt",
+    "git -C sub commit --file ../msg.txt", "cd sub && git commit -F ../msg.txt"])("the agent hook reads the message file: %s", (command) => {
+    const r = repo();
+    fs.mkdirSync(path.join(r.dir, "sub"));
+    r.write(".git/info/exclude", "msg.txt\n");
+    r.write("msg.txt", `use ${KEY}\n`);
+    const out = hook(r, command);
+    expect(out).toMatch(DENIED);
+    expect(out).toContain("message file");
+  });
+
+  it.each([`echo ${KEY}`, `git log --grep ${KEY}`, `git add f.txt && export K=${KEY}`, "git commit --allow-empty -m x && grep -F msg.txt f.txt"])(
+    "the agent hook allows what commits no key: %s", (command) => {
+      const r = repo();
+      r.write(".git/info/exclude", "msg.txt\n");
+      r.write("msg.txt", `use ${KEY}\n`);
+      expect(hook(r, command)).not.toMatch(DENIED);
+    });
+
+  it("the agent hook denies a push of a message or tag that holds a key", () => {
+    const r = pushed();
+    r.write("m.txt", "m\n");
+    r.commit("m");
+    expect(hook(r, "git push origin main")).not.toMatch(DENIED);
+    r.git("tag", "-a", "v1", "-m", `use ${KEY}`);
+    expect(hook(r, "git push origin v1")).toContain("tag v1 message");
+    r.git("commit", "-q", "--allow-empty", "-m", `use ${KEY}`);
+    expect(hook(r, "git push origin main")).toContain("message:1");
+  });
+});

@@ -2135,8 +2135,9 @@ def _run_git_range_scan(
     engine_pref: str = "auto",
     out: str | None = None,
 ) -> None:
-    """Scan the lines each commit of a range adds. Patterns engine; git line
-    scope is incompatible with betterleaks' whole-file ``dir`` scan.
+    """Scan what the commits of a range carry: the lines each one adds, their
+    messages, and the message of an annotated tag at the end. Patterns engine;
+    git line scope is incompatible with betterleaks' whole-file ``dir`` scan.
     """
     from ..scanners.git_range_scan import BadRange, parse_range, scan_git_range
 
@@ -2169,12 +2170,12 @@ def _run_git_range_scan(
             rprint(fmt.success(f"No commits in {range_}"), file=sys.stderr)
         else:
             print(
-                f"Scanning {found.added_lines} added line(s) in {found.commits} commit(s) ({context})...",
+                f"Scanning {found.added_lines} added line(s) and {found.commits} commit message(s) ({context})...",
                 file=sys.stderr,
             )
     exclude = scan_cfg.exclude_paths if scan_cfg else None
     files = _apply_exclude_paths(found.files, exclude, repo_root, report.excluded)
-    results = _apply_baseline(files, baseline_entries, report.excluded)
+    results = _apply_baseline([*files, *found.messages], baseline_entries, report.excluded)
     _output_scan_results(
         results, json_output, quiet, context, format=format, suppressions=suppressions, report=report, out=out
     )
@@ -2486,7 +2487,8 @@ def _output_scan_results(
             raise typer.Exit(code=scan_exit_code)
         return
 
-    rprint(f"\n{fmt.warning(f'Found secrets in {len(kept_results)} file(s):')}\n")
+    places = "place(s)" if any(r.not_a_file for r in kept_results) else "file(s)"
+    rprint(f"\n{fmt.warning(f'Found secrets in {len(kept_results)} {places}:')}\n")
 
     total = 0
     for r in kept_results:
@@ -2494,7 +2496,7 @@ def _output_scan_results(
         for m in r.matches:
             total += 1
             loc = f"Line {m.line}" if m.line else "Unknown location"
-            if m.commit:
+            if m.commit and not r.not_a_file:
                 loc += f" (added by commit {m.commit[:12]})"
             rprint(f"  {fmt.severity(m.pattern.severity)} {m.pattern.name}")
             rprint(f"     Location: {loc}")
@@ -2502,7 +2504,7 @@ def _output_scan_results(
             rprint(f"     Redacted: {m.redacted}")
             rprint()
 
-    rprint(f"\n{fmt.warning(f'Total: {total} secret(s) detected in {len(kept_results)} file(s)')}\n")
+    rprint(f"\n{fmt.warning(f'Total: {total} secret(s) detected in {len(kept_results)} {places}')}\n")
 
     if read_errors and not quiet:
         rprint(f"{fmt.warning(f'{len(read_errors)} file(s) could not be read:')}")
@@ -2676,14 +2678,19 @@ def _output_sarif(
                 }
             level = "error" if m.pattern.severity in ("critical", "high") else "warning"
             location: dict[str, Any] = {
-                "artifactLocation": {"uri": r.file.replace("\\", "/"), "uriBaseId": "%SRCROOT%"},
+                # Code scanning needs a URI, so a message gets one made from its name.
+                "artifactLocation": {
+                    "uri": re.sub(r"[^\w.-]+", "-", r.file, flags=re.ASCII) if r.not_a_file else r.file.replace("\\", "/"),
+                    "uriBaseId": "%SRCROOT%",
+                },
             }
             if m.line:
                 location["region"] = {"startLine": m.line, "startColumn": m.column or 1}
             sarif_results.append({
                 "ruleId": rule_id,
                 "level": level,
-                "message": {"text": f"{m.pattern.name} detected" + (f" (added by commit {m.commit[:12]})" if m.commit else "")},
+                "message": {"text": f"{m.pattern.name} detected" + (
+                    f" in {r.file}" if r.not_a_file else f" (added by commit {m.commit[:12]})" if m.commit else "")},
                 "locations": [{"physicalLocation": location}],
             })
     sarif = {
@@ -2716,7 +2723,7 @@ def scan(
     format: str = typer.Option("text", "--format", help="Output format: text, json, sarif"),
     staged: bool = typer.Option(False, "--staged", help="Scan only git staged files"),
     diff: str = typer.Option(None, "--diff", help="Scan files changed since a git ref"),
-    range_: str = typer.Option(None, "--range", help="Scan what the commits of a git range add, e.g. main..HEAD"),
+    range_: str = typer.Option(None, "--range", help="Scan what the commits of a git range add, and their messages, e.g. main..HEAD"),
     range_exclude: list[str] = typer.Option(None, "--range-exclude", help="With --range: leave out commits reachable from a revision or refs/ prefix (repeatable)"),
     engine: str = typer.Option("auto", "--engine", help="betterleaks or patterns"),
     baseline: bool = typer.Option(False, "--baseline", help="Filter findings present in the saved baseline"),
