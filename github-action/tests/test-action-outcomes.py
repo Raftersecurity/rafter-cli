@@ -34,10 +34,17 @@ class Api(BaseHTTPRequestHandler):
 
     def do_POST(self):
         self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        if "cut_short" in REPLY:
+            self.send_response(200)
+            self.send_header("Content-Length", "1000")
+            self.end_headers()
+            self.wfile.write(REPLY.pop("cut_short").encode())
+            return
         self._send({"scan_id": "s1"})
 
     def do_GET(self):
-        self._send(REPLY["get"])
+        reply = REPLY["get"]
+        self._send(reply.pop(0) if isinstance(reply, list) else reply)
 
 
 def run(name, **env):
@@ -96,10 +103,28 @@ def main():
     code, log, _ = run("Trigger Rafter scan", **trigger, GITHUB_SERVER_URL="https://codeberg.org")
     check("a non-github.com server is refused", code == 1 and "codeberg.org" in log, log)
 
+    REPLY["cut_short"] = "part\n::error::forged"
+    code, log, _ = run("Trigger Rafter scan", **trigger)
+    check("a reply that breaks off is logged on one line",
+          code == 1 and "part::error::forged" in log and "\n::error::forged" not in log, log)
+
     poll = dict(RAFTER_URL=url, RAFTER_API_KEY="k", SCAN_ID="s1", TIMEOUT_MINUTES="1")
     REPLY["get"] = {"status": "failed", "error": "This repository appears to be private."}
     code, log, _ = run("Wait for scan completion", **poll)
     check("a failed scan says why", code == 1 and "appears to be private" in log, log)
+
+    with tempfile.TemporaryDirectory() as bin_dir:
+        Path(bin_dir, "sleep").write_text("#!/bin/sh\n")
+        Path(bin_dir, "sleep").chmod(0o755)
+        fast = {**poll, "PATH": f"{bin_dir}:{os.environ['PATH']}"}
+        REPLY["get"] = [{"status": "queued\n::error::forged\r\x1b[2J"}, {"status": "completed"}]
+        code, log, out = run("Wait for scan completion", **fast)
+        check("a polled status is logged on one line without control characters",
+              code == 0 and "queued::error::forged[2J (poll 1" in log and "status=completed" in out, log)
+        REPLY["get"] = ["", {"status": "completed"}]
+        code, log, out = run("Wait for scan completion", **fast)
+        check("an empty poll reply is retried as an unreadable one",
+              code == 0 and "Report not readable yet" in log and "status=completed" in out, log)
 
     results = dict(RAFTER_URL=url, RAFTER_API_KEY="k", SCAN_ID="s1")
     REPLY["get"] = {"status": "completed", "partial": True, "vulnerabilities": []}
@@ -110,6 +135,18 @@ def main():
     code, log, out = run("Fetch results", **results)
     check("a scan that fails after the last poll does not pass",
           code == 1 and "The clone broke." in log and "status=failed" in out, log)
+
+    REPLY["get"] = {"status": "failed", "error": "The clone broke."}
+    code, log, out = run("Fetch results", **results)
+    check("a failed scan with no findings list is failed, not unreadable",
+          code == 1 and "failed: The clone broke." in log and "status=failed" in out, log)
+
+    clean = json.dumps({"status": "completed", "vulnerabilities": []})
+    for label, body in (("an empty report", ""), ("two reports in one body", clean + clean)):
+        REPLY["get"] = body
+        code, log, out = run("Fetch results", **results)
+        check(f"{label} is not a clean scan",
+              code == 1 and "status=unreadable" in out and "_count=" not in out, f"exit {code}\n{log}\n{out}")
 
     def gate(reply, threshold, allow=""):
         """Fetch `reply`, then judge its own outputs the way the job would."""

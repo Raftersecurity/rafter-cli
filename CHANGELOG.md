@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- GitHub Action (`github-action/`): an empty report, or a reply that is not one JSON document, is `status: unreadable` and fails the job with any jq version. A scan that fails before its report is read has `status: failed` and gives the reason.
+- GitHub Action (`github-action/`): text from the server takes one line in the job log, without control characters.
+
 ## [0.13.2] - Unreleased
 
 ### Changed

@@ -157,15 +157,15 @@ else
 fi
 
 
-# 11. Server-controlled error text must be newline-stripped and length-capped
-#     before it reaches a workflow command. A newline forges ::add-mask:: /
+# 11. Server-controlled text must go through rafter_clean (one line, no control
+#     characters, capped) before it reaches a workflow command. A newline forges ::add-mask:: /
 #     ::stop-commands:: / fabricated ::error:: annotations.
-sanitized=$(grep -cF 'cut -c1-' "$ACTION_YML" || true)
-stripped=$(grep -cF "tr -d " "$ACTION_YML" || true)
-if [ "$sanitized" -ge 5 ] && [ "$stripped" -ge 5 ]; then
-  echo "PASS: server-controlled text newline-stripped and capped at ${sanitized} sites"
+sanitized=$(grep -c 'rafter_clean [0-9]' "$ACTION_YML" || true)
+inline=$(grep -cF 'cut -c1-' "$ACTION_YML" || true)
+if [ "$sanitized" -ge 12 ] && [ "$inline" -eq 0 ]; then
+  echo "PASS: server-controlled text cleaned and capped at ${sanitized} sites"
 else
-  echo "FAIL: expected >=5 sanitized sites, found cut=${sanitized} tr=${stripped}"
+  echo "FAIL: expected >=12 rafter_clean sites and no inline copy, found ${sanitized} and ${inline}"
   failures=$((failures+1))
 fi
 
@@ -194,7 +194,7 @@ fi
 # object, and a parseable payload with no vulnerabilities key.
 
 # 14. The payload shape must be validated before any count is computed.
-if grep -qF "jq -e 'type == \"object\" and (.vulnerabilities | type == \"array\") and all(.vulnerabilities[]; type == \"object\")'" "$ACTION_YML"; then
+if grep -qF "jq -es 'length == 1 and (.[0] | type == \"object\" and (.vulnerabilities | type == \"array\") and all(.vulnerabilities[]; type == \"object\"))'" "$ACTION_YML"; then
   echo "PASS: results step validates the payload shape before counting"
 else
   echo "FAIL: results step no longer validates that .vulnerabilities is an array of objects"

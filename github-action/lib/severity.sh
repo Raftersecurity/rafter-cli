@@ -8,6 +8,14 @@
 # function takes explicit arguments so a test can call it without staging
 # environment variables, and prints only what the action wants in its log.
 
+# rafter_clean MAX_CHARS < TEXT
+#
+# Server text for one log line. A newline in it would start a line of its own,
+# so every control character goes.
+rafter_clean() {
+  LC_ALL=C tr -d '\000-\037\177' | cut -c1-"$1"
+}
+
 # rafter_threshold_fails THRESHOLD CRITICAL HIGH MEDIUM LOW
 #
 # Returns 0 when the findings exceed THRESHOLD (the build should fail) and 1

@@ -87,6 +87,8 @@ runs:
         PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
         SEVERITY_THRESHOLD: ${{ inputs.severity-threshold }}
       run: |
+        source "${{ github.action_path }}/lib/severity.sh"
+
         if ! command -v jq >/dev/null 2>&1; then
           echo "::error::This runner has no 'jq'. Install it (for example: apt-get install -y jq) and re-run."
           exit 1
@@ -143,7 +145,8 @@ runs:
           -d "$PAYLOAD" \
           "${RAFTER_URL}/api/static/scan") || {
             echo "::error::curl transport error contacting ${RAFTER_URL}/api/static/scan"
-            cat "$BODY_FILE" || true
+            BODY=$(rafter_clean 500 < "$BODY_FILE" || true)
+            if [ -n "$BODY" ]; then echo "::error::Server response: ${BODY}"; fi
             rm -f "$BODY_FILE"
             exit 1
           }
@@ -152,12 +155,12 @@ runs:
         rm -f "$BODY_FILE"
 
         if [ "$HTTP_CODE" -lt 200 ] || [ "$HTTP_CODE" -ge 300 ]; then
-          ERROR=$(echo "$RESPONSE" | jq -r '.error // empty' 2>/dev/null | tr -d '\r\n' | cut -c1-200 || true)
+          ERROR=$(echo "$RESPONSE" | jq -r '.error // empty' 2>/dev/null | rafter_clean 200 || true)
           echo "::error::Rafter scan trigger failed: HTTP ${HTTP_CODE}"
           if [ -n "$ERROR" ]; then
             echo "::error::Server: ${ERROR}"
           else
-            echo "Server response: $(printf '%s' "$RESPONSE" | tr -d '\r\n' | cut -c1-500)"
+            echo "::error::Server response: $(printf '%s' "$RESPONSE" | rafter_clean 500)"
           fi
           case "$HTTP_CODE" in
             401) echo "::error::Check the RAFTER_API_KEY secret; keys are managed at https://rafter.so/account." ;;
@@ -178,8 +181,8 @@ runs:
             ;;
         esac
         if [ -z "$SCAN_ID" ]; then
-          ERROR=$(echo "$RESPONSE" | jq -r '.error // "the response was not from the Rafter API"' 2>/dev/null | tr -d '\r\n' | cut -c1-200 || echo "the response was not from the Rafter API")
-          echo "::error::Failed to trigger scan (HTTP ${HTTP_CODE}): ${ERROR}"
+          ERROR=$(echo "$RESPONSE" | jq -r '.error // "the response was not from the Rafter API"' 2>/dev/null | rafter_clean 200 || echo "the response was not from the Rafter API")
+          echo "::error::Failed to trigger scan (HTTP ${HTTP_CODE}): ${ERROR:-the response was empty}"
           exit 1
         fi
 
@@ -196,6 +199,8 @@ runs:
         SCAN_ID: ${{ steps.scan.outputs.scan_id }}
         TIMEOUT_MINUTES: ${{ inputs.timeout-minutes }}
       run: |
+        source "${{ github.action_path }}/lib/severity.sh"
+
         # sable-l10k — a report is not durable the instant the scan flips to
         # completed, so a poll can legitimately hit a 5xx (in practice
         # "Failed to fetch report from storage: Object not found") on a scan
@@ -286,14 +291,14 @@ runs:
           fi
           rm -f "$BODY_FILE" "$HDR_FILE"
           if [ "$HTTP_CODE" -ge 200 ] && [ "$HTTP_CODE" -lt 300 ] \
-             && ! printf '%s' "$RESPONSE" | jq -e 'type == "object"' >/dev/null 2>&1; then
+             && ! printf '%s' "$RESPONSE" | jq -es 'length == 1 and (.[0] | type == "object")' >/dev/null 2>&1; then
             RESPONSE='{"error":"the response was not from the Rafter API"}'
             HTTP_CODE=502
           fi
 
           if [ "$HTTP_CODE" -ge 500 ] || [ "$HTTP_CODE" -eq 408 ] || [ "$HTTP_CODE" -eq 404 ] \
              || { [ "$HTTP_CODE" -eq 429 ] && [ -n "$RETRY_AFTER" ]; }; then
-            ERROR=$(echo "$RESPONSE" | jq -r '.error // empty' 2>/dev/null | tr -d '\r\n' | cut -c1-200 || true)
+            ERROR=$(echo "$RESPONSE" | jq -r '.error // empty' 2>/dev/null | rafter_clean 200 || true)
             LAST_ERROR="HTTP ${HTTP_CODE}${ERROR:+ — $ERROR}"
             TRANSIENT_FAILURES=$((TRANSIENT_FAILURES+1))
             if [ -n "$RETRY_AFTER" ]; then LAST_RATE_LIMITED=1; else LAST_RATE_LIMITED=0; fi
@@ -339,7 +344,7 @@ runs:
           if [ "$HTTP_CODE" -lt 200 ] || [ "$HTTP_CODE" -ge 300 ]; then
             # 4xx other than 404/408: a bad key or a malformed request. Retrying
             # will not help and would only delay a clear answer.
-            ERROR=$(echo "$RESPONSE" | jq -r '.error // empty' 2>/dev/null | tr -d '\r\n' | cut -c1-200 || true)
+            ERROR=$(echo "$RESPONSE" | jq -r '.error // empty' 2>/dev/null | rafter_clean 200 || true)
             echo "::error::Rafter scan poll failed: HTTP ${HTTP_CODE}${ERROR:+ — $ERROR}"
             exit 1
           fi
@@ -351,13 +356,13 @@ runs:
             break
           fi
 
-          echo "Scan status: ${STATUS} (poll $((POLL_COUNT+1)), $(( (DEADLINE - $(date +%s)) / 60 ))m of ${TIMEOUT_MINUTES}m budget left)"
+          echo "Scan status: $(printf '%s' "$STATUS" | rafter_clean 50) (poll $((POLL_COUNT+1)), $(( (DEADLINE - $(date +%s)) / 60 ))m of ${TIMEOUT_MINUTES}m budget left)"
           sleep 10
           POLL_COUNT=$((POLL_COUNT+1))
         done
 
         if [ "$STATUS" = "failed" ]; then
-          REASON=$(printf '%s' "$RESPONSE" | jq -r '[.error, .action_url] | map(select(type == "string")) | join(" ")' | tr -d '\r\n' | cut -c1-500)
+          REASON=$(printf '%s' "$RESPONSE" | jq -r '[.error, .action_url] | map(select(type == "string")) | join(" ")' | rafter_clean 500)
           echo "::error::Rafter scan failed${REASON:+: $REASON}"
           echo "status=failed" >> "$GITHUB_OUTPUT"
           exit 1
@@ -379,6 +384,8 @@ runs:
         RAFTER_URL: ${{ inputs.rafter-url }}
         SCAN_ID: ${{ steps.scan.outputs.scan_id }}
       run: |
+        source "${{ github.action_path }}/lib/severity.sh"
+
         # fetch_results <output-path> <url>: HTTP-status aware GET that surfaces
         # server error body on non-2xx (avoids silent curl exit 22 failures).
         #
@@ -410,7 +417,7 @@ runs:
                 return 0
               fi
               body=$(cat "$out" || true)
-              err=$(echo "$body" | jq -r '.error // empty' 2>/dev/null | tr -d '\r\n' | cut -c1-200 || true)
+              err=$(echo "$body" | jq -r '.error // empty' 2>/dev/null | rafter_clean 200 || true)
               last="HTTP ${code}${err:+ — $err}"
               if [ "$code" -eq 429 ]; then
                 # Server-controlled, and becomes a sleep duration: digits only,
@@ -486,20 +493,22 @@ runs:
         # holds, the count expressions cannot fail and need no fallback; if
         # jq itself is broken the step fails, which is the correct outcome.
         RESULTS="${{ runner.temp }}/rafter-results.json"
-        if ! jq -e 'type == "object" and (.vulnerabilities | type == "array") and all(.vulnerabilities[]; type == "object")' "$RESULTS" >/dev/null 2>&1; then
-          SNIPPET=$(head -c 300 "$RESULTS" 2>/dev/null | tr -d '\r\n' | cut -c1-200 || true)
+
+        # The scan can still turn failed between the last poll and this read.
+        if jq -es 'length == 1 and (.[0] | type == "object" and .status == "failed")' "$RESULTS" >/dev/null 2>&1; then
+          REASON=$(jq -r '.error | strings' "$RESULTS" | rafter_clean 500)
+          echo "::error::Rafter scan failed${REASON:+: $REASON}"
+          echo "status=failed" >> "$GITHUB_OUTPUT"
+          exit 1
+        fi
+
+        # Read as a list (-s): on an empty file, jq 1.6 -e alone reports success.
+        if ! jq -es 'length == 1 and (.[0] | type == "object" and (.vulnerabilities | type == "array") and all(.vulnerabilities[]; type == "object"))' "$RESULTS" >/dev/null 2>&1; then
+          SNIPPET=$(head -c 300 "$RESULTS" 2>/dev/null | rafter_clean 200 || true)
           echo "::error::Rafter returned a report for scan ${SCAN_ID} that this action cannot read: no 'vulnerabilities' array."
           echo "::error::A report that cannot be parsed is not a clean scan, so no counts were produced. Check the scan in your dashboard at ${RAFTER_URL}/dashboard or retry with: rafter get ${SCAN_ID}"
           echo "::error::Body started with: ${SNIPPET}"
           echo "status=unreadable" >> "$GITHUB_OUTPUT"
-          exit 1
-        fi
-
-        # The scan can still turn failed between the last poll and this read.
-        if jq -e '.status == "failed"' "$RESULTS" >/dev/null; then
-          REASON=$(jq -r '.error | strings' "$RESULTS" | tr -d '\r\n' | cut -c1-500)
-          echo "::error::Rafter scan failed${REASON:+: $REASON}"
-          echo "status=failed" >> "$GITHUB_OUTPUT"
           exit 1
         fi
 
@@ -517,7 +526,7 @@ runs:
         echo "status=completed" >> "$GITHUB_OUTPUT"
         if jq -e '.partial == true or .warning_code == "SCAN_PARTIAL"' "$RESULTS" >/dev/null; then
           echo "partial=true" >> "$GITHUB_OUTPUT"
-          MISSING=$(jq -r '[.missing_scanners[]? | strings] | join(", ")' "$RESULTS" | tr -d '\r\n' | cut -c1-200)
+          MISSING=$(jq -r '[.missing_scanners[]? | strings] | join(", ")' "$RESULTS" | rafter_clean 200)
           echo "missing_scanners=${MISSING}" >> "$GITHUB_OUTPUT"
           echo "::warning::PARTIAL SCAN: some scanners did not finish${MISSING:+ (${MISSING})}, so findings may be missing. Do not treat this result as clean."
         fi
@@ -603,6 +612,9 @@ runs:
         {
           echo ""
           echo "</details>"
+        for COMMENT_ID in $EXISTING; do
+          gh api -X DELETE "repos/${{ github.repository }}/issues/comments/${COMMENT_ID}" 2>/dev/null || true
+        done
           echo ""
           rafter_report_only_tip "$FINDINGS_COUNT" "$SEVERITY_THRESHOLD"
           echo "---"
@@ -612,9 +624,6 @@ runs:
         # Delete previous Rafter comments to avoid spam
         EXISTING=$(gh api "repos/${{ github.repository }}/issues/${{ github.event.pull_request.number }}/comments" \
           --jq '.[] | select(.body | contains("Rafter Security Scan")) | .id' 2>/dev/null || true)
-        for COMMENT_ID in $EXISTING; do
-          gh api -X DELETE "repos/${{ github.repository }}/issues/comments/${COMMENT_ID}" 2>/dev/null || true
-        done
 
         # Fork, Dependabot and read-only tokens cannot comment; that is not a finding.
         if ! gh pr comment "${{ github.event.pull_request.number }}" --body-file "$COMMENT_FILE"; then
