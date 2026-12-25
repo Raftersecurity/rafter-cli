@@ -16,8 +16,11 @@ NC='\033[0m' # No Color
 
 # Does this rafter start? 0 yes, 1 no, 2 it was killed while starting.
 starts() {
-    "$@" --version > /dev/null 2>&1 < /dev/null
-    case $? in 0) return 0 ;; 12[89]|1[3-9][0-9]|2[0-9][0-9]) return 2 ;; *) return 1 ;; esac
+    local help
+    help=$(COLUMNS=200 "$@" secrets --help 2>/dev/null < /dev/null)
+    case $? in 0) ;; 12[89]|1[3-9][0-9]|2[0-9][0-9]) return 2 ;; *) return 1 ;; esac
+    # The option came with 0.11.3.
+    case "$help" in *--range*) return 0 ;; *) return 1 ;; esac
 }
 
 # Only run a stored file that you or root own and that nobody else can change.
@@ -75,7 +78,7 @@ need_rafter() {
             exit 1
             ;;
         broken)
-            echo -e "${RED}❌ $1 blocked: the rafter on PATH could not start, so nothing was scanned${NC}"
+            echo -e "${RED}❌ $1 blocked: the rafter on PATH could not start or is too old, so nothing was scanned${NC}"
             echo "   This does not mean a secret was found. Its node or Python is probably not on PATH here."
             echo "   Fix: run 'rafter agent install-hook$2' again from a terminal where rafter works."
             echo "$BYPASS"
@@ -94,7 +97,25 @@ need_rafter() {
 BYPASS="   To bypass (NOT recommended): git push --no-verify"
 FOUND_SECRETS=0
 UNFINISHED=0
-ZERO_SHA="0000000000000000000000000000000000000000"
+
+REMOTE=$1
+
+# Set RANGE to what a ref sends: from the last commit the remote has to the
+# pushed one, whatever is checked out. Empty when there is nothing new. A branch
+# with its own root commit starts at the empty tree, so that commit counts too.
+find_range() {
+    local tip old commits first
+    RANGE=
+    tip=$(git rev-parse -q --verify "$1^{commit}") || return 1
+    # Unknown when someone else moved the remote branch: then only what earlier
+    # fetches show the remote to have is left out.
+    old=$(git rev-parse -q --verify "$2^{commit}" 2>/dev/null) || old=
+    commits=$(git rev-list --topo-order --reverse "$tip" --not ${old:+"$old"} --remotes="$REMOTE") || return 1
+    [ -n "$commits" ] || return 0
+    first=${commits%%$'\n'*}
+    old=$(git rev-parse -q --verify "$first^" 2>/dev/null) || old=$(git hash-object -t tree --stdin < /dev/null) || return 1
+    RANGE="$old..$tip"
+}
 
 # One line per pushed ref: <local ref> <local sha> <remote ref> <remote sha>.
 # An all-zero local sha deletes the remote ref and sends nothing.
@@ -112,20 +133,19 @@ need_rafter push " --push"
 for ref in "${REFS[@]}"; do
     read -r local_ref local_sha remote_ref remote_sha <<< "$ref"
 
-    if [ "$remote_sha" = "$ZERO_SHA" ]; then
-        # New branch — scan all commits on this branch not on any remote branch
-        ref_arg=$(git rev-list --max-parents=0 "$local_sha" 2>/dev/null | head -1)
-        if [ -z "$ref_arg" ]; then
-            ref_arg="$local_sha^"
-        fi
-    else
-        # Existing branch — scan only new commits
-        ref_arg="$remote_sha"
+    if ! find_range "$local_sha" "$remote_sha"; then
+        echo -e "${RED}git could not list the commits of $local_ref${NC}"
+        UNFINISHED=128
+        continue
+    fi
+    if [ -z "$RANGE" ]; then
+        # The remote has every commit of this ref already.
+        continue
     fi
 
     echo "🔍 Rafter: Scanning commits being pushed ($local_ref)..."
 
-    "${RAFTER[@]}" secrets --diff "$ref_arg" --quiet < /dev/null
+    "${RAFTER[@]}" secrets --range "$RANGE" --quiet < /dev/null
     EXIT_CODE=$?
 
     if [ $EXIT_CODE -eq 1 ]; then
@@ -138,7 +158,7 @@ done
 if [ $FOUND_SECRETS -ne 0 ]; then
     echo -e "${RED}❌ Push blocked: Secrets detected in commits being pushed${NC}"
     echo ""
-    echo "   Run: rafter secrets --diff <remote-sha>"
+    echo "   Run: rafter secrets --range <remote-sha>..<your-branch>"
     echo "   To see details and remediate."
     echo ""
     echo "$BYPASS"
@@ -147,7 +167,7 @@ fi
 
 if [ $UNFINISHED -ne 0 ]; then
     echo -e "${RED}❌ push blocked: the scan did not finish (exit code $UNFINISHED)${NC}"
-    echo "   This does not mean a secret was found. To see why: rafter secrets --diff <remote-sha>"
+    echo "   This does not mean a secret was found. To see why: rafter secrets --range <remote-sha>..<your-branch>"
     echo "$BYPASS"
     exit 1
 fi

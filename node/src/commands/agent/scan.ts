@@ -724,11 +724,13 @@ async function runGitAddedLineScan(
       return;
     }
 
-    const repoRoot = execFileSync("git", ["rev-parse", "--show-toplevel"], {
+    const revParse = (arg: string) => execFileSync("git", ["rev-parse", arg], {
       encoding: "utf-8",
       cwd,
       stdio: ["pipe", "pipe", "ignore"],
     }).trim();
+    // A bare repository has commits to scan but no top level.
+    const repoRoot = revParse("--is-bare-repository") === "true" ? cwd ?? process.cwd() : revParse("--show-toplevel");
 
     const fileCount = new Set(addedLines.map((l) => l.file)).size;
     if (!opts.quiet) {

@@ -89,6 +89,71 @@ describe("git hooks without rafter or node on PATH", () => {
     expect(git("push", "-q", "origin", "main").status).toBe(1);
   });
 
+  describe("sends what is pushed, not what is checked out (sable-8mnw)", () => {
+    const push = (...refs: string[]) => git("push", "-q", "origin", ...refs);
+    const add = (file: string, content: string) => {
+      fs.writeFileSync(path.join(repo, file), content);
+      git("add", ".");
+      git("commit", "-qm", file, "--no-verify");
+    };
+    const secret = () => add("k.txt", `aws_key = ${KEY}\n`);
+
+    beforeEach(() => {
+      install("--push");
+      git("init", "-q", "--bare", `${repo}.git`);
+      git("remote", "add", "origin", `${repo}.git`);
+      git("push", "-q", "--no-verify", "origin", "main");
+    });
+
+    it("a branch that is not checked out, alone or with others", () => {
+      git("checkout", "-qb", "a");
+      secret();
+      git("checkout", "-qb", "b", "main");
+      add("b", "b\n");
+      expect(push("a").status).toBe(1);
+      expect(push("b", "a").status).toBe(1);
+      expect(push("a", "b").status).toBe(1);
+      expect(push("b").status).toBe(0);
+    });
+
+    it("the root commit of a new branch, and tags", () => {
+      secret();
+      git("tag", "light");
+      git("tag", "-a", "heavy", "-m", "x");
+      git("reset", "-q", "--hard", "HEAD~1");
+      expect(push("light").status).toBe(1);
+      expect(push("heavy").status).toBe(1);
+      expect(push("main").status).toBe(0);
+      git("checkout", "-q", "--orphan", "own-root");
+      secret();
+      expect(push("own-root").status).toBe(1);
+    });
+
+    it("a detached HEAD, a deletion, and a bare repository", () => {
+      git("push", "-q", "--no-verify", "origin", "main:gone");
+      git("checkout", "-q", "--detach");
+      secret();
+      expect(push("HEAD:refs/heads/x").status).toBe(1);
+      expect(push(":gone").status).toBe(0);
+      git("branch", "x");
+      const bare = `${repo}-bare.git`;
+      git("clone", "-q", "--bare", repo, bare);
+      fs.mkdirSync(path.join(bare, "hooks"), { recursive: true });
+      fs.copyFileSync(path.join(path.dirname(hook), "pre-push"), path.join(bare, "hooks", "pre-push"));
+      run("git", ["remote", "set-url", "origin", `${repo}.git`], sys, bare);
+      expect(run("git", ["push", "-q", "origin", "x"], sys, bare).status).toBe(1);
+      expect(run("git", ["push", "-q", "origin", "main:y"], sys, bare).status).toBe(0);
+    });
+
+    it("nothing twice: a key the remote has does not block a later branch", () => {
+      secret();
+      git("push", "-q", "--no-verify", "origin", "main");
+      git("checkout", "-qb", "later");
+      add("l", "l\n");
+      expect(push("later").status).toBe(0);
+    });
+  });
+
   it("does not call it a secret when rafter cannot start", () => {
     install();
     fs.writeFileSync(hook, fs.readFileSync(hook, "utf-8").replace(PATHS, "RAFTER_$1=/gone"));

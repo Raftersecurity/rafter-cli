@@ -2042,13 +2042,14 @@ def _run_git_added_line_scan(
         raise typer.Exit(code=0)
 
     try:
-        repo_root = subprocess.run(
-            ["git", "rev-parse", "--show-toplevel"],
-            capture_output=True,
-            text=True,
-            check=True,
-            cwd=git_cwd,
-        ).stdout.strip()
+        def rev_parse(arg: str) -> str:
+            return subprocess.run(
+                ["git", "rev-parse", arg], capture_output=True, text=True, check=True, cwd=git_cwd,
+            ).stdout.strip()
+
+        # A bare repository has commits to scan but no top level.
+        bare = rev_parse("--is-bare-repository") == "true"
+        repo_root = str(git_cwd or os.getcwd()) if bare else rev_parse("--show-toplevel")
     except subprocess.CalledProcessError:
         print(not_repo_message, file=sys.stderr)
         raise typer.Exit(code=2)

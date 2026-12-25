@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- The git pre-push hook scans the commits being pushed, whatever is checked out, and works in a bare repository. Run `rafter agent install-hook --push` again to update it. Both Node and Python.
 - The PreToolUse hook also scans the files a command stages itself before it commits. Both Node and Python.
 - The PreToolUse hook answers within 5 seconds on a very large commit or push: what it could not scan in time needs approval. Both Node and Python.
 

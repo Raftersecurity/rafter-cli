@@ -93,6 +93,39 @@ def test_pushed_commits_are_scanned(repo):
     assert repo.git("push", "-q", "origin", "main").returncode == 1
 
 
+def test_push_scans_what_is_pushed_not_what_is_checked_out(repo):
+    """sable-8mnw; the other forms are in the Node twin, the hook text is the same."""
+    def add(file, text):
+        (repo.dir / file).write_text(text)
+        repo.git("add", ".")
+        repo.git("commit", "-qm", file, "--no-verify")
+
+    def push(*refs):
+        return repo.git("push", "-q", "origin", *refs).returncode
+
+    repo.install("--push")
+    repo.git("init", "-q", "--bare", f"{repo.dir}.git")
+    repo.git("remote", "add", "origin", f"{repo.dir}.git")
+    repo.git("push", "-q", "--no-verify", "origin", "main")
+    repo.git("checkout", "-qb", "a")
+    add("k.txt", f"aws_key = {KEY}\n")
+    repo.git("tag", "-a", "v1", "-m", "x")
+    repo.git("checkout", "-qb", "b", "main")
+    add("b", "b\n")
+    assert [push("a"), push("a", "b"), push("v1"), push("b")] == [1, 1, 1, 0]
+    repo.git("checkout", "-q", "--orphan", "own-root")
+    add("k.txt", f"aws_key = {KEY}\n")
+    assert push("own-root") == 1
+
+    bare = f"{repo.dir}-bare.git"
+    repo.git("clone", "-q", "--bare", str(repo.dir), bare)
+    (Path(bare) / "hooks").mkdir(exist_ok=True)
+    shutil.copy2(repo.hook.parent / "pre-push", Path(bare) / "hooks" / "pre-push")
+    repo.run(["git", "remote", "set-url", "origin", f"{repo.dir}.git"], cwd=bare)
+    assert repo.run(["git", "push", "-q", "origin", "a"], cwd=bare).returncode == 1
+    assert repo.run(["git", "push", "-q", "origin", "main:y"], cwd=bare).returncode == 0
+
+
 def test_cannot_start_is_not_called_a_secret(repo):
     repo.install()
     repo.hook.write_text(PATHS.sub(r"RAFTER_\1=/gone", repo.hook.read_text()))

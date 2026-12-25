@@ -1033,6 +1033,8 @@ The hook runs the `rafter` on `PATH`. If there is none, or it cannot start, the 
 | rafter is on `PATH`, but neither it nor the stored one can start | blocks, and says that nothing was scanned |
 | No rafter on `PATH`, and the stored one is gone, cannot start or is not safe to run | warns that nothing was scanned and why, and passes |
 
+The pre-push hook scans what each pushed ref sends, whatever is checked out: the lines added between the last commit the remote has and the pushed commit. That covers branches that are not checked out, tags, several refs in one push, a detached HEAD, and the root commit of a new branch. A ref that brings the remote nothing new is not scanned, and neither is a deletion. A secret added and removed again within the pushed commits is not reported.
+
 Running `install-hook` again updates a hook that rafter wrote and nobody edited; an edited one is kept. When the stored paths change, the previous hook is saved beside it. From a linked worktree the hook goes into the main repository's hooks directory, where git looks. When `core.hooksPath` points somewhere else (husky does this), a warning on stderr names the file to edit instead.
 
 ### rafter agent config SUBCOMMAND
