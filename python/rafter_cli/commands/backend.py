@@ -148,6 +148,17 @@ class PollFatalError(RuntimeError):
         self.status_code = status_code
 
 
+NOT_AN_API_RESPONSE = "the response was not from the Rafter API (a proxy or maintenance page?)"
+
+
+def _json_object(resp) -> "dict | None":
+    try:
+        data = resp.json()
+    except ValueError:
+        return None
+    return data if isinstance(data, dict) else None
+
+
 def backoff_seconds(consecutive_failures: int) -> int:
     """2s, 4s, 8s, 16s — the 5th failure gives up rather than sleeping again."""
     return BASE_BACKOFF_SECONDS * 2 ** (consecutive_failures - 1)
@@ -340,22 +351,28 @@ def _poll_until_readable(
             )
             # Any 2xx is a success, matching the Node runtime's axios default.
             if 200 <= resp.status_code < 300:
-                budget.reset()
-                return resp
-            # Non-None only for a 429 that carried a usable Retry-After — the
-            # sole reason such a 429 gets past the classifier below.
-            retry_after = (
-                retry_after_seconds(resp) if resp.status_code == 429 else None
-            )
-            if not _is_transient_poll_status(
-                resp.status_code, scan_exists, retry_after
-            ):
-                raise PollFatalError(
-                    _describe_http_error(resp.status_code, resp.text),
-                    status_code=resp.status_code,
+                if _json_object(resp) is not None:
+                    budget.reset()
+                    return resp
+                # A 200 carrying HTML is a proxy or maintenance page, not a scan.
+                detail = NOT_AN_API_RESPONSE
+                reached_server = True
+                retry_after = None
+            else:
+                # Non-None only for a 429 that carried a usable Retry-After — the
+                # sole reason such a 429 gets past the classifier below.
+                retry_after = (
+                    retry_after_seconds(resp) if resp.status_code == 429 else None
                 )
-            detail = _describe_http_error(resp.status_code, resp.text)
-            reached_server = True
+                if not _is_transient_poll_status(
+                    resp.status_code, scan_exists, retry_after
+                ):
+                    raise PollFatalError(
+                        _describe_http_error(resp.status_code, resp.text),
+                        status_code=resp.status_code,
+                    )
+                detail = _describe_http_error(resp.status_code, resp.text)
+                reached_server = True
         except requests.RequestException as e:
             # Transport error (DNS, reset, timeout) — as retryable as a 5xx.
             detail = _truncate(str(e))
@@ -473,9 +490,15 @@ def _handle_scan_status_interactive(
         return write_payload(data, fmt, quiet)
     elif status == "failed":
         _report_failed_scan(data, fmt)
-    else:
-        if not quiet:
-            print(f"Scan status: {status}", file=sys.stderr)
+
+    # SARIF carries no status field. Anything else that is not "completed" is not
+    # a result, and exiting 0 on it would pass a build that was never scanned.
+    if status != "completed" and "runs" not in data:
+        _print_error(
+            f"Rafter returned no result for scan {scan_id} "
+            f"(status: {_truncate(status) or 'missing'}). Check it with: rafter get {scan_id}"
+        )
+        raise typer.Exit(code=EXIT_GENERAL_ERROR)
 
     _warn_if_partial(data)
     return write_payload(data, fmt, quiet)
@@ -580,12 +603,16 @@ def _do_remote_scan(
         body["provider"] = resolved_provider
         body["repo_url"] = resolved_repo_url
 
-    resp = api_post(
-        api_url("static/scan"),
-        headers=headers,
-        json=body,
-        timeout=API_TIMEOUT,
-    )
+    try:
+        resp = api_post(
+            api_url("static/scan"),
+            headers=headers,
+            json=body,
+            timeout=API_TIMEOUT,
+        )
+    except requests.RequestException as e:
+        _print_error(f"Could not reach the Rafter API: {_truncate(str(e))}")
+        raise typer.Exit(code=EXIT_GENERAL_ERROR)
 
     forbidden_code = handle_403(resp)
     if forbidden_code >= 0:
@@ -597,7 +624,10 @@ def _do_remote_scan(
         _print_error(_describe_http_error(resp.status_code, resp.text))
         raise typer.Exit(code=EXIT_GENERAL_ERROR)
 
-    scan_id = resp.json()["scan_id"]
+    scan_id = (_json_object(resp) or {}).get("scan_id")
+    if not isinstance(scan_id, str) or not scan_id:
+        _print_error(f"No scan was started: {NOT_AN_API_RESPONSE}.")
+        raise typer.Exit(code=EXIT_GENERAL_ERROR)
     if not quiet:
         print(f"Scan ID: {scan_id}", file=sys.stderr)
 

@@ -178,7 +178,7 @@ MCP client config:
 
 ## Remote Code Analysis (API)
 
-SAST/SCA security audits on GitHub repos. Requires `RAFTER_API_KEY`. Code is deleted immediately after analysis.
+SAST/SCA security audits on GitHub repos. Requires `RAFTER_API_KEY`. The clone is deleted when the scan ends; the report keeps code snippets.
 
 ```bash
 export RAFTER_API_KEY="your-key"

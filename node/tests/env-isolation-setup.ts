@@ -48,7 +48,10 @@ if (!LIVE_OPT_IN) {
   if (process.env.RAFTER_API_KEY && !process.env.RAFTER_TEST_BACKEND_KEY) {
     process.env.RAFTER_TEST_BACKEND_KEY = process.env.RAFTER_API_KEY;
   }
+  // The CLI reads the CI provider's variables to decide what to scan; a test
+  // sets the ones it needs, whatever provider runs the suite.
   for (const key of Object.keys(process.env)) {
+    if (/^(GITHUB_|GITLAB_CI$|CI_|CIRCLE|BITBUCKET_)/.test(key)) delete process.env[key];
     if (key.startsWith("RAFTER_") && key !== "RAFTER_TEST_REAL_HOME" && key !== "RAFTER_TEST_BACKEND_KEY") {
       delete process.env[key];
     }

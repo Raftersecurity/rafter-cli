@@ -3,7 +3,7 @@
 # Drop this file in your project root. Rafter walks from cwd to git root
 # looking for it. Values here override ~/.rafter/config.json.
 #
-# Docs: https://docs.rafter.so/cli/policy
+# Docs: https://docs.rafter.so/guides/agent-security/policy-file
 
 version: "1"
 

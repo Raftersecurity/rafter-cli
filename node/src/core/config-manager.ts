@@ -65,6 +65,23 @@ function camelizeKeys(value: any, keepKeys = false): any {
   return out;
 }
 
+/**
+ * The docs also give this key as `scan.plus_requires_approval` in the global
+ * config, and releases through 0.13.0 wrote it there. Either place turns the
+ * gate on; the stray copy goes, so a later `config set ... false` holds.
+ */
+function adoptTopLevelPlusApproval(raw: any): void {
+  const scan = raw?.scan;
+  if (!scan || typeof scan !== "object" || scan.plusRequiresApproval === undefined) return;
+  if (scan.plusRequiresApproval === true) {
+    if (!raw.agent || typeof raw.agent !== "object") raw.agent = getDefaultConfig().agent;
+    if (!raw.agent.scan || typeof raw.agent.scan !== "object") raw.agent.scan = {};
+    raw.agent.scan.plusRequiresApproval = true;
+  }
+  delete scan.plusRequiresApproval;
+  if (Object.keys(scan).length === 0) delete raw.scan;
+}
+
 function validateConfig(raw: any): RafterConfig {
   if (!raw || typeof raw !== "object") {
     console.error("Warning: config file is not a JSON object — using defaults.");
@@ -198,7 +215,9 @@ export class ConfigManager {
     try {
       const content = fs.readFileSync(this.configPath, "utf-8");
       const parsed = JSON.parse(content);
-      const config = validateConfig(camelizeKeys(parsed));
+      const raw = camelizeKeys(parsed);
+      adoptTopLevelPlusApproval(raw);
+      const config = validateConfig(raw);
 
       // Migrate config if needed
       return this.migrate(config);

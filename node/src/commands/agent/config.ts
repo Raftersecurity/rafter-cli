@@ -1,5 +1,6 @@
 import { Command } from "commander";
 import { ConfigManager, redactConfigSecrets, isSecretConfigKey, maskSecretValue } from "../../core/config-manager.js";
+import { canonicalConfigKey, canonicalConfigValue, configSetError, isStringConfigKey } from "../../core/config-keys.js";
 import { fmt } from "../../utils/formatter.js";
 
 export function createConfigCommand(): Command {
@@ -23,7 +24,7 @@ export function createConfigCommand(): Command {
     .argument("<key>", "Config key (e.g., agent.riskLevel)")
     .action((key) => {
       const manager = new ConfigManager();
-      const value = manager.get(key);
+      const value = manager.get(canonicalConfigKey(key)) ?? manager.get(key);
 
       if (value === undefined) {
         console.error(`Key not found: ${key}`);
@@ -49,15 +50,24 @@ export function createConfigCommand(): Command {
     .action((key, value) => {
       const manager = new ConfigManager();
 
-      // Try to parse value as JSON, otherwise use as string
+      const storedKey = canonicalConfigKey(key);
+
       let parsedValue: any = value;
       try {
-        parsedValue = JSON.parse(value);
+        const json = JSON.parse(value);
+        if (typeof json === "string" || !isStringConfigKey(storedKey)) parsedValue = json;
       } catch {
-        // Use as string
+        // Not JSON: a plain string.
+      }
+      parsedValue = canonicalConfigValue(storedKey, parsedValue);
+
+      const error = configSetError(storedKey, parsedValue);
+      if (error) {
+        console.error(fmt.error(error));
+        process.exit(2);
       }
 
-      manager.set(key, parsedValue);
+      manager.set(storedKey, parsedValue);
       const leaf = key.split(".").pop() ?? key;
       const echo = isSecretConfigKey(leaf) && typeof parsedValue === "string"
         ? JSON.stringify(maskSecretValue(parsedValue))

@@ -14,7 +14,7 @@ import { ConfigManager } from "../../core/config-manager.js";
 import { loadPolicy } from "../../core/policy-loader.js";
 import { askYesNo } from "../../utils/prompt.js";
 import { fmt } from "../../utils/formatter.js";
-import { handleScanStatus, describeHttpError } from "./scan-status.js";
+import { handleScanStatus, describeHttpError, NOT_AN_API_RESPONSE } from "./scan-status.js";
 
 export interface RunOpts {
   repo?: string;
@@ -83,6 +83,13 @@ export async function confirmPlusScan(opts: RunOpts): Promise<void> {
       "or use the free --mode fast scan."
   );
   process.exit(EXIT_CONFIRMATION_REQUIRED);
+}
+
+function requireScanId(data: any): string {
+  if (typeof data?.scan_id !== "string" || !data.scan_id) {
+    throw new Error(`No scan was started: ${NOT_AN_API_RESPONSE}.`);
+  }
+  return data.scan_id;
 }
 
 /**
@@ -162,9 +169,10 @@ export async function runRemoteScan(opts: RunOpts): Promise<void> {
         body,
         { headers: { "x-api-key": key } }
       );
-      spinner.succeed(`Scan ID: ${data.scan_id}`);
+      const scanId = requireScanId(data);
+      spinner.succeed(`Scan ID: ${scanId}`);
       if (opts.skipInteractive) return;
-      const exitCode = await handleScanStatus(data.scan_id, { "x-api-key": key }, opts.format ?? "md", opts.quiet);
+      const exitCode = await handleScanStatus(scanId, { "x-api-key": key }, opts.format ?? "md", opts.quiet);
       process.exit(exitCode);
     } catch (e: any) {
       spinner.fail("Request failed");
@@ -186,8 +194,9 @@ export async function runRemoteScan(opts: RunOpts): Promise<void> {
         body,
         { headers: { "x-api-key": key } }
       );
+      const scanId = requireScanId(data);
       if (opts.skipInteractive) return;
-      const exitCode = await handleScanStatus(data.scan_id, { "x-api-key": key }, opts.format ?? "md", opts.quiet);
+      const exitCode = await handleScanStatus(scanId, { "x-api-key": key }, opts.format ?? "md", opts.quiet);
       process.exit(exitCode);
     } catch (e: any) {
       const forbiddenCode = handle403(e);

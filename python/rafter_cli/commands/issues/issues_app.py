@@ -7,6 +7,7 @@ Subcommands:
 from __future__ import annotations
 
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -65,7 +66,8 @@ def from_scan(
     target_repo = repo
     if not target_repo:
         try:
-            target_repo, _, _, _ = detect_repo(repo)
+            # Only the slug is needed, so none of the remote-scan host rules apply.
+            target_repo = os.getenv("GITHUB_REPOSITORY") or detect_repo(repo)[0]
         except RuntimeError as e:
             # e can embed a remote URL/host (sable-pqmw); escape it before
             # it reaches Rich's markup parser, or a value containing e.g.
@@ -176,7 +178,8 @@ def from_text(
     target_repo = repo
     if not target_repo:
         try:
-            target_repo, _, _, _ = detect_repo(repo)
+            # Only the slug is needed, so none of the remote-scan host rules apply.
+            target_repo = os.getenv("GITHUB_REPOSITORY") or detect_repo(repo)[0]
         except RuntimeError as e:
             # e can embed a remote URL/host (sable-pqmw); escape it before
             # it reaches Rich's markup parser, or a value containing e.g.

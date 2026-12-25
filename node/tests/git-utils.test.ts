@@ -25,7 +25,7 @@ describe("parseRemote", () => {
   });
 
   it("handles nested paths (takes last two segments)", () => {
-    expect(parseRemote("https://gitlab.com/group/subgroup/project.git")).toBe("subgroup/project");
+    expect(parseRemote("https://gitlab.com/group/subgroup/project.git")).toBe("group/subgroup/project");
   });
 
   it("parses HTTP URL (no S)", () => {

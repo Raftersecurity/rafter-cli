@@ -53,8 +53,8 @@ Recommended flow:
 
 ## Authentication & Data Handling
 
-- The backend clones the specified ref, runs analysis, returns results, and **deletes the code**. No long-term retention of source.
-- Scan artifacts (findings JSON, reports) are retained so `rafter get <scan-id>` works after the fact.
+- The backend clones the specified ref, runs analysis and returns results. The clone is deleted when the scan ends.
+- The report (findings, including code snippets) is kept, so `rafter get <scan-id>` works after the fact.
 - Self-hosted / VPC deployments are an enterprise option; see rafter.so.
 
 ## Output Contract

@@ -10,15 +10,15 @@
 #   - Uncomment the security-audit job for full SAST/SCA via the Rafter API
 #   - Set RAFTER_API_KEY in repo Settings > Secrets if using remote code analysis
 #
-# Docs: https://docs.rafter.so/cli/ci
+# Docs: https://docs.rafter.so/guides/ci-cd
 
 name: Rafter Security
 
 on:
   push:
-    branches: [main]
+    branches: [main, master]
   pull_request:
-    branches: [main]
+    branches: [main, master]
 
 permissions:
   contents: read
@@ -30,7 +30,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Scan for secrets
-        uses: raftersecurity/rafter-cli@v0
+        uses: Raftersecurity/rafter-cli@v1
         with:
           scan-path: '.'
 

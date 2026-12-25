@@ -96,10 +96,10 @@ async def cleanup(session: ClientSession, cm):
 
 
 def _kill_orphan_servers():
-    """Kill any rafter mcp serve processes we may have left behind."""
+    """Kill any rafter mcp serve children of this test run, and nobody else's."""
     try:
         result = subprocess.run(
-            ["pgrep", "-f", "rafter_cli mcp serve"],
+            ["pgrep", "-P", str(os.getpid()), "-f", "rafter_cli mcp serve"],
             capture_output=True, text=True, timeout=5,
         )
         for pid_str in result.stdout.strip().split("\n"):

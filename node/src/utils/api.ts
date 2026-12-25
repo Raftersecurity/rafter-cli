@@ -124,7 +124,7 @@ export function handle403(e: any): number {
   const msg = typeof body === "string" ? body : body?.error ?? "";
   if (msg.includes("scope")) {
     console.error(
-      'Error: This API key only has read access.\nTo trigger scans, create a key with "Read & Scan" scope at https://rfrr.co/account'
+      'Error: This API key only has read access.\nTo trigger scans, create a key with "Read & Scan" scope at https://rafter.so/account'
     );
   } else {
     console.error(`Error: Forbidden (403) — ${msg || "access denied"}`);

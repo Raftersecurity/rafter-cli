@@ -84,6 +84,9 @@ export function retryAfterMs(e: any): number | null {
   return Math.min(Number(text) * 1000, MAX_RETRY_AFTER_MS);
 }
 
+export const NOT_AN_API_RESPONSE =
+  "the response was not from the Rafter API (a proxy or maintenance page?)";
+
 /** Longest single error detail we will echo back. Servers can be verbose. */
 const MAX_ERROR_DETAIL_CHARS = 200;
 
@@ -294,6 +297,10 @@ async function pollUntilReadable(
         // retry loop can only notice between attempts.
         timeout: API_TIMEOUT_SHORT_MS,
       });
+      // A 200 carrying HTML is a proxy or maintenance page, not a scan.
+      if (typeof res.data !== "object" || res.data === null) {
+        throw Object.assign(new Error(NOT_AN_API_RESPONSE), { request: true });
+      }
       budget.reset();
       return res;
     } catch (e: any) {
@@ -415,10 +422,16 @@ export async function handleScanStatus(scan_id: string, headers: any, fmt: strin
     return writePayload(poll.data, fmt, quiet);
   } else if (status === "failed") {
     return reportFailedScan(poll.data, fmt);
-  } else {
-    if (!quiet) {
-      console.error(`Scan status: ${status}`);
-    }
+  }
+
+  // SARIF carries no status field. Anything else that is not "completed" is not
+  // a result, and exiting 0 on it would pass a build that was never scanned.
+  if (status !== "completed" && !poll.data.runs) {
+    console.error(output.error(
+      `Rafter returned no result for scan ${scan_id} (status: ${truncate(status ?? "missing")}). ` +
+        `Check it with: rafter get ${scan_id}`
+    ));
+    return EXIT_GENERAL_ERROR;
   }
 
   warnIfPartial(poll.data);

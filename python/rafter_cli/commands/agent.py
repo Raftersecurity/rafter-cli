@@ -26,6 +26,7 @@ from .. import __version__
 from ..core.audit_logger import AuditLogger
 from ..core.command_interceptor import CommandInterceptor
 from ..core.usage_counters import count_scan
+from ..core.config_keys import canonical_config_key, canonical_config_value, config_set_error, is_string_config_key
 from ..core.config_manager import (
     ConfigManager,
     is_secret_config_key,
@@ -80,7 +81,9 @@ def config_show():
 def config_get(key: str = typer.Argument(..., help="Config key (e.g. agent.risk_level)")):
     """Get a configuration value."""
     manager = ConfigManager()
-    value = manager.get(key)
+    value = manager.get(canonical_config_key(key))
+    if value is None:
+        value = manager.get(key)
     if value is None:
         print(f"Key not found: {key}", file=sys.stderr)
         raise typer.Exit(code=1)
@@ -100,11 +103,25 @@ def config_set(
 ):
     """Set a configuration value."""
     manager = ConfigManager()
+    stored_key = canonical_config_key(key)
     try:
         parsed = json.loads(value)
+        if not isinstance(parsed, str) and is_string_config_key(stored_key):
+            parsed = value
     except (json.JSONDecodeError, ValueError):
         parsed = value
-    manager.set(key, parsed)
+    parsed = canonical_config_value(stored_key, parsed)
+
+    error = config_set_error(stored_key, parsed)
+    if error is None:
+        manager.set(stored_key, parsed)
+        # Some keys are read only by the Node CLI, and loading drops them here.
+        if not isinstance(parsed, (dict, list)) and manager.get(stored_key) != parsed:
+            error = f"{key} is not stored by the Python CLI"
+    if error is not None:
+        rprint(fmt.error(error), file=sys.stderr)
+        raise typer.Exit(code=2)
+
     leaf = key.split(".")[-1]
     echo = (
         json.dumps(mask_secret_value(parsed))

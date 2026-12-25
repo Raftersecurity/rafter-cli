@@ -3,6 +3,7 @@ import { AuditLogger } from "./audit-logger.js";
 import {
   assessCommandRisk,
   matchedCriticalPattern,
+  matchedHighReason,
   sanitizeCommandForMatching,
   CommandRiskLevel,
   isChainedCommand,
@@ -74,7 +75,8 @@ export class CommandInterceptor {
           riskLevel,
           allowed: false,
           requiresApproval: true,
-          reason: "High risk command requires approval"
+          reason: "High risk command requires approval",
+          matchedPattern: matchedHighReason(command) ?? undefined
         };
       }
       return {
@@ -171,7 +173,8 @@ export class CommandInterceptor {
         riskLevel,
         allowed: false,
         requiresApproval: true,
-        reason: `High risk command requires approval`
+        reason: `High risk command requires approval`,
+        matchedPattern: matchedHighReason(command) ?? undefined
       };
     }
 

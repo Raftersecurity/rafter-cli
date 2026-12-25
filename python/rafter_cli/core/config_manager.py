@@ -435,6 +435,7 @@ class ConfigManager:
                         (agent_raw.get("scan") or {}).get("autoUpdateBetterleaks", True),
                     )
                 ),
+                plus_requires_approval=cls._plus_requires_approval(d, agent_raw),
             ),
             hooks=HooksConfig(
                 enabled=(agent_raw.get("hooks") or {}).get("enabled"),
@@ -454,6 +455,17 @@ class ConfigManager:
             initialized=d.get("initialized", ""),
             backend=backend,
             agent=agent,
+        )
+
+    @staticmethod
+    def _plus_requires_approval(d: dict, agent_raw: dict) -> bool:
+        """The docs also give this key as ``scan.plus_requires_approval`` in the
+        global config, and Node releases through 0.13.0 wrote it there. Either
+        place turns the gate on; saving keeps only the ``agent.scan`` one."""
+        return any(
+            isinstance(scan, dict) and scan.get(key) is True
+            for scan in (d.get("scan"), agent_raw.get("scan"))
+            for key in ("plusRequiresApproval", "plus_requires_approval")
         )
 
     @staticmethod

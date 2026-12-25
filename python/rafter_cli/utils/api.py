@@ -84,7 +84,7 @@ def handle_403(resp: "requests.Response") -> int:
     if "scope" in resp.text:
         print(
             'Error: This API key only has read access.\n'
-            'To trigger scans, create a key with "Read & Scan" scope at https://rfrr.co/account',
+            'To trigger scans, create a key with "Read & Scan" scope at https://rafter.so/account',
             file=sys.stderr,
         )
     else:
