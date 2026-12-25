@@ -9,10 +9,12 @@ import os
 import shlex
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import typer
 
+from ..utils.time_budget import TimeBudget, TimeUp
 from ..core.audit_logger import AuditLogger
 from ..core.risk_rules import modifies_rafter_security_config
 from ..core.command_interceptor import CommandInterceptor
@@ -312,6 +314,23 @@ def _load_scan_config(cwd: str | None = None):
 # Cap on individual findings listed in a deny reason before truncating.
 _MAX_REASON_FINDINGS = 10
 
+# Left for starting Python and loading this program, before the hook can count.
+_STARTUP_S = 0.5
+_scan_budget = TimeBudget()
+
+
+def _scan_budget_ms() -> float:
+    """Time for the git scans, counted from process start. The hooks we install
+    for Cursor and Gemini are stopped after 5 seconds, and a stopped hook lets the
+    command through, so an answer has to be out before that.
+    RAFTER_HOOK_SCAN_BUDGET_MS overrides it, for tests and slow machines."""
+    try:
+        ms = float(os.environ.get("RAFTER_HOOK_SCAN_BUDGET_MS", ""))
+    except ValueError:
+        return 4000
+    return ms if math.isfinite(ms) and ms > 0 else 4000
+
+
 # A `git` call wherever the shell can start one: at the start, after a separator,
 # behind a wrapper such as sudo, or as the script of `bash -c "..."`. Group 1 is
 # git's own options; append the subcommand.
@@ -512,7 +531,7 @@ def _scan_git_patch(kind: str, git_args: list[str], cwd: str, git_opts: list[str
     def read_patch() -> str:
         # surrogateescape: a non-UTF-8 diff is still scanned instead of raising
         # into the pretool's outer error-handling catch.
-        diff = subprocess.run(
+        diff = _scan_budget.run(
             git_args,
             capture_output=True, text=True, encoding="utf-8", errors="surrogateescape", cwd=cwd,
         )
@@ -545,12 +564,17 @@ def _scan_patch(kind: str, read_patch, cwd: str, git_opts: list[str]) -> dict:
         from ..core.custom_patterns import apply_suppressions
         from .agent import _apply_exclude_paths
 
-        added = parse_unified_diff_added_lines(output)
+        added = parse_unified_diff_added_lines(output, _scan_budget)
         if not added:
             return {**empty, "repo_root": repo_root}
 
         scan_cfg, suppressions, custom_patterns = _load_scan_config(cwd)
-        raw = scan_added_diff_lines(added, repo_root, custom_patterns)
+        unfinished = False
+        try:
+            raw = scan_added_diff_lines(added, repo_root, custom_patterns, _scan_budget)
+        except TimeUp as exc:
+            unfinished = True
+            raw = exc.partial
 
         exclude = scan_cfg.exclude_paths if scan_cfg else None
         after_exclude = _apply_exclude_paths(raw, exclude, repo_root)
@@ -563,7 +587,10 @@ def _scan_patch(kind: str, read_patch, cwd: str, git_opts: list[str]) -> dict:
             "files": len(kept),
             "findings": kept,
             "repo_root": repo_root,
+            "unfinished": unfinished,
         }
+    except TimeUp:
+        return {**empty, "repo_root": repo_root, "unfinished": True}
     except Exception as exc:
         # Inside a repo, a scan that could not run must not read as "no secrets".
         return {**empty, "repo_root": repo_root, "scan_error": str(exc)}
@@ -634,7 +661,7 @@ def _evaluate_bash(command: str, control=None, cwd: str | None = None) -> dict:
         from .hook_would_stage import stage_step_patch, stage_steps
 
         for step in stage_steps(command, cwd or os.getcwd()):
-            scans.append(("to_stage", lambda s=step: _scan_patch("to_stage", lambda: stage_step_patch(s), s["dir"], s["git_opts"])))
+            scans.append(("to_stage", lambda s=step: _scan_patch("to_stage", lambda: stage_step_patch(s, _scan_budget), s["dir"], s["git_opts"])))
         for t in _git_targets(command, cwd or os.getcwd()):
             scans.append(("staged", lambda t=t: _scan_staged_files(t["dir"], t["git_opts"])))
             if t["pushed"]:
@@ -665,6 +692,18 @@ def _evaluate_bash(command: str, control=None, cwd: str | None = None) -> dict:
             return {
                 "decision": "deny",
                 "reason": _format_staged_secret_reason(result),
+                "risk": risk,
+            }
+        if result.get("unfinished"):
+            audit.log_command_intercepted(
+                command, False, "blocked", f"secret scan of the {what['subject']} not finished in time"
+            )
+            return {
+                "decision": "deny",
+                "approval": True,
+                "reason": f"Rafter: not fully scanned for secrets. The {what['subject']} are too large to scan in the "
+                f"{_scan_budget_ms() / 1000:g} seconds the hook has. Nothing was found in the part that was scanned. "
+                f"Run '{what['cli']}' to scan everything, or {what['verb']} in smaller parts.",
                 "risk": risk,
             }
 
@@ -774,10 +813,14 @@ def pretool(
     format: str = typer.Option("claude", "--format", help="Output format: claude (default, also Codex/Continue), cursor, gemini, windsurf"),
 ):
     """PreToolUse hook handler. Reads tool input JSON from stdin, writes decision to stdout."""
+    global _scan_budget
+    _scan_budget = TimeBudget(time.monotonic() - _STARTUP_S + _scan_budget_ms() / 1000)
     try:
         decision = decide_pretool(_read_stdin(), format)
     except Exception as exc:
         decision = _deny_on_error(exc)
+    finally:
+        _scan_budget = TimeBudget()
     count_hook(decision.get("tool"), "error" if decision.get("error") else decision.get("decision"), decision.get("risk"))
     _write_pretool_decision(decision, format)
     # Once a day after an upgrade: bring installed skill and rule files up to this version.

@@ -7,9 +7,14 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
+
+from rafter_cli.scanners.git_diff_scan import scan_added_diff_lines
+from rafter_cli.utils.git_diff import AddedDiffLine
+from rafter_cli.utils.time_budget import TimeBudget, TimeUp
 
 ROWS = json.loads((Path(__file__).resolve().parents[2] / "fixtures/battery/hook-would-stage-battery.json").read_text())
 KEY = "AKIA" + "Z7Q2M4X9" + "K3L8WPRT"
@@ -31,10 +36,10 @@ def _git(cwd, *args):
     subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True)
 
 
-def _hook(repo, command):
+def _hook(repo, command, **env):
     return subprocess.run(
-        [sys.executable, "-m", "rafter_cli", "hook", "pretool"], capture_output=True, text=True,
-        input=json.dumps({"tool_name": "Bash", "cwd": str(repo), "tool_input": {"command": command}}),
+        [sys.executable, "-m", "rafter_cli", "hook", "pretool"], capture_output=True, text=True, env={**os.environ, **env},
+        input=json.dumps({"tool_name": "Bash", "cwd": str(repo), "permission_mode": "default", "tool_input": {"command": command}}),
     ).stdout
 
 
@@ -69,3 +74,25 @@ def test_binary_file_on_an_unborn_branch_is_not_an_error(repo):
     (repo / "sub" / "tracked.txt").write_text("clean\n")
     (repo / "b.bin").write_bytes(bytes([0, 1, 2, 0, 255]))
     assert "deny" not in _hook(repo, "git add -A && git commit -m first")
+
+
+def test_a_commit_there_was_no_time_to_scan_is_never_allowed(repo):
+    (repo / "new.txt").write_text("hello\n")
+    command = "git add -A && git commit -m x"
+    short = {"RAFTER_HOOK_SCAN_BUDGET_MS": "1"}
+    assert "deny" not in _hook(repo, command)
+    out = _hook(repo, command, **short)
+    assert '"deny"' in out and "not fully scanned" in out
+    out = _hook(repo, command, CLAUDE_PROJECT_DIR=str(repo), **short)
+    assert '"ask"' in out and "not fully scanned" in out
+    _git(repo, "add", ".")
+    assert "not fully scanned" in _hook(repo, "git commit -m x", **short)
+    assert "not fully scanned" in _hook(repo, "git push origin main", **short)
+    assert "deny" not in _hook(repo, "git status", **short)
+
+
+def test_findings_are_kept_when_the_time_runs_out(tmp_path):
+    lines = [AddedDiffLine("k.txt", 1, f"k = {KEY}")] + [AddedDiffLine("big.txt", i, "const value = 1;") for i in range(500_000)]
+    with pytest.raises(TimeUp) as stopped:
+        scan_added_diff_lines(lines, str(tmp_path), None, TimeBudget(time.monotonic() + 0.06))
+    assert len(stopped.value.partial) == 1

@@ -13,6 +13,7 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 import { gitDiffMaxBuffer } from "../../utils/git-diff.js";
+import { TimeBudget } from "../../utils/time-budget.js";
 import { GIT_CALL, gitOptionDir, shellDirAt } from "./pretool.js";
 
 /** Files one git call takes from the working tree. */
@@ -169,11 +170,11 @@ export function stageSteps(command: string, cwd: string): StageStep[] {
 }
 
 /** The `git diff -U0` patch of what `step` would add to the index. */
-export function stageStepPatch(step: StageStep): string {
+export function stageStepPatch(step: StageStep, budget = new TimeBudget()): string {
   const git = (args: string[], cwd: string, extra: { input?: string; env?: NodeJS.ProcessEnv } = {}) =>
-    execFileSync("git", [...step.gitOpts, "-c", "core.fsmonitor=false", ...args], {
-      cwd, encoding: "utf-8", maxBuffer: gitDiffMaxBuffer(), stdio: ["pipe", "pipe", "pipe"], ...extra,
-    });
+    budget.child(() => execFileSync("git", [...step.gitOpts, "-c", "core.fsmonitor=false", ...args], {
+      cwd, encoding: "utf-8", maxBuffer: gitDiffMaxBuffer(), stdio: ["pipe", "pipe", "pipe"], timeout: budget.childTimeout, ...extra,
+    }));
   let tmp: string | undefined;
   try {
     let env: NodeJS.ProcessEnv = process.env;

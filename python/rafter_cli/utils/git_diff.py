@@ -4,6 +4,8 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
+from .time_budget import TimeBudget
+
 HUNK_HEADER_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
 NO_NEWLINE_RE = re.compile(r"^\\ No newline at end of file$")
 
@@ -27,7 +29,7 @@ def normalize_diff_path(raw: str) -> str:
     return p
 
 
-def parse_unified_diff_added_lines(patch: str) -> list[AddedDiffLine]:
+def parse_unified_diff_added_lines(patch: str, budget: TimeBudget | None = None) -> list[AddedDiffLine]:
     """Extract added lines from a unified diff. Ignores context and deletions."""
     parser = AddedLineParser()
     # Split on \n / \r\n ONLY (mirror the Node parser). str.splitlines() also
@@ -35,7 +37,9 @@ def parse_unified_diff_added_lines(patch: str) -> list[AddedDiffLine]:
     # added line's content onto a token that no longer starts with '+', silently
     # dropping a secret that the Node side catches (parity-critical).
     results = []
-    for raw_line in re.split(r"\r?\n", patch):
+    for n, raw_line in enumerate(re.split(r"\r?\n", patch)):
+        if budget and n % 4096 == 0:
+            budget.check()
         added = parser.feed(raw_line)
         if added is not None:
             results.append(added)

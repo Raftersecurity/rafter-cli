@@ -13,6 +13,7 @@ import { shellQuote } from "../agent/exec.js";
 import { runHookAutoUpdate } from "../agent/auto-update.js";
 import { scanAddedDiffLines } from "../../scanners/git-diff-scan.js";
 import { parseUnifiedDiffAddedLines, gitDiffMaxBuffer } from "../../utils/git-diff.js";
+import { TimeBudget, TimeUp } from "../../utils/time-budget.js";
 import { stageStepPatch, stageSteps } from "./would-stage.js";
 import type { ScanIgnoreRule } from "../../core/config-schema.js";
 import { execFileSync, ExecSyncOptionsWithStringEncoding } from "child_process";
@@ -136,6 +137,7 @@ export function createHookPretoolCommand(): Command {
     .allowExcessArguments()
     .option("--format <format>", "Output format: claude (default, also Codex/Continue), cursor, gemini, windsurf", "claude")
     .action(async (opts) => {
+      scanBudget = new TimeBudget(Date.now() - process.uptime() * 1000 + SCAN_BUDGET_MS);
       const format = (opts.format || "claude") as HookFormat;
       let decision: HookDecision;
       try {
@@ -390,7 +392,7 @@ function evaluateBash(command: string, control: HookControl, cwd: string = proce
   const scans: Array<[StagedScanResult["kind"], () => StagedScanResult]> = [];
   if (control.secretScanEnabled) {
     for (const step of stageSteps(command, cwd)) {
-      scans.push(["toStage", () => scanPatch(step.dir, "toStage", () => stageStepPatch(step), step.gitOpts)]);
+      scans.push(["toStage", () => scanPatch(step.dir, "toStage", () => stageStepPatch(step, scanBudget), step.gitOpts)]);
     }
     for (const t of gitTargets(command, cwd)) {
       scans.push(["staged", () => scanStagedFiles(t.dir, t.gitOpts)]);
@@ -419,6 +421,17 @@ function evaluateBash(command: string, control: HookControl, cwd: string = proce
       return {
         decision: "deny",
         reason: formatStagedSecretReason(scanResult),
+        risk,
+      };
+    }
+    if (scanResult.unfinished) {
+      audit.logCommandIntercepted(command, false, "blocked", `secret scan of the ${what.subject} not finished in time`);
+      return {
+        decision: "deny",
+        approval: true,
+        reason: `Rafter: not fully scanned for secrets. The ${what.subject} are too large to scan in the ` +
+          `${SCAN_BUDGET_MS / 1000} seconds the hook has. Nothing was found in the part that was scanned. ` +
+          `Run '${what.cli}' to scan everything, or ${what.verb} in smaller parts.`,
         risk,
       };
     }
@@ -549,6 +562,18 @@ function scanContent(content: string, filePath: string): HookDecision {
  */
 export const GIT_CALL = String.raw`(?:^|[\n;&|({!\`][^\S\n]*|\s-\w*c\s+["'][^\S\n]*|\b(?:sudo|doas|env|command|time|exec|nohup|nice|timeout|do|then|else|elif|if|while|until)\s+(?:-\S+\s+|\d+\s+)*)(?:\w+=\S*[^\S\n]+)*(?:[\w.-]*/)*git((?:\s+(?:-[Cc]\s+\S+|--(?:git-dir|work-tree|namespace|exec-path|config-env)(?:=\S+|\s+\S+)|--[\w-]+|-[a-zA-Z]))*)\s+`;
 
+/**
+ * Time for the git scans, counted from process start. The hooks we install for
+ * Cursor and Gemini are stopped after 5 seconds, and a stopped hook lets the
+ * command through, so an answer has to be out before that.
+ * RAFTER_HOOK_SCAN_BUDGET_MS overrides it, for tests and slow machines.
+ */
+const SCAN_BUDGET_MS = (() => {
+  const n = Number(process.env.RAFTER_HOOK_SCAN_BUDGET_MS);
+  return Number.isFinite(n) && n > 0 ? n : 4000;
+})();
+let scanBudget = new TimeBudget();
+
 /** What each git scan reads, for its deny reasons. */
 const GIT_SCAN_KINDS = {
   staged: { subject: "staged diff", files: "staged file(s)", verb: "commit", cli: "rafter secrets --staged" },
@@ -567,6 +592,8 @@ interface StagedScanResult {
   repoRoot: string;
   /** Set when the staged diff could not be read; the commit gate must deny. */
   scanError?: string;
+  /** The time budget ended before everything was scanned; the gate must not allow. */
+  unfinished?: boolean;
 }
 
 /**
@@ -712,9 +739,9 @@ function shellWord(word: string): string | null {
 function scanGitPatch(cwd: string, kind: StagedScanResult["kind"], gitArgs: string[], gitOpts: string[] = []): StagedScanResult {
   // At the default 1 MiB buffer a larger staged diff threw ENOBUFS, the catch in
   // scanPatch returned "no secrets", and the commit skipped the scan (#274).
-  return scanPatch(cwd, kind, () => execFileSync("git", gitArgs, {
-    cwd, encoding: "utf-8", stdio: ["pipe", "pipe", "ignore"], maxBuffer: gitDiffMaxBuffer(),
-  }), gitOpts);
+  return scanPatch(cwd, kind, () => scanBudget.child(() => execFileSync("git", gitArgs, {
+    cwd, encoding: "utf-8", stdio: ["pipe", "pipe", "ignore"], maxBuffer: gitDiffMaxBuffer(), timeout: scanBudget.childTimeout,
+  })), gitOpts);
 }
 
 function scanPatch(cwd: string, kind: StagedScanResult["kind"], readPatch: () => string, gitOpts: string[]): StagedScanResult {
@@ -736,13 +763,21 @@ function scanPatch(cwd: string, kind: StagedScanResult["kind"], readPatch: () =>
       return { ...empty, repoRoot };
     }
 
-    const addedLines = parseUnifiedDiffAddedLines(patch);
+    const addedLines = parseUnifiedDiffAddedLines(patch, scanBudget);
     if (addedLines.length === 0) {
       return { ...empty, repoRoot };
     }
 
     const { scanCfg, suppressions } = loadScanConfig(cwd);
-    const raw = scanAddedDiffLines(addedLines, repoRoot, scanCfg?.customPatterns);
+    let unfinished = false;
+    let raw: ScanResult[];
+    try {
+      raw = scanAddedDiffLines(addedLines, repoRoot, scanCfg?.customPatterns, scanBudget);
+    } catch (error) {
+      if (!(error instanceof TimeUp)) throw error;
+      unfinished = true;
+      raw = error.partial as ScanResult[];
+    }
 
     const afterExclude = applyExcludePaths(raw, scanCfg?.excludePaths, repoRoot);
     const { results: kept } = applySuppressions(afterExclude, suppressions);
@@ -755,8 +790,10 @@ function scanPatch(cwd: string, kind: StagedScanResult["kind"], readPatch: () =>
       files: kept.length,
       findings: kept,
       repoRoot,
+      unfinished,
     };
   } catch (error: any) {
+    if (error instanceof TimeUp) return { ...empty, repoRoot, unfinished: true };
     // Inside a repo, a scan that could not run must not read as "no secrets".
     const scanError = error?.code === "ENOBUFS"
       ? `${GIT_SCAN_KINDS[kind].subject} too large for the scanner to read`

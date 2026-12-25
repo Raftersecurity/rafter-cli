@@ -15,6 +15,8 @@ import shutil
 import subprocess
 import tempfile
 
+from ..utils.time_budget import TimeBudget
+
 _WHOLE_TREE = ":/"
 _HEREDOC_WORD = re.compile(r"""^"\$\(\s*cat\s+<<-?\s*(['"]?)(\w+)\1[\s\S]*?\n[ \t]*\2[ \t]*\n?\s*\)\"""")
 _REDIRECT = re.compile(r"\d*(?:>>|>&|<&|>|<)&?[ \t]*[^\s;&|)]*")
@@ -198,11 +200,13 @@ def stage_steps(command: str, cwd: str) -> list[dict]:
     ]
 
 
-def stage_step_patch(step: dict) -> str:
+def stage_step_patch(step: dict, budget: TimeBudget | None = None) -> str:
     """The ``git diff -U0`` patch of what ``step`` would add to the index."""
 
+    budget = budget or TimeBudget()
+
     def git(args: list[str], cwd: str, stdin: str | None = None, env: dict | None = None) -> str:
-        r = subprocess.run(
+        r = budget.run(
             ["git", *step["git_opts"], "-c", "core.fsmonitor=false", *args], cwd=cwd, env=env,
             input=stdin if stdin is not None else "", capture_output=True, text=True,
             encoding="utf-8", errors="surrogateescape",
