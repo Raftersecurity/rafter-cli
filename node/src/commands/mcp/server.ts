@@ -18,7 +18,7 @@ import { ConfigManager, redactConfigSecrets, isSecretConfigKey, maskSecretValue 
 import { listDocs, resolveDocSelector, fetchDoc } from "../../core/docs-loader.js";
 import { writeSuppression } from "../../core/suppression-writer.js";
 import { applySuppressions } from "../../core/custom-patterns.js";
-import { collectSuppressions } from "../agent/scan.js";
+import { collectSuppressions, uncommittedRules } from "../agent/scan.js";
 import { apiUrl, apiClient} from "../../utils/api.js";
 import { describeSitesError, resolveMcpApiKey } from "../sites/errors.js";
 import { createRequire } from "module";
@@ -277,6 +277,7 @@ export function createServer(): Server {
             out.content.push(textResult({
               suppressed_count: applied.suppressed.length,
               _suppressed: applied.suppressed,
+              ...(uncommittedRules(applied.suppressed, suppressions, policyCfg?.ignoreFile)),
             }).content[0]);
           }
           // Say what could not be read (metadata only, no secret text), so a

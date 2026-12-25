@@ -82,11 +82,16 @@ class PatternEngine:
                 ))
         return matches
 
-    def scan_with_position(self, text: str) -> list[PatternMatch]:
-        """Scan text with line/column information."""
+    def scan_with_position(self, text: str, budget=None) -> list[PatternMatch]:
+        """Scan text with line/column information. A ``budget`` is checked before
+        every pattern, because one minified line can hold megabytes."""
         matches: list[PatternMatch] = []
         for line_num, line in enumerate(text.split("\n"), start=1):
+            if budget:
+                budget.check()
             for pattern, compiled in self._compiled:
+                if budget and len(line) > 10_000:
+                    budget.check()
                 for m in compiled.finditer(line):
                     if self._is_false_positive(pattern, m.group(0)):
                         continue

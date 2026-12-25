@@ -13,6 +13,8 @@ import { shellQuote } from "../agent/exec.js";
 import { runHookAutoUpdate } from "../agent/auto-update.js";
 import { scanAddedDiffLines } from "../../scanners/git-diff-scan.js";
 import { parseUnifiedDiffAddedLines, gitDiffMaxBuffer } from "../../utils/git-diff.js";
+import { atMost, TimeBudget, TimeUp } from "../../utils/time-budget.js";
+import { commitPlan, stageStepPatch } from "./would-stage.js";
 import type { ScanIgnoreRule } from "../../core/config-schema.js";
 import { execFileSync, ExecSyncOptionsWithStringEncoding } from "child_process";
 import fs from "fs";
@@ -135,10 +137,15 @@ export function createHookPretoolCommand(): Command {
     .allowExcessArguments()
     .option("--format <format>", "Output format: claude (default, also Codex/Continue), cursor, gemini, windsurf", "claude")
     .action(async (opts) => {
+      scanBudget = new TimeBudget(Date.now() - process.uptime() * 1000 + SCAN_BUDGET_MS);
       const format = (opts.format || "claude") as HookFormat;
       let decision: HookDecision;
       try {
-        decision = decidePretool(await readStdin(), format);
+        const input = await readStdin();
+        // The scans keep their own time and report what they had found. This limit
+        // holds for everything else, such as rating a very long command.
+        const left = Math.max(500, SCAN_BUDGET_MS + 300 - process.uptime() * 1000);
+        decision = atMost(left, () => decidePretool(input, format)) ?? outOfTime(input, format);
       } catch (e) {
         decision = denyOnError(e);
       }
@@ -156,6 +163,18 @@ export function createHookPretoolCommand(): Command {
  * safe. Conditions the loaders already handle (a malformed .rafter.yml warns
  * and falls back to defaults) never throw, so they do not reach this.
  */
+function outOfTime(input: string, format: HookFormat): HookDecision {
+  let ask = false;
+  try { ask = claudeCanAsk(JSON.parse(input), format); } catch { /* deny */ }
+  return {
+    decision: "deny",
+    approval: true,
+    ask,
+    reason: `Rafter: not fully checked. This call is too large to check in the ${SCAN_BUDGET_MS / 1000} seconds the hook has. ` +
+      "Split it into smaller calls.",
+  };
+}
+
 export function decidePretool(input: string, format: HookFormat): HookDecision {
   let raw: Record<string, any>;
   try {
@@ -387,7 +406,16 @@ function evaluateBash(command: string, control: HookControl, cwd: string = proce
   // secretScan so the git-commit secret check survives `commandPolicy` being
   // disabled on its own.
   const scans: Array<[StagedScanResult["kind"], () => StagedScanResult]> = [];
+  let unknownDir = false;
+  let howToPass = "";
   if (control.secretScanEnabled) {
+    const plan = commitPlan(command, cwd);
+    unknownDir = plan.unknownDir;
+    if (plan.wide) howToPass = HOW_TO_PASS;
+    for (const dir of plan.staged) scans.push(["staged", () => scanStagedFiles(dir)]);
+    for (const step of plan.steps) {
+      scans.push(["toStage", () => scanPatch(step.dir, "toStage", () => stageStepPatch(step, scanBudget), step.gitOpts)]);
+    }
     for (const t of gitTargets(command, cwd)) {
       scans.push(["staged", () => scanStagedFiles(t.dir, t.gitOpts)]);
       if (t.pushed.length) scans.push(["unpushed", () => scanUnpushedCommits(t.dir, t.pushed, t.gitOpts)]);
@@ -401,7 +429,7 @@ function evaluateBash(command: string, control: HookControl, cwd: string = proce
       return {
         decision: "deny",
         reason: `Rafter: secret scan of the ${what.subject} could not run (${scanResult.scanError}); ` +
-          `${what.verb} blocked rather than allowed unscanned. Run '${what.cli}' to investigate.`,
+          `${what.verb} blocked rather than allowed unscanned. Run '${what.cli}' to investigate.${howToPass}`,
         risk,
       };
     }
@@ -414,10 +442,32 @@ function evaluateBash(command: string, control: HookControl, cwd: string = proce
       }
       return {
         decision: "deny",
-        reason: formatStagedSecretReason(scanResult),
+        reason: formatStagedSecretReason(scanResult) + (kind === "toStage" ? howToPass : ""),
         risk,
       };
     }
+    if (scanResult.unfinished) {
+      audit.logCommandIntercepted(command, false, "blocked", `secret scan of the ${what.subject} not finished in time`);
+      return {
+        decision: "deny",
+        approval: true,
+        reason: `Rafter: not fully scanned for secrets. The ${what.subject} are too large to scan in the ` +
+          `${SCAN_BUDGET_MS / 1000} seconds the hook has. Nothing was found in the part that was scanned. ` +
+          `Run '${what.cli}' to scan everything, or ${what.verb} in smaller parts.${howToPass}`,
+        risk,
+      };
+    }
+  }
+
+  if (unknownDir) {
+    audit.logCommandIntercepted(command, false, "blocked", "cannot tell which repository this command commits in");
+    return {
+      decision: "deny",
+      approval: true,
+      reason: "Rafter: not scanned for secrets. This command changes to a directory only the shell can work out, " +
+        `and may commit there. Write the directory out.${HOW_TO_PASS}`,
+      risk,
+    };
   }
 
   audit.logCommandIntercepted(command, true, "allowed");
@@ -538,9 +588,32 @@ function scanContent(content: string, filePath: string): HookDecision {
   };
 }
 
+/**
+ * A `git` call wherever the shell can start one: at the start, after a separator,
+ * behind a wrapper such as sudo, or as the script of `bash -c "…"`. Group 1 is
+ * git's own options; append the subcommand.
+ */
+export const GIT_CALL = String.raw`(?:^|[\n;&|({!\`][^\S\n]*|\s-\w*c\s+["'][^\S\n]*|\b(?:sudo|doas|env|command|time|exec|nohup|nice|timeout|do|then|else|elif|if|while|until)\s+(?:-\S+\s+|\d+\s+)*)(?:\w+=\S*[^\S\n]+)*(?:[\w.-]*/)*git((?:\s+(?:-[Cc]\s+\S+|--(?:git-dir|work-tree|namespace|exec-path|config-env)(?:=\S+|\s+\S+)|--[\w-]+|-[a-zA-Z]))*)\s+`;
+
+/**
+ * Time for the git scans, counted from process start. The hooks we install for
+ * Cursor and Gemini are stopped after 5 seconds, and a stopped hook lets the
+ * command through, so an answer has to be out before that.
+ * RAFTER_HOOK_SCAN_BUDGET_MS overrides it, for tests and slow machines.
+ */
+const SCAN_BUDGET_MS = (() => {
+  const n = Number(process.env.RAFTER_HOOK_SCAN_BUDGET_MS);
+  return Number.isFinite(n) && n > 0 ? n : 4000;
+})();
+let scanBudget = new TimeBudget();
+
+/** For a command the hook cannot fully read, so it scans more than the command may need. */
+const HOW_TO_PASS = "\nTo pass: stage and commit in one plain command of its own, such as git add <files> && git commit -m <message>.";
+
 /** What each git scan reads, for its deny reasons. */
 const GIT_SCAN_KINDS = {
   staged: { subject: "staged diff", files: "staged file(s)", verb: "commit", cli: "rafter secrets --staged" },
+  toStage: { subject: "files this command commits", files: "file(s) this command would commit", verb: "commit", cli: "git add <files> && rafter secrets --staged" },
   unpushed: { subject: "unpushed commits", files: "file(s) of commits not yet pushed", verb: "push", cli: "rafter secrets --history" },
 } as const;
 
@@ -555,6 +628,8 @@ interface StagedScanResult {
   repoRoot: string;
   /** Set when the staged diff could not be read; the commit gate must deny. */
   scanError?: string;
+  /** The time budget ended before everything was scanned; the gate must not allow. */
+  unfinished?: boolean;
 }
 
 /**
@@ -571,7 +646,7 @@ interface StagedScanResult {
  * `gitOpts` are the `--git-dir`/`--work-tree` options the command gave git.
  */
 export function scanStagedFiles(cwd: string = process.cwd(), gitOpts: string[] = []): StagedScanResult {
-  return scanGitPatch(cwd, "staged", [...gitOpts, "-c", "core.fsmonitor=false", "diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--cached", "--diff-filter=ACMRT"], gitOpts);
+  return scanGitPatch(cwd, "staged", [...gitOpts, "-c", "core.fsmonitor=false", "diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--text", "--cached", "--diff-filter=ACMRT"], gitOpts);
 }
 
 /**
@@ -586,7 +661,7 @@ export function scanUnpushedCommits(cwd: string, revisions: string[], gitOpts: s
     return { kind: "unpushed", secretsFound: false, count: 0, files: 0, findings: [], repoRoot: cwd };
   }
   return scanGitPatch(cwd, "unpushed", [
-    ...gitOpts, "-c", "core.quotePath=false", "-c", "core.fsmonitor=false", "log", "-p", "-U0", "--no-color", "--no-ext-diff", "--no-textconv",
+    ...gitOpts, "-c", "core.quotePath=false", "-c", "core.fsmonitor=false", "log", "-p", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--text",
     "--format=", ...revs, "--not", "--remotes",
   ], gitOpts);
 }
@@ -650,7 +725,7 @@ export function gitTargets(command: string, cwd: string): GitTarget[] {
  * and dropping a subshell's when it closes. Null when a step cannot be
  * resolved statically.
  */
-function shellDirAt(prefix: string, cwd: string): string | null {
+export function shellDirAt(prefix: string, cwd: string): string | null {
   const dirs: (string | null)[] = [cwd];
   for (const part of prefix.split(/([;&|\n()])/)) {
     if (part === "(") dirs.push(dirs[dirs.length - 1]);
@@ -669,8 +744,17 @@ function shellDirAt(prefix: string, cwd: string): string | null {
   return dirs[dirs.length - 1];
 }
 
+/** `git -C to` from `dir`: past a symbolic link, `..` is the parent of its target. */
+export function physicalDir(dir: string, to: string): string {
+  try {
+    return fs.realpathSync.native(path.isAbsolute(to) ? to : `${dir}/${to}`);
+  } catch {
+    return path.resolve(dir, to);
+  }
+}
+
 /** Apply git's `-C` options to `dir`, and keep `--git-dir`/`--work-tree`. */
-function gitOptionDir(opts: string, dir: string): { dir: string; gitOpts: string[] } | null {
+export function gitOptionDir(opts: string, dir: string): { dir: string; gitOpts: string[] } | null {
   const gitOpts: string[] = [];
   const toks = opts.trim().split(/\s+/).filter(Boolean);
   for (let i = 0; i < toks.length; i++) {
@@ -682,7 +766,7 @@ function gitOptionDir(opts: string, dir: string): { dir: string; gitOpts: string
     if (value === undefined || !["-C", "--git-dir", "--work-tree"].includes(name)) continue;
     const v = shellWord(value);
     if (v === null) return null;
-    if (name === "-C") dir = path.resolve(dir, v);
+    if (name === "-C") dir = physicalDir(dir, v);
     else gitOpts.push(`${name}=${v}`);
   }
   return { dir, gitOpts };
@@ -698,6 +782,14 @@ function shellWord(word: string): string | null {
 }
 
 function scanGitPatch(cwd: string, kind: StagedScanResult["kind"], gitArgs: string[], gitOpts: string[] = []): StagedScanResult {
+  // At the default 1 MiB buffer a larger staged diff threw ENOBUFS, the catch in
+  // scanPatch returned "no secrets", and the commit skipped the scan (#274).
+  return scanPatch(cwd, kind, () => scanBudget.child(() => execFileSync("git", gitArgs, {
+    cwd, encoding: "utf-8", stdio: ["pipe", "pipe", "ignore"], maxBuffer: gitDiffMaxBuffer(), timeout: scanBudget.childTimeout,
+  })), gitOpts);
+}
+
+function scanPatch(cwd: string, kind: StagedScanResult["kind"], readPatch: () => string, gitOpts: string[]): StagedScanResult {
   const execOpts: ExecSyncOptionsWithStringEncoding = {
     cwd, encoding: "utf-8", stdio: ["pipe", "pipe", "ignore"],
   };
@@ -711,20 +803,26 @@ function scanGitPatch(cwd: string, kind: StagedScanResult["kind"], gitArgs: stri
     return empty; // Not a git repo: no staged files to scan.
   }
   try {
-    // At the default 1 MiB buffer a larger staged diff threw ENOBUFS, the catch
-    // below returned "no secrets", and the commit skipped the scan (#274).
-    const patch = execFileSync("git", gitArgs, { ...execOpts, maxBuffer: gitDiffMaxBuffer() }).trim();
+    const patch = readPatch().trim();
     if (!patch) {
       return { ...empty, repoRoot };
     }
 
-    const addedLines = parseUnifiedDiffAddedLines(patch);
+    const addedLines = parseUnifiedDiffAddedLines(patch, scanBudget);
     if (addedLines.length === 0) {
       return { ...empty, repoRoot };
     }
 
     const { scanCfg, suppressions } = loadScanConfig(cwd);
-    const raw = scanAddedDiffLines(addedLines, repoRoot, scanCfg?.customPatterns);
+    let unfinished = false;
+    let raw: ScanResult[];
+    try {
+      raw = scanAddedDiffLines(addedLines, repoRoot, scanCfg?.customPatterns, scanBudget);
+    } catch (error) {
+      if (!(error instanceof TimeUp)) throw error;
+      unfinished = true;
+      raw = error.partial as ScanResult[];
+    }
 
     const afterExclude = applyExcludePaths(raw, scanCfg?.excludePaths, repoRoot);
     const { results: kept } = applySuppressions(afterExclude, suppressions);
@@ -737,8 +835,10 @@ function scanGitPatch(cwd: string, kind: StagedScanResult["kind"], gitArgs: stri
       files: kept.length,
       findings: kept,
       repoRoot,
+      unfinished,
     };
   } catch (error: any) {
+    if (error instanceof TimeUp) return { ...empty, repoRoot, unfinished: true };
     // Inside a repo, a scan that could not run must not read as "no secrets".
     const scanError = error?.code === "ENOBUFS"
       ? `${GIT_SCAN_KINDS[kind].subject} too large for the scanner to read`
@@ -785,7 +885,7 @@ export function formatStagedSecretReason(scan: StagedScanResult): string {
  * (sable-5nv3). Leaning wide only costs a scan. Twin of
  * _invokes_git_commit_or_push in python/rafter_cli/commands/hook.py.
  */
-const GIT_COMMIT_OR_PUSH = new RegExp(String.raw`(?:^|[\n;&|(\`][^\S\n]*|\b(?:sudo|doas|env|command|time|exec|nohup|nice|timeout)\s+(?:-\S+\s+|\d+\s+)*)(?:\w+=\S*[^\S\n]+)*(?:[\w.-]*/)*git((?:\s+(?:-[Cc]\s+\S+|--(?:git-dir|work-tree|namespace|exec-path|config-env)(?:=\S+|\s+\S+)|--[\w-]+|-[a-zA-Z]))*)\s+(?:commit|push)(?![\w-])`);
+const GIT_COMMIT_OR_PUSH = new RegExp(`${GIT_CALL}(?:commit|push)(?![\\w-])`);
 export function invokesGitCommitOrPush(command: string): boolean {
   return GIT_COMMIT_OR_PUSH.test(command);
 }
@@ -811,7 +911,8 @@ function readStdin(): Promise<string> {
       // process can exit once the decision is written (was a hard hang on the
       // timeout path: output emitted at 5s but the process never exited).
       process.stdin.pause();
-      resolve(data);
+      // Some Windows tools start UTF-8 with a byte order mark, which JSON.parse refuses.
+      resolve(data.replace(/^\uFEFF/, ""));
     };
     const timeout = setTimeout(finish, stdinTimeoutMs());
     process.stdin.setEncoding("utf-8");

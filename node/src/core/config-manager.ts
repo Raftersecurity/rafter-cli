@@ -404,6 +404,7 @@ export class ConfigManager {
       if (!config.agent.scan) config.agent.scan = {};
       if (policy.scan.excludePaths) {
         config.agent.scan.excludePaths = policy.scan.excludePaths;
+        config.agent.scan.excludePathsFile = findPolicyFile(baseDir) ?? undefined;
       }
       if (policy.scan.customPatterns) {
         config.agent.scan.customPatterns = policy.scan.customPatterns;
@@ -426,7 +427,10 @@ export class ConfigManager {
       if (!config.agent.scan) config.agent.scan = {};
       config.agent.scan.ignore = policy.ignore;
       const policyPath = findPolicyFile(baseDir);
-      if (policyPath) config.agent.scan.ignoreBaseDir = path.dirname(policyPath);
+      if (policyPath) {
+        config.agent.scan.ignoreBaseDir = path.dirname(policyPath);
+        config.agent.scan.ignoreFile = policyPath;
+      }
     }
 
     // Audit settings

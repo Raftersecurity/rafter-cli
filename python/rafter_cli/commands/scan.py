@@ -243,7 +243,7 @@ def scan_local(
 
     scan_start = time.monotonic()
     eng, select_reason = _select_engine(engine, quiet, auto_update_enabled)
-    report = _build_engine_report(engine, eng, select_reason)
+    report = _build_engine_report(engine, eng, select_reason).with_exclusions(scan_cfg)
 
     all_results = []
     for p in resolved_paths:
@@ -257,7 +257,7 @@ def scan_local(
             all_results.extend(_scan_file(p, eng, custom_patterns, report=report))
 
     count_scan(report, time.monotonic() - scan_start)
-    filtered = _apply_baseline(all_results, baseline_entries)
+    filtered = _apply_baseline(all_results, baseline_entries, report.excluded)
     _output_scan_results(filtered, json_output, quiet, format=format, suppressions=suppressions, report=report, out=out)
 
 

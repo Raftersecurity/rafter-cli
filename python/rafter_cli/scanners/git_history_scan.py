@@ -6,6 +6,7 @@ import subprocess
 import tempfile
 
 from ..utils.git_diff import AddedLineParser
+from .git_diff_scan import readable_text
 from .regex_scanner import RegexScanner, ScanResult
 
 
@@ -45,7 +46,7 @@ def scan_git_history(dir_path: str, custom_patterns=None) -> list[ScanResult]:
 
     cmd = [
         "git", "-c", "core.quotePath=false", "log", "-p", "-U0", "--no-color",
-        "--no-ext-diff", "--no-textconv", "--full-history", "--all", "--format=commit %H",
+        "--no-ext-diff", "--no-textconv", "--text", "--full-history", "--all", "--format=commit %H",
     ]
     # stderr goes to a file: a pipe nobody drains until stdout ends could fill
     # and stall git.
@@ -61,7 +62,7 @@ def scan_git_history(dir_path: str, custom_patterns=None) -> list[ScanResult]:
             added = parser.feed(line)
             if added is None:
                 continue
-            for m in scanner.scan_line(added.text, added.line):
+            for m in scanner.scan_line(readable_text(added.text), added.line):
                 found = by_file.setdefault(os.path.join(repo_root, added.file), {})
                 # The same secret re-added at the same place in a later commit is one finding.
                 found.setdefault((m.line, m.column, m.match), m)

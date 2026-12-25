@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.13.2] - 2026-12-25
+
+### Changed
+
+- `rafter agent install-hook` stores how to start rafter in the git hooks, so they also work where git runs with a short `PATH`. Run it again to update an existing hook. The hooks now say why they block: a secret, a scan that did not finish, or a rafter that could not start. A stored rafter that starts and then fails blocks the commit. Both Node and Python.
+- `rafter agent install-hook` works from a linked worktree, and says so when `core.hooksPath` keeps the hook from running.
+- `rafter secrets --baseline` says how many findings the baseline hides, in the text and in JSON. Both Node and Python.
+- `rafter secrets` says how many findings `scan.exclude_paths` hides, also in JSON under `_suppressed`, names the file each hidden finding's rule comes from, and warns when that file is not committed. Both Node and Python.
+
+### Security
+
+- The git pre-push hook scans the commits being pushed, whatever is checked out, and works in a bare repository. Run `rafter agent install-hook --push` again to update it. Both Node and Python.
+- The PreToolUse hook scans what a command could commit before it runs: the files it stages itself, or every change it could commit when the hook cannot fully read the command. A refusal then says how to pass. Both Node and Python.
+- Scans of git changes read more files and lines as text. Both Node and Python.
+- The git pre-push hook, on a push to a URL, does not scan again what a remote with that URL already has. Both Node and Python.
+- The agent hooks read UTF-8 input with a byte order mark, and the Python CLI reads UTF-8 whatever the system's encoding.
+- The PreToolUse hook answers within 5 seconds on any input: what it could not check in time needs approval. Both Node and Python.
+
+### Fixed
+
+- Python: `rafter` no longer stops with an encoding error on Windows when its output goes to a file or a pipe.
+
 ## [0.13.1] - 2026-12-24
 
 ### Changed
