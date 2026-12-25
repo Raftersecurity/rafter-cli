@@ -248,7 +248,7 @@ def ci_init(
     try:
         write_user_file(out_path, content)
     except LeftAlone as e:
-        rprint(fmt.error(str(e)), file=sys.stderr)
+        print(fmt.error(str(e)), file=sys.stderr)
         raise typer.Exit(code=1)
 
     rprint(fmt.success(f"Generated {plat} CI config at {out_path}"))

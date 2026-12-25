@@ -24,9 +24,8 @@ import yaml
 
 from ..core.config_manager import ConfigManager
 from .skill import KNOWN_SKILL_NAMES
-from ..utils.config_file import load_config, read_config_text, unusable, write_yaml
+from ..utils.config_file import load_config, read_config_text, unusable, write_json, write_yaml
 from ..utils.user_file import LeftAlone, remove_user_file, write_user_file
-from ..utils.yaml_edit import edit_yaml
 from .install_files import (
     is_rafters,
     RULE_SKILLS,
@@ -186,7 +185,7 @@ def _read_json(path: Path) -> dict[str, Any]:
 
 
 def _write_json(path: Path, data: Any) -> None:
-    write_user_file(path, json.dumps(data, indent=2))
+    write_json(path, data, final_newline=False)
 
 
 def _hook_entry_has_rafter(entry: Any, prefix: str) -> bool:
@@ -963,6 +962,8 @@ def _hermes_mcp() -> ComponentSpec:
         servers = cfg.get("mcp_servers")
         if isinstance(servers, dict) and "rafter" in servers:
             del servers["rafter"]
+            if not servers:
+                del cfg["mcp_servers"]
             write_yaml(config_path, cfg)
 
     return ComponentSpec(
@@ -1086,13 +1087,9 @@ def _aider_read() -> ComponentSpec:
                     raise unusable(config_path, "its YAML is not a mapping of keys to values")
                 if not isinstance(parsed.get("read"), (str, list, type(None))):
                     raise unusable(config_path, '"read" is not what rafter expects there')
-            except yaml.YAMLError:
-                if _AIDER_READ_ENTRY not in raw:
-                    sep = "" if not raw or raw.endswith("\n") else "\n"
-                    write_user_file(config_path, f"{raw}{sep}read:\n  - {_AIDER_READ_ENTRY}\n")
-                else:
-                    write_user_file(config_path, raw)
-                return
+            except yaml.YAMLError as e:
+                why = " ".join(str(e).split())
+                raise unusable(config_path, f"it is not valid YAML ({why}); it needs {_AIDER_READ_ENTRY} under read:") from None
 
         reads: list[str] = []
         raw_read = parsed.get("read")
@@ -1103,10 +1100,7 @@ def _aider_read() -> ComponentSpec:
         if _AIDER_READ_ENTRY not in reads:
             reads.append(_AIDER_READ_ENTRY)
         parsed["read"] = reads
-        text = edit_yaml(raw, parsed)
-        if text is None:
-            raise unusable(config_path, f"it has comments that rewriting it would drop; add {_AIDER_READ_ENTRY} to read: by hand")
-        write_user_file(config_path, text)
+        write_yaml(config_path, parsed, raw)
 
     def uninstall() -> None:
         # Excise only the managed block; any user content in RAFTER.md survives.

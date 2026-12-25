@@ -200,7 +200,7 @@ def test_agent_init_keeps_what_the_users_files_hold(rafter, home):
     assert r.returncode == 0, r.stdout + r.stderr
 
     for name, data in configs.items():
-        after = json.loads((home / name).read_bytes().decode("utf-8"))
+        after = json.loads((home / name).read_bytes().decode("utf-8-sig"))
         assert {k: after[k] for k in data} == data, name
     claude = (home / ".claude" / "CLAUDE.md").read_bytes()
     assert claude.startswith(mine) and b"rafter:start" in claude, claude[:200]

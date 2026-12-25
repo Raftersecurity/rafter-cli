@@ -118,7 +118,7 @@ describe("agent init --with-opencode", () => {
     fs.writeFileSync(openCodeConfigPath(home), "{ this is not valid json", "utf-8");
 
     const r = runCli(["agent", "init", "--with-opencode"], home);
-    expect(r.exitCode).toBe(0);
+    expect(r.exitCode).toBe(1);
     expect(r.stderr).toMatch(/unchanged/);
     expect(fs.readFileSync(openCodeConfigPath(home), "utf-8")).toBe("{ this is not valid json");
   });
@@ -128,7 +128,7 @@ describe("agent init --with-opencode", () => {
     fs.writeFileSync(openCodeConfigPath(home), written, "utf-8");
 
     const r = runCli(["agent", "init", "--with-opencode"], home);
-    expect(r.exitCode).toBe(0);
+    expect(r.exitCode).toBe(1);
     expect(r.stderr).toMatch(/unchanged/);
     expect(fs.readFileSync(openCodeConfigPath(home), "utf-8")).toBe(written);
   });
@@ -142,7 +142,7 @@ describe("agent init --with-opencode", () => {
     fs.writeFileSync(openCodeConfigPath(home), written, "utf-8");
 
     const r = runCli(["agent", "init", "--with-opencode"], home);
-    expect(r.exitCode).toBe(0);
+    expect(r.exitCode).toBe(1);
     expect(r.stderr).toMatch(/unchanged/);
     expect(fs.readFileSync(openCodeConfigPath(home), "utf-8")).toBe(written);
   });

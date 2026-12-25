@@ -11,9 +11,8 @@ import { fileURLToPath } from "url";
 import { createRequire } from "module";
 import { askYesNo } from "../../utils/prompt.js";
 import { fmt } from "../../utils/formatter.js";
-import { loadConfig, readConfigText, UnusableConfig, writeYaml } from "../../utils/config-file.js";
+import { loadConfig, readConfigText, UnusableConfig, writeJson, writeYaml } from "../../utils/config-file.js";
 import { LeftAlone, setQuiet, writeUserFile } from "../../utils/user-file.js";
-import { editYaml } from "../../utils/yaml-edit.js";
 import { injectInstructionFile, injectAiderNote, retireInstructionFile } from "./instruction-block.js";
 import { KNOWN_SKILL_NAMES } from "../skill/registry.js";
 import {
@@ -438,6 +437,7 @@ function installGlobalInstructions(
       out.info(fmt.success(`Installed Rafter instructions to ${filePath}`));
     } catch (e) {
       out.warn(fmt.warning(`Failed to write Claude Code instructions: ${e}`));
+      noteLeft(e);
     }
   }
 
@@ -457,6 +457,7 @@ function installGlobalInstructions(
       out.info(fmt.success(`Installed Rafter instructions for ${readers} to ${filePath}`));
     } catch (e) {
       out.warn(fmt.warning(`Failed to write AGENTS.md: ${e}`));
+      noteLeft(e);
     }
   }
 
@@ -470,6 +471,7 @@ function installGlobalInstructions(
       out.info(fmt.success(`Installed Rafter instructions to ${filePath}`));
     } catch (e) {
       out.warn(fmt.warning(`Failed to write Gemini instructions: ${e}`));
+      noteLeft(e);
     }
   }
 
@@ -477,6 +479,14 @@ function installGlobalInstructions(
   // rafter sub-agent at <root>/.cursor/agents/rafter.md (installed in the
   // Cursor branch above). The consolidated rafter-security.mdc was retired
   // in rf-svn3 in favor of per-skill rules with trigger-first descriptions.
+}
+
+/** The files this `agent init` run left alone, so what they hold is not installed. */
+const leftAlone = new Set<string>();
+
+function noteLeft(e: unknown): void {
+  const named = e instanceof LeftAlone ? e.message.match(/^Left (.+?) (?:unchanged|in place)/) : null;
+  if (named) leftAlone.add(named[1]);
 }
 
 /**
@@ -489,6 +499,7 @@ function configStep<T>(step: () => T): T | null {
   } catch (e) {
     if (!(e instanceof LeftAlone)) throw e;
     console.error(fmt.error(e.message));
+    noteLeft(e);
     return null;
   }
 }
@@ -572,7 +583,7 @@ function installClaudeCodeHooks(root: string, out: InitOutput): ClaudeHookInstal
     { matcher: "Bash|Write|Edit|MultiEdit", hooks: [postHook] },
   );
 
-  writeUserFile(settingsPath, JSON.stringify(settings, null, 2));
+  writeJson(settingsPath, settings);
   out.info(fmt.success(`Installed PreToolUse hooks to ${settingsPath}`));
   out.info(fmt.success(`Installed PostToolUse hooks to ${settingsPath}`));
   return { freshPre: fresh.pre, probe, keptPrior: chosen.keptPrior ? preCommand : null };
@@ -620,7 +631,7 @@ function installCodexHooks(root: string, out: InitOutput): void {
     { matcher: "Bash|apply_patch", hooks: [postHook] },
   );
 
-  writeUserFile(hooksPath, JSON.stringify(config, null, 2));
+  writeJson(hooksPath, config);
   out.info(fmt.success(`Installed hooks to ${hooksPath}`));
 }
 
@@ -664,7 +675,7 @@ function installCursorHooks(root: string, out: InitOutput): void {
     config.hooks[event].push({ command, type: "command", timeout: 5000 });
   }
 
-  writeUserFile(hooksPath, JSON.stringify(config, null, 2));
+  writeJson(hooksPath, config);
   out.info(fmt.success(`Installed hooks to ${hooksPath}`));
 }
 
@@ -747,7 +758,7 @@ function installGeminiHooks(root: string, out: InitOutput): void {
     hooks: [{ type: "command", command: absoluteHookCommand("posttool --format gemini"), timeout: 5000 }],
   });
 
-  writeUserFile(settingsPath, JSON.stringify(settings, null, 2));
+  writeJson(settingsPath, settings);
   out.info(fmt.success(`Installed hooks to ${settingsPath}`));
 }
 
@@ -787,7 +798,7 @@ function installClaudeCodeMcp(root: string, out: InitOutput): boolean {
   if (!config.mcpServers) config.mcpServers = {};
   config.mcpServers.rafter = { ...RAFTER_MCP_ENTRY };
 
-  writeUserFile(mcpPath, JSON.stringify(config, null, 2));
+  writeJson(mcpPath, config);
   out.info(fmt.success(`Installed Rafter MCP server to ${mcpPath}`));
   return true;
 }
@@ -808,7 +819,7 @@ function installGeminiMcp(root: string, out: InitOutput): boolean {
   if (!settings.mcpServers) settings.mcpServers = {};
   settings.mcpServers.rafter = { ...RAFTER_MCP_ENTRY };
 
-  writeUserFile(settingsPath, JSON.stringify(settings, null, 2));
+  writeJson(settingsPath, settings);
   out.info(fmt.success(`Installed Rafter MCP server to ${settingsPath}`));
   return true;
 }
@@ -829,7 +840,7 @@ function installCursorMcp(root: string, out: InitOutput): boolean {
   if (!config.mcpServers) config.mcpServers = {};
   config.mcpServers.rafter = { ...RAFTER_MCP_ENTRY };
 
-  writeUserFile(mcpPath, JSON.stringify(config, null, 2));
+  writeJson(mcpPath, config);
   out.info(fmt.success(`Installed Rafter MCP server to ${mcpPath}`));
   return true;
 }
@@ -850,7 +861,7 @@ function installWindsurfMcp(root: string, out: InitOutput): boolean {
   if (!config.mcpServers) config.mcpServers = {};
   config.mcpServers.rafter = { ...RAFTER_MCP_ENTRY };
 
-  writeUserFile(mcpPath, JSON.stringify(config, null, 2));
+  writeJson(mcpPath, config);
   out.info(fmt.success(`Installed Rafter MCP server to ${mcpPath}`));
   return true;
 }
@@ -900,7 +911,7 @@ function installContinueDevMcp(root: string, out: InitOutput): boolean {
     config.mcpServers.rafter = { ...RAFTER_MCP_ENTRY };
   }
 
-  writeUserFile(configPath, JSON.stringify(config, null, 2));
+  writeJson(configPath, config);
   out.info(fmt.success(`Installed Rafter MCP server to ${configPath}`));
   return true;
 }
@@ -991,7 +1002,7 @@ function installOpenCodeMcp(root: string, out: InitOutput): boolean {
   }
   config.mcp.rafter = { ...RAFTER_OPENCODE_MCP_ENTRY };
 
-  writeUserFile(configPath, JSON.stringify(config, null, 2));
+  writeJson(configPath, config);
   out.info(fmt.success(`Installed Rafter MCP server to ${configPath}`));
   return true;
 }
@@ -1036,16 +1047,8 @@ function installAiderRead(root: string, out: InitOutput): boolean {
       }
     } catch (e) {
       if (e instanceof UnusableConfig) throw e;
-      out.warn(fmt.warning(`Existing ${configPath} was not valid YAML — preserving raw content and appending read: entry`));
-      // Append the read: line at the bottom rather than rewriting an
-      // unparseable file. We still need to make sure RAFTER.md ends up in it.
-      if (!new RegExp(`^read:\\s*\\[?[^\\n]*\\b${RAFTER_READ_ENTRY}\\b`, "m").test(raw)) {
-        const sep = raw.length > 0 && !raw.endsWith("\n") ? "\n" : "";
-        raw = `${raw}${sep}read:\n  - ${RAFTER_READ_ENTRY}\n`;
-        writeUserFile(configPath, raw);
-      }
-      out.info(fmt.success(`Installed Rafter read-only context to ${configPath}`));
-      return true;
+      const why = String((e as Error).message).replace(/\s+/g, " ");
+      throw new UnusableConfig(configPath, `it is not valid YAML (${why}); it needs ${RAFTER_READ_ENTRY} under read:`);
     }
   }
 
@@ -1062,12 +1065,8 @@ function installAiderRead(root: string, out: InitOutput): boolean {
   }
   parsed.read = reads;
 
-  // Edit the text with the legacy lines taken out, so its comments stay.
-  const text = editYaml(raw, parsed);
-  if (text === null) {
-    throw new UnusableConfig(configPath, `it has comments that rewriting it would drop; add ${RAFTER_READ_ENTRY} to read: by hand`);
-  }
-  writeUserFile(configPath, text);
+  // The text with the legacy lines taken out is what gets edited.
+  writeYaml(configPath, parsed, raw);
   out.info(fmt.success(`Installed Rafter read-only context to ${rafterMdPath} + ${configPath}`));
   return true;
 }
@@ -1212,6 +1211,7 @@ export interface AgentInitOptions {
 export async function runAgentInit(opts: AgentInitOptions): Promise<void> {
   const out = createInitOutput(opts.quiet === true);
   setQuiet(opts.quiet === true);
+  leftAlone.clear();
   out.info(fmt.header(opts.mode === "update" ? "Rafter Agent Update" : "Rafter Agent Security Setup"));
   out.info(fmt.divider());
   out.info();
@@ -1539,6 +1539,7 @@ export async function runAgentInit(opts: AgentInitOptions): Promise<void> {
       claudeCodeOk = claudeHookInstall !== null;
     } catch (e) {
       console.error(fmt.error(`Failed to install Claude Code integration: ${e}`));
+      noteLeft(e);
     }
   }
 
@@ -1551,6 +1552,7 @@ export async function runAgentInit(opts: AgentInitOptions): Promise<void> {
       if (codexOk && scope === "user") manager.set("agent.environments.codex.enabled", true);
     } catch (e) {
       console.error(fmt.error(`Failed to install Codex CLI integration: ${e}`));
+      noteLeft(e);
     }
   }
 
@@ -1566,6 +1568,7 @@ export async function runAgentInit(opts: AgentInitOptions): Promise<void> {
       if (geminiOk && scope === "user") manager.set("agent.environments.gemini.enabled", true);
     } catch (e) {
       console.error(fmt.error(`Failed to install Gemini CLI integration: ${e}`));
+      noteLeft(e);
     }
   }
 
@@ -1580,6 +1583,7 @@ export async function runAgentInit(opts: AgentInitOptions): Promise<void> {
       if (cursorOk && scope === "user") manager.set("agent.environments.cursor.enabled", true);
     } catch (e) {
       console.error(fmt.error(`Failed to install Cursor integration: ${e}`));
+      noteLeft(e);
     }
   }
 
@@ -1604,6 +1608,7 @@ export async function runAgentInit(opts: AgentInitOptions): Promise<void> {
       if (!hasWindsurf) windsurfOk = true; // local-scope success: rules + AGENTS.md
     } catch (e) {
       console.error(fmt.error(`Failed to install Windsurf integration: ${e}`));
+      noteLeft(e);
     }
   }
 
@@ -1624,6 +1629,7 @@ export async function runAgentInit(opts: AgentInitOptions): Promise<void> {
       if (!hasContinueDev) continueOk = true; // local-scope success: rules only
     } catch (e) {
       console.error(fmt.error(`Failed to install Continue.dev integration: ${e}`));
+      noteLeft(e);
     }
   }
 
@@ -1639,6 +1645,7 @@ export async function runAgentInit(opts: AgentInitOptions): Promise<void> {
       if (aiderOk && hasAider) manager.set("agent.environments.aider.enabled", true);
     } catch (e) {
       console.error(fmt.error(`Failed to install Aider integration: ${e}`));
+      noteLeft(e);
     }
   }
 
@@ -1652,6 +1659,7 @@ export async function runAgentInit(opts: AgentInitOptions): Promise<void> {
       if (hermesOk) manager.set("agent.environments.hermes.enabled", true);
     } catch (e) {
       console.error(fmt.error(`Failed to install Hermes integration: ${e}`));
+      noteLeft(e);
     }
   }
 
@@ -1666,6 +1674,7 @@ export async function runAgentInit(opts: AgentInitOptions): Promise<void> {
       if (openCodeOk) manager.set("agent.environments.opencode.enabled", true);
     } catch (e) {
       console.error(fmt.error(`Failed to install OpenCode integration: ${e}`));
+      noteLeft(e);
     }
   }
 
@@ -1691,7 +1700,7 @@ export async function runAgentInit(opts: AgentInitOptions): Promise<void> {
   if (hookWarnings.length > 0) {
     for (const w of hookWarnings) out.warn(fmt.warning(w));
     out.warn(fmt.warning("Agent security initialized WITH WARNINGS — the command gate may NOT be active (see above). Run 'rafter agent verify' to confirm."));
-  } else {
+  } else if (leftAlone.size === 0) {
     out.info(fmt.success("Agent security initialized!"));
   }
   out.info();
@@ -1736,6 +1745,10 @@ export async function runAgentInit(opts: AgentInitOptions): Promise<void> {
   out.info("  - Run: rafter secrets . (test secret scanning)");
   out.info("  - Configure: rafter agent config show");
   out.info();
+  if (leftAlone.size > 0) {
+    console.error(fmt.warning(`Not installed, because these files were left as they are: ${[...leftAlone].join(", ")}`));
+    process.exitCode = 1;
+  }
 
   // Warn if a different rafter version shadows this one on PATH
   try {

@@ -3,7 +3,7 @@ import { isUtf8 } from "buffer";
 import fs from "fs";
 import yaml from "js-yaml";
 import { LeftAlone, writeUserFile } from "./user-file.js";
-import { editYaml } from "./yaml-edit.js";
+import { byHand, editYaml } from "./yaml-edit.js";
 
 /** The events rafter adds hooks to; each holds a list of objects. */
 const HOOK_EVENTS = [
@@ -26,17 +26,20 @@ export class UnusableConfig extends LeftAlone {
 
 const isPlain = (v: unknown): v is Record<string, any> => !!v && typeof v === "object" && !Array.isArray(v);
 
-/** An absent or null part is filled in; any other unexpected one is refused. */
-function checkShape(file: string, data: Record<string, any>, serverList: boolean): void {
-  const refuse = (name: string) => new UnusableConfig(file, `"${name}" is not what rafter expects there`);
+/**
+ * An absent part is filled in; one of an unexpected type is refused. In YAML a
+ * key with nothing under it is an empty block to add to.
+ */
+function checkShape(file: string, data: Record<string, any>, serverList: boolean, kind: "JSON" | "YAML"): void {
+  const refuse = (name: string) => new UnusableConfig(file, `"${name}" is not a shape rafter can add to`);
   const part = (holder: Record<string, any>, key: string, fits: (v: unknown) => boolean, name: string): any => {
-    if (key in holder && holder[key] === null) delete holder[key];
+    if (kind === "YAML" && key in holder && holder[key] === null) delete holder[key];
     const value = holder[key];
-    if (value !== undefined && !fits(value)) throw refuse(name);
+    if (key in holder && !fits(value)) throw refuse(name);
     return value;
   };
   const objects = (items: unknown[] | undefined, name: string) => {
-    if ((items ?? []).some((i) => !isPlain(i))) throw new UnusableConfig(file, `"${name}" holds an entry that is not an object`);
+    if ((items ?? []).some((i) => !isPlain(i))) throw refuse(name);
   };
 
   part(data, "mcp", isPlain, "mcp");
@@ -85,14 +88,29 @@ export function loadConfig(file: string, kind: "JSON" | "YAML" = "JSON", opts: {
   }
   if (data === null || data === undefined) return {};
   if (!isPlain(data)) throw new UnusableConfig(file, `its ${kind} is not a mapping of keys to values`);
-  checkShape(file, data, opts.serverList ?? false);
+  checkShape(file, data, opts.serverList ?? false, kind);
   return data;
 }
 
-/** Write `data` to a YAML file someone keeps by hand, keeping its comments. */
-export function writeYaml(file: string, data: Record<string, any>): boolean {
-  const old = fs.existsSync(file) ? readConfigText(file) : "";
-  const text = editYaml(old, data);
-  if (text === null) throw new UnusableConfig(file, "it has comments that rewriting it would drop; make this change by hand");
+/**
+ * Change a YAML file someone keeps by hand to hold `data`, line by line. `old`
+ * is its text when the caller has already taken something out of it.
+ */
+export function writeYaml(file: string, data: Record<string, any>, old?: string): boolean {
+  const text = old ?? (fs.existsSync(file) ? readConfigText(file) : "");
+  const next = editYaml(text, data);
+  if (next === null) {
+    const before = (yaml.load(stripBom(text)) ?? {}) as Record<string, any>;
+    throw new LeftAlone(`Left ${file} unchanged: rafter cannot change it without rewriting it. ${byHand(before, data)}`);
+  }
+  return writeUserFile(file, next);
+}
+
+/** Write `data` as JSON, keeping the file's byte order mark and line endings. */
+export function writeJson(file: string, data: unknown): boolean {
+  const old = fs.existsSync(file) ? fs.readFileSync(file) : Buffer.alloc(0);
+  let text = JSON.stringify(data, null, 2);
+  if (old.includes("\r\n")) text = text.replace(/\n/g, "\r\n");
+  if (old.subarray(0, 3).equals(Buffer.from([0xef, 0xbb, 0xbf]))) text = `\uFEFF${text}`;
   return writeUserFile(file, text);
 }

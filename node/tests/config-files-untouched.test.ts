@@ -62,12 +62,12 @@ function lay(content: (name: string) => string): Record<string, string> {
   return written;
 }
 
-function init(): string {
+function init(expected = 0): string {
   const flags = [...new Set(Object.values(FILES).map(([, flag]) => `--with-${flag}`))];
   // A project install is what writes .mcp.json.
   const user = run("init", ...flags);
   const project = run("init", "--local", "--with-claude-code");
-  expect([user.code, project.code], user.out + project.out).toEqual([0, 0]);
+  expect([user.code, project.code], user.out + project.out).toEqual([expected, expected]);
   return user.out + project.out;
 }
 
@@ -88,13 +88,13 @@ describe("agent config files", () => {
 
   it.each([["does not parse", BROKEN], ["is not a mapping", NOT_A_MAPPING]])("init leaves a file that %s", (_, bad) => {
     const written = lay((name) => (name in YAML_FILES ? bad.yaml : bad.json));
-    const out = init();
+    const out = init(1);
     for (const [name, content] of Object.entries(written)) {
-      // Aider only reads a list: an entry appended to YAML that does not parse loses nothing.
-      if (name === ".aider.conf.yml" && bad === BROKEN) expect(read(name).startsWith(content), name).toBe(true);
-      else expect(read(name), name).toBe(content);
+      expect(read(name), name).toBe(content);
     }
     expect(out).toContain("unchanged");
+    expect(out).toContain("Not installed");
+    expect(out).not.toContain("initialized!");
   });
 
   it.each(["enable", "disable"])("%s leaves a file that does not parse", (verb) => {

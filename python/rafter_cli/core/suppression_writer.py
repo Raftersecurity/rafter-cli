@@ -114,9 +114,9 @@ def write_suppression(
     raw["ignore"] = ignore_list
 
     old = target.read_bytes().decode("utf-8") if target.exists() else ""
-    text = edit_yaml(old, raw)
+    text = edit_yaml(old, raw, may_dump=True)
     if text is None:
-        raise ValueError(f"Left {target} unchanged: it has comments that rewriting it would drop. Add the ignore entry by hand.")
+        raise ValueError(f"Left {target} unchanged: it has comments or anchors and the entry cannot be added by its lines. Add it by hand: {json.dumps(new_entry)}")
     write_user_file(target, text)
 
     return {

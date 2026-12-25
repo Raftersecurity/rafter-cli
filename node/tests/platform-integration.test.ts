@@ -296,7 +296,7 @@ describe("Platform Integration — MCP Installs via CLI", () => {
         fs.writeFileSync(cfgPath, "{not valid json!!");
 
         const result = run(installArgs, testHomeDir);
-        expect(result.exitCode).toBe(0);
+        expect(result.exitCode).toBe(1);
         expect(fs.readFileSync(cfgPath, "utf-8")).toBe("{not valid json!!");
       }
     );

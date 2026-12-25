@@ -13,9 +13,8 @@ import {
   stripMarkerBlock,
 } from "./instruction-block.js";
 import { ConfigManager } from "../../core/config-manager.js";
-import { loadConfig, readConfigText, UnusableConfig, writeYaml } from "../../utils/config-file.js";
+import { loadConfig, readConfigText, UnusableConfig, writeJson, writeYaml } from "../../utils/config-file.js";
 import { LeftAlone, removeUserFile, writeUserFile } from "../../utils/user-file.js";
-import { editYaml } from "../../utils/yaml-edit.js";
 import { KNOWN_SKILL_NAMES } from "../skill/registry.js";
 import {
   InstallSession,
@@ -98,12 +97,6 @@ function readJson(p: string): Record<string, any> {
   } catch {
     return {};
   }
-}
-
-function writeJson(p: string, obj: any): void {
-  const dir = path.dirname(p);
-  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-  writeUserFile(p, JSON.stringify(obj, null, 2));
 }
 
 function filterOutRafter<T>(arr: T[] | undefined, pred: (entry: any) => boolean): T[] {
@@ -842,6 +835,7 @@ function hermesMcp(): ComponentSpec {
       const cfg = loadConfig(configPath, "YAML");
       const servers = cfg.mcp_servers;
       if (servers && typeof servers === "object" && !Array.isArray(servers) && removeKey(servers, "rafter")) {
+        if (Object.keys(servers).length === 0) delete cfg.mcp_servers;
         writeYaml(configPath, cfg);
       }
     },
@@ -957,12 +951,8 @@ function aiderRead(): ComponentSpec {
           }
         } catch (e) {
           if (e instanceof UnusableConfig) throw e;
-          // Unparseable YAML — append safely without touching existing content.
-          if (!new RegExp(`\\b${READ_ENTRY}\\b`).test(raw)) {
-            const sep = raw.length > 0 && !raw.endsWith("\n") ? "\n" : "";
-            writeUserFile(configPath, `${raw}${sep}read:\n  - ${READ_ENTRY}\n`);
-          }
-          return;
+          const why = String((e as Error).message).replace(/\s+/g, " ");
+          throw new UnusableConfig(configPath, `it is not valid YAML (${why}); it needs ${READ_ENTRY} under read:`);
         }
       }
       let reads: string[] = [];
@@ -970,11 +960,7 @@ function aiderRead(): ComponentSpec {
       else if (typeof parsed.read === "string") reads = [parsed.read];
       if (!reads.includes(READ_ENTRY)) reads.push(READ_ENTRY);
       parsed.read = reads;
-      const text = editYaml(raw, parsed);
-      if (text === null) {
-        throw new UnusableConfig(configPath, `it has comments that rewriting it would drop; add ${READ_ENTRY} to read: by hand`);
-      }
-      writeUserFile(configPath, text);
+      writeYaml(configPath, parsed, raw);
     },
     uninstall: () => {
       // Excise only the managed block; any user content in RAFTER.md survives.

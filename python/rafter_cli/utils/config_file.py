@@ -8,7 +8,7 @@ from typing import Any
 import yaml
 
 from .user_file import LeftAlone, write_user_file
-from .yaml_edit import edit_yaml
+from .yaml_edit import by_hand, edit_yaml
 
 #: The events rafter adds hooks to; each holds a list of objects.
 _HOOK_EVENTS = (
@@ -41,7 +41,7 @@ def load_config(path: Path, kind: str = "JSON", *, server_list: bool = False) ->
         return {}
     if not isinstance(data, dict):
         raise unusable(path, f"its {kind} is not a mapping of keys to values")
-    _check_shape(path, data, server_list)
+    _check_shape(path, data, server_list, kind)
     return data
 
 
@@ -56,20 +56,21 @@ def read_config_text(path: Path) -> str:
         raise unusable(path, "it is not UTF-8") from None
 
 
-def _check_shape(path: Path, data: dict, server_list: bool) -> None:
-    """An absent or null part is filled in; any other unexpected one is refused."""
+def _check_shape(path: Path, data: dict, server_list: bool, kind: str) -> None:
+    """An absent part is filled in; one of an unexpected type is refused. In
+    YAML a key with nothing under it is an empty block to add to."""
 
     def part(holder: dict, key: str, kinds: tuple, name: str) -> Any:
-        if key in holder and holder[key] is None:
+        if kind == "YAML" and key in holder and holder[key] is None:
             del holder[key]
         value = holder.get(key)
-        if value is not None and not isinstance(value, kinds):
-            raise unusable(path, f'"{name}" is not what rafter expects there')
+        if key in holder and not isinstance(value, kinds):
+            raise unusable(path, f'"{name}" is not a shape rafter can add to')
         return value
 
     def objects(items: Any, name: str) -> None:
         if any(not isinstance(i, dict) for i in items or []):
-            raise unusable(path, f'"{name}" holds an entry that is not an object')
+            raise unusable(path, f'"{name}" is not a shape rafter can add to')
 
     for key in ("mcp", "mcp_servers"):
         part(data, key, (dict,), key)
@@ -85,12 +86,36 @@ def _check_shape(path: Path, data: dict, server_list: bool) -> None:
             objects(inner, f"hooks.{event}[].hooks")
 
 
-def write_yaml(path: Path, data: dict) -> bool:
-    """Write ``data`` to a YAML file someone keeps by hand, keeping its comments."""
-    old = read_config_text(path) if path.exists() else ""
+def write_yaml(path: Path, data: dict, old: str | None = None) -> bool:
+    """Change a YAML file someone keeps by hand to hold ``data``, line by line.
+    ``old`` is its text when the caller has already taken something out of it."""
+    if old is None:
+        old = read_config_text(path) if path.exists() else ""
     text = edit_yaml(old, data)
     if text is None:
-        raise unusable(path, "it has comments that rewriting it would drop; make this change by hand")
+        before = yaml.safe_load(old.removeprefix("\ufeff")) or {}
+        raise left_for_hand(path, by_hand(before, data))
+    return write_user_file(path, text)
+
+
+def left_for_hand(path: Path, lines: str) -> UnusableConfig:
+    return UnusableConfig(f"Left {path} unchanged: rafter cannot change it without rewriting it. {lines}")
+
+
+def write_json(path: Path, data: Any, *, final_newline: bool = True) -> bool:
+    """Write ``data`` as JSON, keeping the file's byte order mark and line endings."""
+    old = path.read_bytes() if path.exists() else b""
+    text = json.dumps(data, indent=2, ensure_ascii=False)
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:  # half of a surrogate pair, written as an escape
+        text = json.dumps(data, indent=2)
+    if final_newline:
+        text += "\n"
+    if b"\r\n" in old:
+        text = text.replace("\n", "\r\n")
+    if old.startswith(b"\xef\xbb\xbf"):
+        text = "\ufeff" + text
     return write_user_file(path, text)
 
 

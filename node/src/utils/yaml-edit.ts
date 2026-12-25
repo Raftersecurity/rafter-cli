@@ -2,13 +2,14 @@
  * Change a YAML file by its lines, so comments and order stay. Twin of python/rafter_cli/utils/yaml_edit.py.
  *
  * Each edit is checked by parsing it: the answer must be the data the caller
- * wants. When no edit passes, the file is dumped anew only if it has no comment
- * to lose.
+ * wants. A file no edit passes for is not rewritten by dumping it.
  */
 import { isDeepStrictEqual } from "util";
 import yaml from "js-yaml";
 
-const COMMENT = /(^|\s)#/m;
+/** What dumping a file would lose: a comment or an anchor. */
+const LOST_BY_DUMPING = /(^|\s)(#|&\S)/m;
+const TAB_INDENT = /^ *\t/m;
 type Span = [number, number];
 type Data = Record<string, any>;
 
@@ -47,7 +48,10 @@ function withoutChild(lines: string[], span: Span, child: string): string[] {
   let skipping = false;
   for (const line of lines.slice(span[0] + 1, span[1])) {
     const text = line.trim();
-    if (skipping && (!text || depthOf(line) > indent.length)) continue;
+    if (skipping && (!text || depthOf(line) > indent.length)) {
+      if (text.startsWith("#")) out.push(line);
+      continue;
+    }
     skipping = depthOf(line) === indent.length && entry.test(text);
     if (!skipping) out.push(line);
   }
@@ -113,8 +117,13 @@ function candidates(text: string, before: Data, after: Data): string[] {
   return out;
 }
 
-/** `text` changed to hold `after`; null when that would lose a comment. */
-export function editYaml(text: string, after: Data): string | null {
+/**
+ * `text` changed to hold `after`; null when its lines cannot be edited to.
+ *
+ * `mayDump` is for a file rafter also creates: it may be written anew when there
+ * is no comment or anchor in it.
+ */
+export function editYaml(text: string, after: Data, opts: { mayDump?: boolean } = {}): string | null {
   const bom = text.startsWith("\uFEFF") ? "\uFEFF" : "";
   const body = text.slice(bom.length);
   let before: any;
@@ -125,13 +134,44 @@ export function editYaml(text: string, after: Data): string | null {
   }
   if (isDeepStrictEqual(before, after)) return text;
   if (!body.trim()) return bom + yaml.dump(after);
-  for (const candidate of candidates(body, before, after)) {
-    try {
-      if (isDeepStrictEqual(yaml.load(candidate) ?? {}, after)) return bom + candidate;
-    } catch {
-      // not YAML: try the next
+  if (!TAB_INDENT.test(body)) {
+    for (const candidate of candidates(body, before, after)) {
+      try {
+        if (isDeepStrictEqual(yaml.load(candidate) ?? {}, after)) return bom + candidate;
+      } catch {
+        // not YAML: try the next
+      }
     }
   }
-  if (COMMENT.test(body)) return null;
-  return bom + yaml.dump(after);
+  return opts.mayDump && !LOST_BY_DUMPING.test(body) ? bom + yaml.dump(after) : null;
+}
+
+/** What to change by hand to get from `before` to `after`. */
+export function byHand(before: Data, after: Data): string {
+  const add: Data = {};
+  const remove: string[] = [];
+  for (const key of new Set([...Object.keys(before), ...Object.keys(after)])) {
+    let old = before[key];
+    const next = after[key];
+    if (isDeepStrictEqual(old, next)) continue;
+    if (isPlain(next)) {
+      old = isPlain(old) ? old : {};
+      const changed = Object.fromEntries(Object.entries(next).filter(([k, v]) => !isDeepStrictEqual(old[k], v)));
+      remove.push(...Object.keys(old).filter((k) => !(k in next)).map((k) => `${key}: ${k}`));
+      if (Object.keys(changed).length) add[key] = changed;
+    } else if (Array.isArray(next)) {
+      old = Array.isArray(old) ? old : old ? [old] : [];
+      const changed = next.filter((v) => !old.includes(v));
+      remove.push(...old.filter((v: unknown) => !next.includes(v)).map((v: unknown) => `${key}: ${v}`));
+      if (changed.length) add[key] = changed;
+    } else if (next === undefined) {
+      remove.push(key);
+    } else {
+      add[key] = next;
+    }
+  }
+  const parts: string[] = [];
+  if (Object.keys(add).length) parts.push(`Add these lines by hand:\n${yaml.dump(add).replace(/\n$/, "")}`);
+  if (remove.length) parts.push(`Remove these by hand: ${remove.join(", ")}`);
+  return parts.join("\n");
 }

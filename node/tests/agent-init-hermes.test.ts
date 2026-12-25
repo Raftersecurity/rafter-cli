@@ -109,7 +109,7 @@ describe("agent init --with-hermes", () => {
     fs.writeFileSync(file, broken, "utf-8");
 
     const r = runCli(["agent", "init", "--with-hermes"], home);
-    expect(r.exitCode).toBe(0);
+    expect(r.exitCode).toBe(1);
     expect(r.stderr).toMatch(/unchanged/);
     expect(fs.readFileSync(file, "utf-8")).toBe(broken);
   });
@@ -120,7 +120,7 @@ describe("agent init --with-hermes", () => {
     fs.writeFileSync(file, written, "utf-8");
 
     const r = runCli(["agent", "init", "--with-hermes"], home);
-    expect(r.exitCode).toBe(0);
+    expect(r.exitCode).toBe(1);
     expect(r.stderr).toMatch(/unchanged/);
     expect(fs.readFileSync(file, "utf-8")).toBe(written);
   });

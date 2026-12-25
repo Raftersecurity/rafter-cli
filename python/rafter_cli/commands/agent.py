@@ -40,9 +40,8 @@ from ..scanners.git_history_scan import git_repo_root, scan_git_history
 from ..scanners.regex_scanner import RegexScanner, ScanResult
 from ..scanners.secret_patterns import DEFAULT_SECRET_PATTERNS
 from ..scanners.union import union_scan_results
-from ..utils.config_file import load_config, read_config_text, unusable, write_yaml
+from ..utils.config_file import load_config, read_config_text, unusable, write_json, write_yaml
 from ..utils.user_file import LeftAlone, keep_copy, note, set_quiet, write_user_file
-from ..utils.yaml_edit import edit_yaml
 from ..core.config_schema import get_config_path
 from ..utils.formatter import fmt, is_agent_mode, print_stderr
 from ..utils.skill_manager import SkillManager
@@ -154,10 +153,8 @@ def _init_alert(quiet: bool, *objects: Any) -> None:
     Never suppressed. Under --quiet it goes to stderr so stdout stays empty;
     otherwise it keeps its existing stdout destination.
     """
-    if quiet:
-        rprint(*objects, file=sys.stderr)
-    else:
-        rprint(*objects)
+    # print, not rprint: rich would wrap a path and read "[...]" as markup.
+    print(*objects, file=sys.stderr if quiet else sys.stdout)
 
 
 def _resolve_rafter_path() -> str:
@@ -294,7 +291,7 @@ def _install_claude_code_hooks(root: Path, quiet: bool = False) -> None:
         {"matcher": "Bash|Write|Edit|MultiEdit", "hooks": [post_hook]},
     ])
 
-    write_user_file(settings_path, json.dumps(settings, indent=2) + "\n")
+    write_json(settings_path, settings)
     _init_print(quiet, fmt.success(f"Installed PreToolUse hooks to {settings_path}"))
     _init_print(quiet, fmt.success(f"Installed PostToolUse hooks to {settings_path}"))
     if rafter_bin != "rafter":
@@ -573,6 +570,7 @@ def _install_global_instructions(
             _init_print(quiet, fmt.success(f"Installed Rafter instructions to {file_path}"))
         except Exception as e:
             _init_alert(quiet, fmt.warning(f"Failed to write Claude Code instructions: {e}"))
+            _note_left(e)
 
     if codex or windsurf:
         try:
@@ -587,6 +585,7 @@ def _install_global_instructions(
             _init_print(quiet, fmt.success(f"Installed Rafter instructions for {readers} to {file_path}"))
         except Exception as e:
             _init_alert(quiet, fmt.warning(f"Failed to write AGENTS.md: {e}"))
+            _note_left(e)
 
     if gemini:
         try:
@@ -595,6 +594,7 @@ def _install_global_instructions(
             _init_print(quiet, fmt.success(f"Installed Rafter instructions to {file_path}"))
         except Exception as e:
             _init_alert(quiet, fmt.warning(f"Failed to write Gemini instructions: {e}"))
+            _note_left(e)
 
     # Cursor uses per-skill rules at <root>/.cursor/rules/<skill>.mdc plus
     # the rafter sub-agent at <root>/.cursor/agents/rafter.md. Both are
@@ -710,7 +710,7 @@ def _install_claude_code_mcp(root: Path, quiet: bool = False) -> bool:
         config["mcpServers"] = {}
     config["mcpServers"]["rafter"] = {**_RAFTER_MCP_ENTRY}
 
-    write_user_file(mcp_path, json.dumps(config, indent=2) + "\n")
+    write_json(mcp_path, config)
     _init_print(quiet, fmt.success(f"Installed Rafter MCP server to {mcp_path}"))
     return True
 
@@ -728,7 +728,7 @@ def _install_gemini_mcp(root: Path, quiet: bool = False) -> bool:
         settings["mcpServers"] = {}
     settings["mcpServers"]["rafter"] = {**_RAFTER_MCP_ENTRY}
 
-    write_user_file(settings_path, json.dumps(settings, indent=2) + "\n")
+    write_json(settings_path, settings)
     _init_print(quiet, fmt.success(f"Installed Rafter MCP server to {settings_path}"))
     return True
 
@@ -766,7 +766,7 @@ def _install_codex_hooks(root: Path, quiet: bool = False) -> None:
         })
         hooks[event] = entries
 
-    write_user_file(hooks_path, json.dumps(config, indent=2))
+    write_json(hooks_path, config, final_newline=False)
     _init_print(quiet, fmt.success(f"Installed PreToolUse hooks to {hooks_path}"))
     _init_print(quiet, fmt.success(f"Installed PostToolUse hooks to {hooks_path}"))
 
@@ -800,7 +800,7 @@ def _install_gemini_hooks(root: Path, quiet: bool = False) -> None:
         })
         hooks[event] = entries
 
-    write_user_file(settings_path, json.dumps(settings, indent=2))
+    write_json(settings_path, settings, final_newline=False)
     _init_print(quiet, fmt.success(f"Installed hooks to {settings_path}"))
 
 
@@ -835,7 +835,7 @@ def _install_cursor_hooks(root: Path, quiet: bool = False) -> None:
         entries.append({"command": command, "type": "command", "timeout": 5000})
         config["hooks"][event] = entries
 
-    write_user_file(hooks_path, json.dumps(config, indent=2) + "\n")
+    write_json(hooks_path, config)
     _init_print(quiet, fmt.success(f"Installed hooks to {hooks_path}"))
 
 
@@ -892,7 +892,7 @@ def _install_cursor_mcp(root: Path, quiet: bool = False) -> bool:
         config["mcpServers"] = {}
     config["mcpServers"]["rafter"] = {**_RAFTER_MCP_ENTRY}
 
-    write_user_file(mcp_path, json.dumps(config, indent=2) + "\n")
+    write_json(mcp_path, config)
     _init_print(quiet, fmt.success(f"Installed Rafter MCP server to {mcp_path}"))
     return True
 
@@ -910,7 +910,7 @@ def _install_windsurf_mcp(root: Path, quiet: bool = False) -> bool:
         config["mcpServers"] = {}
     config["mcpServers"]["rafter"] = {**_RAFTER_MCP_ENTRY}
 
-    write_user_file(mcp_path, json.dumps(config, indent=2) + "\n")
+    write_json(mcp_path, config)
     _init_print(quiet, fmt.success(f"Installed Rafter MCP server to {mcp_path}"))
     return True
 
@@ -972,7 +972,7 @@ def _install_continue_dev_mcp(root: Path, quiet: bool = False) -> bool:
     else:
         config["mcpServers"]["rafter"] = {**_RAFTER_MCP_ENTRY}
 
-    write_user_file(config_path, json.dumps(config, indent=2) + "\n")
+    write_json(config_path, config)
     _init_print(quiet, fmt.success(f"Installed Rafter MCP server to {config_path}"))
     return True
 
@@ -1027,15 +1027,9 @@ def _install_aider_read(root: Path, quiet: bool = False) -> bool:
                 raise unusable(config_path, "its YAML is not a mapping of keys to values")
             if not isinstance(parsed.get("read"), (str, list, type(None))):
                 raise unusable(config_path, '"read" is not what rafter expects there')
-        except yaml.YAMLError:
-            # Unparseable YAML — append a read: section without rewriting.
-            if _AIDER_READ_ENTRY not in raw:
-                sep = "" if not raw or raw.endswith("\n") else "\n"
-                write_user_file(config_path, f"{raw}{sep}read:\n  - {_AIDER_READ_ENTRY}\n")
-            else:
-                write_user_file(config_path, raw)
-            _init_print(quiet, fmt.success(f"Installed Rafter read-only context to {config_path}"))
-            return True
+        except yaml.YAMLError as e:
+            why = " ".join(str(e).split())
+            raise unusable(config_path, f"it is not valid YAML ({why}); it needs {_AIDER_READ_ENTRY} under read:") from None
 
     # Normalize read: to a list of strings.
     reads: list[str] = []
@@ -1049,11 +1043,8 @@ def _install_aider_read(root: Path, quiet: bool = False) -> bool:
         reads.append(_AIDER_READ_ENTRY)
     parsed["read"] = reads
 
-    # Edit the text with the legacy lines taken out, so its comments stay.
-    text = edit_yaml(raw, parsed)
-    if text is None:
-        raise unusable(config_path, f"it has comments that rewriting it would drop; add {_AIDER_READ_ENTRY} to read: by hand")
-    write_user_file(config_path, text)
+    # The text with the legacy lines taken out is what gets edited.
+    write_yaml(config_path, parsed, raw)
     _init_print(quiet, fmt.success(
         f"Installed Rafter read-only context to {rafter_md_path} + {config_path}"
     ))
@@ -1118,9 +1109,19 @@ def _install_opencode_mcp(root: Path, quiet: bool = False) -> bool:
         config["mcp"] = mcp
     mcp["rafter"] = {**_RAFTER_OPENCODE_MCP_ENTRY}
 
-    write_user_file(config_path, json.dumps(config, indent=2) + "\n")
+    write_json(config_path, config)
     _init_print(quiet, fmt.success(f"Installed Rafter MCP server to {config_path}"))
     return True
+
+
+#: The files this `agent init` run left alone, so what they hold is not installed.
+_left: list[str] = []
+
+
+def _note_left(e: BaseException) -> None:
+    named = re.match(r"Left (.+?) (?:unchanged|in place)", str(e)) if isinstance(e, LeftAlone) else None
+    if named and named[1] not in _left:
+        _left.append(named[1])
 
 
 def _config_step(quiet: bool, install, root: Path) -> bool:
@@ -1131,6 +1132,7 @@ def _config_step(quiet: bool, install, root: Path) -> bool:
         return True
     except LeftAlone as e:
         _init_alert(quiet, fmt.error(str(e)))
+        _note_left(e)
         return False
 
 
@@ -1264,6 +1266,7 @@ def _run_agent_init(
     changes the header; `risk_level=None` leaves the configured level alone.
     """
     set_quiet(quiet)
+    _left.clear()
     _init_print(quiet, fmt.header("Rafter Agent Update" if mode == "update" else "Rafter Agent Security Setup"))
     _init_print(quiet, fmt.divider())
     _init_print(quiet)
@@ -1500,6 +1503,7 @@ def _run_agent_init(
                 manager.set("agent.environments.openclaw.enabled", True)
         except OSError as e:
             _init_alert(quiet, fmt.error(f"Failed to install Rafter Security skill to {openclaw_skill_path(root)}: {e}"))
+            _note_left(e)
 
     def _local_unsupported(label: str) -> None:
         _init_alert(quiet, fmt.warning(
@@ -1531,6 +1535,7 @@ def _run_agent_init(
             claude_code_ok = hooks_ok
         except Exception as e:
             _init_alert(quiet, fmt.error(f"Failed to install Claude Code integration: {e}"))
+            _note_left(e)
 
     # Install Codex CLI skills + hooks if opted in
     codex_ok = False
@@ -1545,6 +1550,7 @@ def _run_agent_init(
                 _init_alert(quiet, fmt.error(f"Failed to install Codex CLI skills: {error}"))
         except Exception as e:
             _init_alert(quiet, fmt.error(f"Failed to install Codex CLI integration: {e}"))
+            _note_left(e)
 
     # Install Gemini CLI MCP + skills if opted in
     gemini_ok = False
@@ -1562,6 +1568,7 @@ def _run_agent_init(
                 manager.set("agent.environments.gemini.enabled", True)
         except Exception as e:
             _init_alert(quiet, fmt.error(f"Failed to install Gemini CLI integration: {e}"))
+            _note_left(e)
 
     # Install Cursor MCP + hooks + per-skill rules + sub-agent if opted in
     cursor_ok = False
@@ -1575,6 +1582,7 @@ def _run_agent_init(
                 manager.set("agent.environments.cursor.enabled", True)
         except Exception as e:
             _init_alert(quiet, fmt.error(f"Failed to install Cursor integration: {e}"))
+            _note_left(e)
 
     # Install Windsurf integration if opted in (rf-0vr3).
     # - User scope: MCP entry under ~/.codeium/windsurf/ + per-skill workspace
@@ -1596,6 +1604,7 @@ def _run_agent_init(
                 windsurf_ok = True
         except Exception as e:
             _init_alert(quiet, fmt.error(f"Failed to install Windsurf integration: {e}"))
+            _note_left(e)
 
     # Install Continue.dev integration if opted in (rf-acz0).
     # - User scope: per-skill rules (.continue/rules/) + MCP entry under
@@ -1613,6 +1622,7 @@ def _run_agent_init(
                 continue_ok = True
         except Exception as e:
             _init_alert(quiet, fmt.error(f"Failed to install Continue.dev integration: {e}"))
+            _note_left(e)
 
     # Install Aider integration if opted in (rf-du2o).
     # Aider has no MCP and no hook surface — its only intercept is the
@@ -1626,6 +1636,7 @@ def _run_agent_init(
                 manager.set("agent.environments.aider.enabled", True)
         except Exception as e:
             _init_alert(quiet, fmt.error(f"Failed to install Aider integration: {e}"))
+            _note_left(e)
 
     # Install Hermes integration if opted in (sable-gyw).
     # User scope only — Hermes reads ~/.hermes/config.yaml. MCP-only v0;
@@ -1638,6 +1649,7 @@ def _run_agent_init(
                 manager.set("agent.environments.hermes.enabled", True)
         except Exception as e:
             _init_alert(quiet, fmt.error(f"Failed to install Hermes integration: {e}"))
+            _note_left(e)
 
     # Install OpenCode integration if opted in (sable-l8e5).
     # User scope only — OpenCode reads a global config at
@@ -1651,6 +1663,7 @@ def _run_agent_init(
                 manager.set("agent.environments.opencode.enabled", True)
         except Exception as e:
             _init_alert(quiet, fmt.error(f"Failed to install OpenCode integration: {e}"))
+            _note_left(e)
 
     # Install global instruction files for platforms that support them
     _install_global_instructions(
@@ -1669,7 +1682,8 @@ def _run_agent_init(
     report_kept_summary(session, FORCE_HINT, "rafter agent update --local" if local else "rafter agent update")
 
     _init_print(quiet)
-    _init_print(quiet, fmt.success("Agent security initialized!"))
+    if not _left:
+        _init_print(quiet, fmt.success("Agent security initialized!"))
     _init_print(quiet)
 
     any_integration = openclaw_ok or claude_code_ok or codex_ok or gemini_ok or cursor_ok or windsurf_ok or continue_ok or aider_ok or hermes_ok or opencode_ok
@@ -1732,6 +1746,9 @@ def _run_agent_init(
     _init_print(quiet, "  - Run: rafter secrets . (test secret scanning)")
     _init_print(quiet, "  - Configure: rafter agent config show")
     _init_print(quiet)
+    if _left:
+        _init_alert(quiet, fmt.warning(f"Not installed, because these files were left as they are: {', '.join(_left)}"))
+        raise typer.Exit(code=1)
 
 
 # ── scan ─────────────────────────────────────────────────────────────
@@ -4864,7 +4881,7 @@ def components_enable(
             _components_record_state(spec.id, True)
             rprint(fmt.success(f"Enabled {spec.id} → {spec.path}"))
         except Exception as err:
-            rprint(fmt.error(f"Failed to enable {spec.id}: {err}"), file=sys.stderr)
+            print(fmt.error(f"Failed to enable {spec.id}: {err}"), file=sys.stderr)
             exit_code = 1
 
     session.save()
@@ -4903,7 +4920,7 @@ def components_disable(
             else:
                 rprint(fmt.info(f"{spec.id} was not installed — no changes"))
         except Exception as err:
-            rprint(fmt.error(f"Failed to disable {spec.id}: {err}"), file=sys.stderr)
+            print(fmt.error(f"Failed to disable {spec.id}: {err}"), file=sys.stderr)
             exit_code = 1
 
     if exit_code:

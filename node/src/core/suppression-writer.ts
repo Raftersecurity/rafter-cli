@@ -138,9 +138,9 @@ export function writeSuppression(input: SuppressionInput): SuppressionResult {
   const dir = path.dirname(target);
   if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
   const before = fs.existsSync(target) ? fs.readFileSync(target, "utf-8") : "";
-  const text = editYaml(before, raw);
+  const text = editYaml(before, raw, { mayDump: true });
   if (text === null) {
-    throw new Error(`Left ${target} unchanged: it has comments that rewriting it would drop. Add the ignore entry by hand.`);
+    throw new Error(`Left ${target} unchanged: it has comments or anchors and the entry cannot be added by its lines. Add it by hand: ${JSON.stringify(newEntry)}`);
   }
   writeUserFile(target, text);
 

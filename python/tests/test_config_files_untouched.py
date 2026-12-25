@@ -43,12 +43,12 @@ def _lay(tmp_path, content) -> dict:
     return written
 
 
-def _init(home):
+def _init(home, expected=0):
     # A project install is what writes .mcp.json.
     flags = [f"--with-{flag}" for flag in sorted({flag for _, flag in FILES.values()})]
     user = _run(home, "init", *flags)
     project = _run(home, "init", "--local", "--with-claude-code")
-    assert (user.returncode, project.returncode) == (0, 0), user.stderr + project.stderr
+    assert (user.returncode, project.returncode) == (expected, expected), user.stderr + project.stderr
     return user.stdout + user.stderr + project.stdout + project.stderr
 
 
@@ -72,20 +72,16 @@ NOT_A_MAPPING = {"json": b'["KEEPME"]', "yaml": b"- KEEPME\n"}
 @pytest.mark.parametrize("bad", [BROKEN, NOT_A_MAPPING], ids=["does not parse", "not a mapping"])
 def test_init_leaves_what_it_cannot_read(tmp_path, bad):
     written = _lay(tmp_path, lambda name: bad["yaml" if name in YAML_FILES else "json"])
-    output = _init(tmp_path).decode("utf-8", "replace")
+    output = _init(tmp_path, expected=1).decode("utf-8", "replace")
     for name, content in written.items():
         after = (tmp_path / name).read_bytes()
-        # Aider only reads a list: an entry appended to YAML that does not parse loses nothing.
-        if name == ".aider.conf.yml" and bad is BROKEN:
-            assert after.startswith(content), name
-        else:
-            assert after == content, name
-    assert "unchanged" in output
+        assert after == content, name
+    assert "unchanged" in output and "initialized!" not in output and "Not installed" in output
 
 
 @pytest.mark.parametrize("verb", ["enable", "disable"])
 def test_a_component_leaves_what_it_cannot_read(tmp_path, verb):
-    # Aider is covered above: it has its own way with YAML that does not parse.
+    # Aider is covered above: disabling it leaves what does not parse.
     written = _lay(tmp_path, lambda name: BROKEN["yaml" if name in YAML_FILES else "json"])
     for name, (component, _) in FILES.items():
         if component == "aider.read":

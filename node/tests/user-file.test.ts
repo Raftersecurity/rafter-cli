@@ -137,7 +137,8 @@ describe("editYaml", () => {
 
   it("keeps comments by refusing what it cannot edit", () => {
     expect(editYaml("# c\nread: [a.md]\n", { read: ["a.md", "b"] })).toBeNull();
-    expect(yaml.load(editYaml("read: [a.md]\n", { read: ["a.md", "b"] })!)).toEqual({ read: ["a.md", "b"] });
+    expect(editYaml("read: [a.md]\n", { read: ["a.md", "b"] })).toBeNull();
+    expect(yaml.load(editYaml("read: [a.md]\n", { read: ["a.md", "b"] }, { mayDump: true })!)).toEqual({ read: ["a.md", "b"] });
   });
 
   it("is what suppress writes with, after a copy", () => {
@@ -200,7 +201,7 @@ describe("agent init", () => {
   });
 
   it("copies what it changes, once", () => {
-    const old = '{"mine": 1, "hooks": null}';
+    const old = '{"mine": 1}';
     const f = file("home/.claude/settings.json", old);
     const first = init("--with-claude-code");
     const [copy] = copies(f);

@@ -151,7 +151,9 @@ def test_yaml_is_edited_without_losing_a_comment(text, after):
 
 def test_yaml_that_cannot_be_edited_keeps_its_comments_by_staying():
     assert edit_yaml("# c\nread: [a.md]\n", {"read": ["a.md", "b"]}) is None
-    assert yaml.safe_load(edit_yaml("read: [a.md]\n", {"read": ["a.md", "b"]})) == {"read": ["a.md", "b"]}
+    assert edit_yaml("read: [a.md]\n", {"read": ["a.md", "b"]}) is None
+    written = edit_yaml("read: [a.md]\n", {"read": ["a.md", "b"]}, may_dump=True)
+    assert yaml.safe_load(written) == {"read": ["a.md", "b"]}
 
 
 def test_suppress_keeps_comments_and_a_copy(tmp_path):
@@ -192,10 +194,10 @@ def _init(home, *args):
 def test_init_copies_what_it_changes_once(home):
     f = home / ".claude" / "settings.json"
     f.parent.mkdir(parents=True)
-    f.write_text('{"mine": 1, "hooks": null}', encoding="utf-8")
+    f.write_text('{"mine": 1}', encoding="utf-8")
     first = _init(home, "--with-claude-code")
     [copy] = copies(f)
-    assert copy.read_text(encoding="utf-8") == '{"mine": 1, "hooks": null}' and str(copy).encode() in first.stderr
+    assert copy.read_text(encoding="utf-8") == '{"mine": 1}' and str(copy).encode() in first.stderr
     _init(home, "--with-claude-code", "--quiet")
     assert len(copies(f)) == 1
 
