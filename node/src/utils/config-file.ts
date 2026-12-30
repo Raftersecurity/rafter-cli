@@ -5,6 +5,28 @@ import yaml from "js-yaml";
 import { LeftAlone, writeUserFile } from "./user-file.js";
 import { byHand, editYaml } from "./yaml-edit.js";
 
+/** The program in front of `hook` is rafter, or the Node CLI's entry script. */
+const RAFTER_HOOK = /(?:^|[\s/\\"'])(?:rafter(?:\.exe|\.cmd)?|dist[/\\]index\.js)["']?\s+hook\s+(pretool|posttool|session-start)(?![\w-])/g;
+
+/** Is `command` one rafter wrote for `hook <sub>`? `lefthook pretool` is not. */
+export function isRafterHook(command: unknown, sub: string): boolean {
+  return Array.from(String(command ?? "").matchAll(RAFTER_HOOK)).some((m) => m[1] === sub);
+}
+
+/**
+ * `entries` less rafter's own hooks. An entry is a hook, or a group of them; a
+ * group goes only when this emptied it.
+ */
+export function withoutRafterHooks(entries: unknown, ...subs: string[]): any[] {
+  const ours = (hook: any) => subs.some((sub) => isRafterHook(hook?.command, sub));
+  return (Array.isArray(entries) ? entries : []).flatMap((entry) => {
+    if (!Array.isArray(entry?.hooks)) return ours(entry) ? [] : [entry];
+    const others = entry.hooks.filter((h: unknown) => !ours(h));
+    if (others.length === entry.hooks.length) return [entry];
+    return others.length ? [{ ...entry, hooks: others }] : [];
+  });
+}
+
 /** The events rafter adds hooks to; each holds a list of objects. */
 const HOOK_EVENTS = [
   "PreToolUse", "PostToolUse", "SessionStart", "BeforeTool", "AfterTool",

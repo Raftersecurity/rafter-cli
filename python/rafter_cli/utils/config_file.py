@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from pathlib import Path
 from typing import Any
 
@@ -20,6 +21,39 @@ _HOOK_EVENTS = (
 
 class UnusableConfig(LeftAlone):
     """The file holds something that cannot be merged into, so it must be left alone."""
+
+
+#: The program in front of ``hook`` is rafter, or the Node CLI's entry script.
+_RAFTER_HOOK = re.compile(
+    r"""(?:^|[\s/\\"'])(?:rafter(?:\.exe|\.cmd)?|dist[/\\]index\.js)["']?\s+hook\s+(pretool|posttool|session-start)(?![\w-])"""
+)
+
+
+def is_rafter_hook(command: Any, sub: str) -> bool:
+    """Is ``command`` one rafter wrote for ``hook <sub>``? ``lefthook pretool`` is not."""
+    return any(m[1] == sub for m in _RAFTER_HOOK.finditer(str(command or "")))
+
+
+def without_rafter_hooks(entries: Any, *subs: str) -> list:
+    """``entries`` less rafter's own hooks. An entry is a hook, or a group of
+    them; a group goes only when this emptied it."""
+
+    def ours(hook: Any) -> bool:
+        return isinstance(hook, dict) and any(is_rafter_hook(hook.get("command"), sub) for sub in subs)
+
+    kept = []
+    for entry in entries if isinstance(entries, list) else []:
+        inner = entry.get("hooks") if isinstance(entry, dict) else None
+        if not isinstance(inner, list):
+            if not ours(entry):
+                kept.append(entry)
+            continue
+        others = [h for h in inner if not ours(h)]
+        if len(others) == len(inner):
+            kept.append(entry)
+        elif others:
+            kept.append({**entry, "hooks": others})
+    return kept
 
 
 def load_config(path: Path, kind: str = "JSON", *, server_list: bool = False) -> dict[str, Any]:

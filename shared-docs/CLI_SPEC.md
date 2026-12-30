@@ -482,7 +482,7 @@ Persists `agent.components.<id>.enabled = true` in `~/.rafter/config.json`.
 
 ### rafter agent disable COMPONENTS... [OPTIONS]
 
-Uninstall one or more components without affecting other components on the same platform. For MCP files, removes the `rafter` server entry while preserving unrelated entries. For hooks, removes only rafter's hook commands. For instruction files, strips the `<!-- rafter:start -->` / `<!-- rafter:end -->` block and leaves surrounding content intact.
+Uninstall one or more components without affecting other components on the same platform. For MCP files, removes the `rafter` server entry while preserving unrelated entries. For hooks, removes only rafter's hook commands (`rafter hook …`, or the Node CLI's `dist/index.js hook …`): other commands in the same group stay, with its matcher, and a group goes only when that empties it. `agent init` replaces its own hooks the same way. An `.aider.conf.yml` that cannot be parsed is named and left, with exit 1. For instruction files, strips the `<!-- rafter:start -->` / `<!-- rafter:end -->` block and leaves surrounding content intact.
 
 Exit codes: `0` on success (missing/not-installed components are reported, not errored); `1` for an unknown component ID, a failed removal, or a config file that cannot record the component as disabled.
 

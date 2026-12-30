@@ -43,7 +43,7 @@ from ..scanners.git_history_scan import git_repo_root, scan_git_history
 from ..scanners.regex_scanner import RegexScanner, ScanResult
 from ..scanners.secret_patterns import DEFAULT_SECRET_PATTERNS
 from ..scanners.union import union_scan_results
-from ..utils.config_file import load_config, read_config_text, unusable, write_json, write_yaml
+from ..utils.config_file import load_config, read_config_text, unusable, without_rafter_hooks, write_json, write_yaml
 from ..utils.user_file import LeftAlone, keep_copy, note, set_quiet, write_user_file
 from ..utils.yaml_edit import load_yaml
 from ..core.config_schema import get_config_path
@@ -244,39 +244,15 @@ def _install_claude_code_hooks(root: Path, quiet: bool = False) -> None:
     pre_command = f"{rafter_bin} hook pretool"
     post_command = f"{rafter_bin} hook posttool"
 
-    # Also match old bare "rafter" commands for dedup cleanup
-    _old_pre = "rafter hook pretool"
-    _old_post = "rafter hook posttool"
-
     if "PostToolUse" not in settings["hooks"]:
         settings["hooks"]["PostToolUse"] = []
 
     # Remove any existing Rafter hooks (old or new format) to avoid duplicates
-    settings["hooks"]["PreToolUse"] = [
-        entry for entry in settings["hooks"]["PreToolUse"]
-        if not any(
-            h.get("command", "") in (pre_command, _old_pre)
-            or "hook pretool" in h.get("command", "")
-            for h in (entry.get("hooks") or [])
-        )
-    ]
-    settings["hooks"]["PostToolUse"] = [
-        entry for entry in settings["hooks"]["PostToolUse"]
-        if not any(
-            h.get("command", "") in (post_command, _old_post)
-            or "hook posttool" in h.get("command", "")
-            for h in (entry.get("hooks") or [])
-        )
-    ]
+    settings["hooks"]["PreToolUse"] = without_rafter_hooks(settings["hooks"]["PreToolUse"], "pretool")
+    settings["hooks"]["PostToolUse"] = without_rafter_hooks(settings["hooks"]["PostToolUse"], "posttool")
     # Strip legacy SessionStart entry from <=0.7.4 installs.
     if isinstance(settings["hooks"].get("SessionStart"), list):
-        settings["hooks"]["SessionStart"] = [
-            entry for entry in settings["hooks"]["SessionStart"]
-            if not any(
-                "rafter hook session-start" in h.get("command", "")
-                for h in (entry.get("hooks") or [])
-            )
-        ]
+        settings["hooks"]["SessionStart"] = without_rafter_hooks(settings["hooks"]["SessionStart"], "session-start")
         if not settings["hooks"]["SessionStart"]:
             del settings["hooks"]["SessionStart"]
 
@@ -759,11 +735,7 @@ def _install_codex_hooks(root: Path, quiet: bool = False) -> None:
     hooks = config.setdefault("hooks", {})
     rafter_bin = _hook_bin()
     for event, sub in (("PreToolUse", "pretool"), ("PostToolUse", "posttool")):
-        entries = hooks.get(event) or []
-        entries = [
-            e for e in entries
-            if not any(f"hook {sub}" in h.get("command", "") for h in (e.get("hooks") or []))
-        ]
+        entries = without_rafter_hooks(hooks.get(event), sub)
         entries.append({
             "matcher": "Bash|apply_patch",
             "hooks": [{"type": "command", "command": f"{rafter_bin} hook {sub}"}],
@@ -793,11 +765,7 @@ def _install_gemini_hooks(root: Path, quiet: bool = False) -> None:
         ("BeforeTool", "pretool", "run_shell_command|write_file|replace"),
         ("AfterTool", "posttool", ".*"),
     ):
-        entries = hooks.get(event) or []
-        entries = [
-            e for e in entries
-            if not any(f"hook {sub}" in str(h.get("command", "")) for h in (e.get("hooks") or []))
-        ]
+        entries = without_rafter_hooks(hooks.get(event), sub)
         entries.append({
             "matcher": matcher,
             "hooks": [{"type": "command", "command": f"{rafter_bin} hook {sub} --format gemini", "timeout": 5000}],
@@ -829,13 +797,7 @@ def _install_cursor_hooks(root: Path, quiet: bool = False) -> None:
     rafter_bin = _hook_bin()
     for event, args in _CURSOR_HOOK_EVENTS:
         command = f"{rafter_bin} {args}"
-        entries = config["hooks"].get(event)
-        if not isinstance(entries, list):
-            entries = []
-        entries = [
-            e for e in entries
-            if not any(m in (e or {}).get("command", "") for m in ("hook pretool", "hook posttool"))
-        ]
+        entries = without_rafter_hooks(config["hooks"].get(event), "pretool", "posttool")
         entries.append({"command": command, "type": "command", "timeout": 5000})
         config["hooks"][event] = entries
 

@@ -312,6 +312,31 @@ describe("what was in a file before rafter", () => {
     expect(Object.keys(loadConfig(f))).toHaveLength(4);
   });
 
+  const MINE = { type: "command", command: "custom-check" };
+  const LOOKALIKE = { type: "command", command: "lefthook pretool" };
+  it.each([
+    [".claude/settings.json", "PreToolUse", ["init", "--with-claude-code"]],
+    [".claude/settings.json", "PreToolUse", ["disable", "claude-code.hooks"]],
+    [".codex/hooks.json", "PreToolUse", ["init", "--with-codex"]],
+    [".codex/hooks.json", "PreToolUse", ["disable", "codex.hooks"]],
+    [".gemini/settings.json", "BeforeTool", ["init", "--with-gemini"]],
+    [".gemini/settings.json", "BeforeTool", ["disable", "gemini.hooks"]],
+  ])("takes only its own hooks out of a group (%s %s %j)", (name, event, args) => {
+    const rafter = { type: "command", command: "rafter hook pretool" };
+    const groups = [{ matcher: "Bash", hooks: [rafter, MINE] }, { matcher: "X", hooks: [LOOKALIKE] }, { matcher: "Y", hooks: [] }];
+    const f = inHome(name, JSON.stringify({ hooks: { [event]: groups } }));
+    const r = run(...args);
+    const after = JSON.parse(read(f)).hooks[event];
+    expect(after.slice(0, 3), all(r)).toEqual([{ matcher: "Bash", hooks: [MINE] }, ...groups.slice(1)]);
+    if (args[0] === "disable") expect(after).toHaveLength(3);
+  });
+
+  it.each([["init", "--with-cursor"], ["disable", "cursor.hooks"]])("leaves a Cursor hook that only looks like rafter's (%s)", (...args) => {
+    const f = inHome(".cursor/hooks.json", JSON.stringify({ hooks: { preToolUse: [LOOKALIKE, MINE] } }));
+    const r = run(...args);
+    expect(JSON.parse(read(f)).hooks.preToolUse.slice(0, 2), all(r)).toEqual([LOOKALIKE, MINE]);
+  });
+
   it.runIf(posix)("does not remove a read-only file", () => {
     const text = '{"mcpServers":{"rafter":{"command":"rafter","args":["mcp","serve"]}}}\n';
     const f = inHome(".mcp.json", text);
@@ -347,5 +372,21 @@ describe("what was in a file before rafter", () => {
     const r = run("install-hook", "--global");
     expect([r.status, read(hook)], all(r)).toEqual([0, edited]);
     expect(r.stdout).toContain("changed by hand");
+  });
+});
+
+describe("hooks written with a full path", () => {
+  it.each([
+    ["claude-code", ".claude/settings.json"],
+    ["codex", ".codex/hooks.json"],
+    ["gemini", ".gemini/settings.json"],
+    ["cursor", ".cursor/hooks.json"],
+  ])("disable says it removed them (%s)", (platform, name) => {
+    expect(run("enable", `${platform}.hooks`, "--force").status).toBe(0);
+    const f = path.join(home, name);
+    fs.writeFileSync(f, read(f).replaceAll("rafter hook", "/opt/bin/rafter hook"));
+    const r = run("disable", `${platform}.hooks`);
+    expect(r.stdout, r.stderr).toContain(`Disabled ${platform}.hooks`);
+    expect(read(f)).not.toContain("rafter hook");
   });
 });

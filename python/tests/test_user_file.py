@@ -1,4 +1,5 @@
 """The one writer for files that are not rafter's alone: a copy first, then a rename."""
+import json
 import os
 import subprocess
 import sys
@@ -346,6 +347,38 @@ def test_numbers_that_can_be_written_back_are_read(tmp_path):
     assert load_config(f) == {"a": 9007199254740993, "b": -1500.0, "c": "1e400"}
 
 
+MINE = {"type": "command", "command": "custom-check"}
+LOOKALIKE = {"type": "command", "command": "lefthook pretool"}
+
+
+@pytest.mark.parametrize(
+    "name, event, args",
+    [
+        (".claude/settings.json", "PreToolUse", ("init", "--with-claude-code")),
+        (".claude/settings.json", "PreToolUse", ("disable", "claude-code.hooks")),
+        (".codex/hooks.json", "PreToolUse", ("init", "--with-codex")),
+        (".codex/hooks.json", "PreToolUse", ("disable", "codex.hooks")),
+        (".gemini/settings.json", "BeforeTool", ("init", "--with-gemini")),
+        (".gemini/settings.json", "BeforeTool", ("disable", "gemini.hooks")),
+    ],
+)
+def test_only_its_own_hooks_are_taken_out_of_a_group(home, name, event, args):
+    rafter = {"type": "command", "command": "rafter hook pretool"}
+    groups = [{"matcher": "Bash", "hooks": [rafter, MINE]}, {"matcher": "X", "hooks": [LOOKALIKE]}, {"matcher": "Y", "hooks": []}]
+    f = _put(home, name, json.dumps({"hooks": {event: groups}}))
+    r = _agent(home, *args)
+    after = json.loads(f.read_bytes())["hooks"][event]
+    assert after[:3] == [{"matcher": "Bash", "hooks": [MINE]}, *groups[1:]], _said(r)
+    assert args[0] != "disable" or len(after) == 3
+
+
+@pytest.mark.parametrize("args", [("init", "--with-cursor"), ("disable", "cursor.hooks")])
+def test_a_cursor_hook_that_only_looks_like_rafters_stays(home, args):
+    f = _put(home, ".cursor/hooks.json", json.dumps({"hooks": {"preToolUse": [LOOKALIKE, MINE]}}))
+    r = _agent(home, *args)
+    assert json.loads(f.read_bytes())["hooks"]["preToolUse"][:2] == [LOOKALIKE, MINE], _said(r)
+
+
 @posix
 def test_a_read_only_file_is_not_removed(home):
     text = '{"mcpServers":{"rafter":{"command":"rafter","args":["mcp","serve"]}}}\n'
@@ -395,3 +428,14 @@ def test_an_edited_global_hook_is_kept_and_said(home, monkeypatch):
     r = _agent(home, "install-hook", "--global")
     assert r.returncode == 0 and hook.read_bytes() == edited, _said(r)
     assert b"changed by hand" in r.stdout
+
+
+@pytest.mark.parametrize("component", ["claude-code", "codex", "gemini", "cursor"])
+def test_disable_says_it_removed_the_hooks_init_wrote(home, component):
+    assert _agent(home, "enable", f"{component}.hooks", "--force").returncode == 0
+    name = {"claude-code": ".claude/settings.json", "codex": ".codex/hooks.json",
+            "gemini": ".gemini/settings.json", "cursor": ".cursor/hooks.json"}[component]
+    f = home / name
+    f.write_text(f.read_text(encoding="utf-8").replace("rafter hook", "/opt/bin/rafter hook"), encoding="utf-8")
+    r = _agent(home, "disable", f"{component}.hooks")
+    assert f"Disabled {component}.hooks".encode() in r.stdout and b"rafter hook" not in f.read_bytes(), _said(r)

@@ -24,7 +24,7 @@ import yaml
 
 from ..core.config_manager import ConfigManager
 from .skill import KNOWN_SKILL_NAMES
-from ..utils.config_file import load_config, read_config_text, unusable, write_json, write_yaml
+from ..utils.config_file import is_rafter_hook, load_config, read_config_text, unusable, without_rafter_hooks, write_json, write_yaml
 from ..utils.user_file import LeftAlone, remove_user_file, write_user_file
 from ..utils.yaml_edit import load_yaml
 from .install_files import (
@@ -191,17 +191,11 @@ def _write_json(path: Path, data: Any) -> None:
     write_json(path, data, final_newline=False)
 
 
-def _hook_entry_has_rafter(entry: Any, prefix: str) -> bool:
+def _hook_entry_has_rafter(entry: Any, sub: str) -> bool:
     hooks = entry.get("hooks") if isinstance(entry, dict) else None
     if not isinstance(hooks, list):
         return False
-    return any(str(h.get("command", "")).startswith(prefix) for h in hooks if isinstance(h, dict))
-
-
-def _filter_hooks(arr: list[Any] | None, predicate: Callable[[Any], bool]) -> list[Any]:
-    if not isinstance(arr, list):
-        return []
-    return [e for e in arr if not predicate(e)]
+    return any(is_rafter_hook(h.get("command"), sub) for h in hooks if isinstance(h, dict))
 
 
 RAFTER_MCP_ENTRY: dict[str, Any] = {"command": "rafter", "args": ["mcp", "serve"]}
@@ -261,7 +255,7 @@ def _claude_code_hooks() -> ComponentSpec:
             return False
         s = _read_json(settings_path)
         for entry in s.get("hooks", {}).get("PreToolUse", []) or []:
-            if _hook_entry_has_rafter(entry, "rafter hook pretool"):
+            if _hook_entry_has_rafter(entry, "pretool"):
                 return True
         return False
 
@@ -274,11 +268,11 @@ def _claude_code_hooks() -> ComponentSpec:
         hooks.setdefault("PostToolUse", [])
         pre = {"type": "command", "command": "rafter hook pretool"}
         post = {"type": "command", "command": "rafter hook posttool"}
-        hooks["PreToolUse"] = _filter_hooks(hooks["PreToolUse"], lambda e: _hook_entry_has_rafter(e, "rafter hook pretool"))
-        hooks["PostToolUse"] = _filter_hooks(hooks["PostToolUse"], lambda e: _hook_entry_has_rafter(e, "rafter hook posttool"))
+        hooks["PreToolUse"] = without_rafter_hooks(hooks["PreToolUse"], "pretool")
+        hooks["PostToolUse"] = without_rafter_hooks(hooks["PostToolUse"], "posttool")
         # Strip legacy SessionStart entry from <=0.7.4 installs.
         if isinstance(hooks.get("SessionStart"), list):
-            hooks["SessionStart"] = _filter_hooks(hooks["SessionStart"], lambda e: _hook_entry_has_rafter(e, "rafter hook session-start"))
+            hooks["SessionStart"] = without_rafter_hooks(hooks["SessionStart"], "session-start")
             if not hooks["SessionStart"]:
                 del hooks["SessionStart"]
         hooks["PreToolUse"].extend([
@@ -297,11 +291,11 @@ def _claude_code_hooks() -> ComponentSpec:
         s = load_config(settings_path)
         hooks = s.get("hooks") or {}
         if "PreToolUse" in hooks:
-            hooks["PreToolUse"] = _filter_hooks(hooks["PreToolUse"], lambda e: _hook_entry_has_rafter(e, "rafter hook pretool"))
+            hooks["PreToolUse"] = without_rafter_hooks(hooks["PreToolUse"], "pretool")
         if "PostToolUse" in hooks:
-            hooks["PostToolUse"] = _filter_hooks(hooks["PostToolUse"], lambda e: _hook_entry_has_rafter(e, "rafter hook posttool"))
+            hooks["PostToolUse"] = without_rafter_hooks(hooks["PostToolUse"], "posttool")
         if isinstance(hooks.get("SessionStart"), list):
-            hooks["SessionStart"] = _filter_hooks(hooks["SessionStart"], lambda e: _hook_entry_has_rafter(e, "rafter hook session-start"))
+            hooks["SessionStart"] = without_rafter_hooks(hooks["SessionStart"], "session-start")
             if not hooks["SessionStart"]:
                 del hooks["SessionStart"]
         _write_json(settings_path, s)
@@ -422,7 +416,7 @@ def _codex_hooks() -> ComponentSpec:
             return False
         cfg = _read_json(hooks_path)
         for entry in cfg.get("hooks", {}).get("PreToolUse", []) or []:
-            if _hook_entry_has_rafter(entry, "rafter hook pretool"):
+            if _hook_entry_has_rafter(entry, "pretool"):
                 return True
         return False
 
@@ -435,8 +429,8 @@ def _codex_hooks() -> ComponentSpec:
         h.setdefault("PostToolUse", [])
         pre = {"type": "command", "command": "rafter hook pretool"}
         post = {"type": "command", "command": "rafter hook posttool"}
-        h["PreToolUse"] = _filter_hooks(h["PreToolUse"], lambda e: _hook_entry_has_rafter(e, "rafter hook pretool"))
-        h["PostToolUse"] = _filter_hooks(h["PostToolUse"], lambda e: _hook_entry_has_rafter(e, "rafter hook posttool"))
+        h["PreToolUse"] = without_rafter_hooks(h["PreToolUse"], "pretool")
+        h["PostToolUse"] = without_rafter_hooks(h["PostToolUse"], "posttool")
         # Bash + apply_patch per Codex hook docs (rf-ovql verification). PostToolUse
         # mirrors that write/exec surface (narrowed from ".*" to skip Read/MCP log
         # noise), matching claude-code posttool scoping (sable-h0ah).
@@ -450,9 +444,9 @@ def _codex_hooks() -> ComponentSpec:
         cfg = load_config(hooks_path)
         h = cfg.get("hooks") or {}
         if "PreToolUse" in h:
-            h["PreToolUse"] = _filter_hooks(h["PreToolUse"], lambda e: _hook_entry_has_rafter(e, "rafter hook pretool"))
+            h["PreToolUse"] = without_rafter_hooks(h["PreToolUse"], "pretool")
         if "PostToolUse" in h:
-            h["PostToolUse"] = _filter_hooks(h["PostToolUse"], lambda e: _hook_entry_has_rafter(e, "rafter hook posttool"))
+            h["PostToolUse"] = without_rafter_hooks(h["PostToolUse"], "posttool")
         _write_json(hooks_path, cfg)
 
     return ComponentSpec(
@@ -528,7 +522,7 @@ def _cursor_hooks() -> ComponentSpec:
             return False
         cfg = _read_json(hooks_path)
         for entry in cfg.get("hooks", {}).get("beforeShellExecution", []) or []:
-            if "rafter hook pretool" in str(entry.get("command", "") if isinstance(entry, dict) else ""):
+            if isinstance(entry, dict) and is_rafter_hook(entry.get("command"), "pretool"):
                 return True
         return False
 
@@ -539,10 +533,7 @@ def _cursor_hooks() -> ComponentSpec:
         cfg.setdefault("hooks", {})
         h = cfg["hooks"]
         h.setdefault("beforeShellExecution", [])
-        h["beforeShellExecution"] = [
-            e for e in h["beforeShellExecution"]
-            if "rafter hook pretool" not in str(e.get("command", "") if isinstance(e, dict) else "")
-        ]
+        h["beforeShellExecution"] = without_rafter_hooks(h["beforeShellExecution"], "pretool")
         h["beforeShellExecution"].append({
             "command": "rafter hook pretool --format cursor",
             "type": "command",
@@ -556,10 +547,7 @@ def _cursor_hooks() -> ComponentSpec:
         cfg = load_config(hooks_path)
         h = cfg.get("hooks") or {}
         if "beforeShellExecution" in h:
-            h["beforeShellExecution"] = [
-                e for e in h["beforeShellExecution"]
-                if "rafter hook pretool" not in str(e.get("command", "") if isinstance(e, dict) else "")
-            ]
+            h["beforeShellExecution"] = without_rafter_hooks(h["beforeShellExecution"], "pretool")
         _write_json(hooks_path, cfg)
 
     return ComponentSpec(
@@ -661,7 +649,7 @@ def _gemini_hooks() -> ComponentSpec:
             return False
         s = _read_json(settings_path)
         for entry in s.get("hooks", {}).get("BeforeTool", []) or []:
-            if _hook_entry_has_rafter(entry, "rafter hook pretool"):
+            if _hook_entry_has_rafter(entry, "pretool"):
                 return True
         return False
 
@@ -672,8 +660,8 @@ def _gemini_hooks() -> ComponentSpec:
         h = s["hooks"]
         h.setdefault("BeforeTool", [])
         h.setdefault("AfterTool", [])
-        h["BeforeTool"] = _filter_hooks(h["BeforeTool"], lambda e: _hook_entry_has_rafter(e, "rafter hook pretool"))
-        h["AfterTool"] = _filter_hooks(h["AfterTool"], lambda e: _hook_entry_has_rafter(e, "rafter hook posttool"))
+        h["BeforeTool"] = without_rafter_hooks(h["BeforeTool"], "pretool")
+        h["AfterTool"] = without_rafter_hooks(h["AfterTool"], "posttool")
         # Explicit Gemini built-in tool names per geminicli.com/docs/hooks/reference
         # (rf-044o verification).
         #  No tool is named `edit`: Gemini's edit tool is `replace`.
@@ -693,9 +681,9 @@ def _gemini_hooks() -> ComponentSpec:
         s = load_config(settings_path)
         h = s.get("hooks") or {}
         if "BeforeTool" in h:
-            h["BeforeTool"] = _filter_hooks(h["BeforeTool"], lambda e: _hook_entry_has_rafter(e, "rafter hook pretool"))
+            h["BeforeTool"] = without_rafter_hooks(h["BeforeTool"], "pretool")
         if "AfterTool" in h:
-            h["AfterTool"] = _filter_hooks(h["AfterTool"], lambda e: _hook_entry_has_rafter(e, "rafter hook posttool"))
+            h["AfterTool"] = without_rafter_hooks(h["AfterTool"], "posttool")
         _write_json(settings_path, s)
 
     return ComponentSpec(

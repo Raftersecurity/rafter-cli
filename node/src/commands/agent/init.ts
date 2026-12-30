@@ -11,7 +11,7 @@ import { fileURLToPath } from "url";
 import { createRequire } from "module";
 import { askYesNo } from "../../utils/prompt.js";
 import { fmt } from "../../utils/formatter.js";
-import { loadConfig, readConfigText, UnusableConfig, writeJson, writeYaml } from "../../utils/config-file.js";
+import { isRafterHook, loadConfig, readConfigText, UnusableConfig, withoutRafterHooks, writeJson, writeYaml } from "../../utils/config-file.js";
 import { LeftAlone, setQuiet, writeUserFile } from "../../utils/user-file.js";
 import { injectInstructionFile, injectAiderNote, retireInstructionFile } from "./instruction-block.js";
 import { KNOWN_SKILL_NAMES } from "../skill/registry.js";
@@ -504,12 +504,12 @@ function configStep<T>(step: () => T): T | null {
   }
 }
 
-/** The command of the first hook in `entries` whose command contains `marker`. */
-function existingHookCommand(entries: any[], marker: string): string | null {
+/** The command of rafter's first `hook <sub>` in `entries`. */
+function existingHookCommand(entries: any[], sub: string): string | null {
   for (const entry of entries) {
     for (const h of entry?.hooks || []) {
       const cmd = String(h?.command ?? "");
-      if (cmd.includes(marker)) return cmd;
+      if (isRafterHook(cmd, sub)) return cmd;
     }
   }
   return null;
@@ -536,8 +536,8 @@ function installClaudeCodeHooks(root: string, out: InitOutput): ClaudeHookInstal
   const chosen = chooseHookCommands(
     fresh,
     {
-      pre: existingHookCommand(settings.hooks.PreToolUse, "hook pretool"),
-      post: existingHookCommand(settings.hooks.PostToolUse, "hook posttool"),
+      pre: existingHookCommand(settings.hooks.PreToolUse, "pretool"),
+      post: existingHookCommand(settings.hooks.PostToolUse, "posttool"),
     },
     probe,
   );
@@ -547,26 +547,11 @@ function installClaudeCodeHooks(root: string, out: InitOutput): ClaudeHookInstal
   const postHook = { type: "command", command: postCommand };
 
   // Remove any existing Rafter hooks to avoid duplicates
-  settings.hooks.PreToolUse = settings.hooks.PreToolUse.filter(
-    (entry: any) => {
-      const hooks = entry.hooks || [];
-      return !hooks.some((h: any) => String(h.command ?? "").includes("hook pretool"));
-    }
-  );
-  settings.hooks.PostToolUse = settings.hooks.PostToolUse.filter(
-    (entry: any) => {
-      const hooks = entry.hooks || [];
-      return !hooks.some((h: any) => String(h.command ?? "").includes("hook posttool"));
-    }
-  );
+  settings.hooks.PreToolUse = withoutRafterHooks(settings.hooks.PreToolUse, "pretool");
+  settings.hooks.PostToolUse = withoutRafterHooks(settings.hooks.PostToolUse, "posttool");
   // Strip legacy SessionStart entry left over from <=0.7.4 installs.
   if (Array.isArray(settings.hooks.SessionStart)) {
-    settings.hooks.SessionStart = settings.hooks.SessionStart.filter(
-      (entry: any) => {
-        const hooks = entry.hooks || [];
-        return !hooks.some((h: any) => String(h.command ?? "").includes("hook session-start"));
-      }
-    );
+    settings.hooks.SessionStart = withoutRafterHooks(settings.hooks.SessionStart, "session-start");
     if (settings.hooks.SessionStart.length === 0) delete settings.hooks.SessionStart;
   }
 
@@ -609,12 +594,8 @@ function installCodexHooks(root: string, out: InitOutput): void {
   const postHook = { type: "command", command: absoluteHookCommand("posttool") };
 
   // Remove existing rafter hooks
-  config.hooks.PreToolUse = config.hooks.PreToolUse.filter(
-    (entry: any) => !(entry.hooks || []).some((h: any) => String(h.command ?? "").includes("hook pretool"))
-  );
-  config.hooks.PostToolUse = config.hooks.PostToolUse.filter(
-    (entry: any) => !(entry.hooks || []).some((h: any) => String(h.command ?? "").includes("hook posttool"))
-  );
+  config.hooks.PreToolUse = withoutRafterHooks(config.hooks.PreToolUse, "pretool");
+  config.hooks.PostToolUse = withoutRafterHooks(config.hooks.PostToolUse, "posttool");
 
   // PreToolUse intercepts the tools Codex documents support for: Bash and
   // apply_patch (file edits). Per developers.openai.com/codex/hooks PreToolUse
@@ -669,9 +650,7 @@ function installCursorHooks(root: string, out: InitOutput): void {
 
   for (const { event, command } of events) {
     if (!Array.isArray(config.hooks[event])) config.hooks[event] = [];
-    config.hooks[event] = config.hooks[event].filter(
-      (entry: any) => !(String(entry?.command ?? "").includes("hook pretool") || String(entry?.command ?? "").includes("hook posttool")),
-    );
+    config.hooks[event] = withoutRafterHooks(config.hooks[event], "pretool", "posttool");
     config.hooks[event].push({ command, type: "command", timeout: 5000 });
   }
 
@@ -736,12 +715,8 @@ function installGeminiHooks(root: string, out: InitOutput): void {
   if (!settings.hooks.AfterTool) settings.hooks.AfterTool = [];
 
   // Remove existing rafter hooks
-  settings.hooks.BeforeTool = settings.hooks.BeforeTool.filter(
-    (entry: any) => !(entry.hooks || []).some((h: any) => String(h.command ?? "").includes("hook pretool"))
-  );
-  settings.hooks.AfterTool = settings.hooks.AfterTool.filter(
-    (entry: any) => !(entry.hooks || []).some((h: any) => String(h.command ?? "").includes("hook posttool"))
-  );
+  settings.hooks.BeforeTool = withoutRafterHooks(settings.hooks.BeforeTool, "pretool");
+  settings.hooks.AfterTool = withoutRafterHooks(settings.hooks.AfterTool, "posttool");
 
   // Gemini matchers are regexes against built-in tool names per
   // geminicli.com/docs/hooks/reference. Match the mutating tools by name

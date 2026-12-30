@@ -13,7 +13,7 @@ import {
   stripMarkerBlock,
 } from "./instruction-block.js";
 import { ConfigManager } from "../../core/config-manager.js";
-import { loadConfig, readConfigText, UnusableConfig, writeJson, writeYaml } from "../../utils/config-file.js";
+import { isRafterHook, loadConfig, readConfigText, UnusableConfig, withoutRafterHooks, writeJson, writeYaml } from "../../utils/config-file.js";
 import { LeftAlone, removeUserFile, writeUserFile } from "../../utils/user-file.js";
 import { KNOWN_SKILL_NAMES } from "../skill/registry.js";
 import {
@@ -99,11 +99,6 @@ function readJson(p: string): Record<string, any> {
   }
 }
 
-function filterOutRafter<T>(arr: T[] | undefined, pred: (entry: any) => boolean): T[] {
-  if (!Array.isArray(arr)) return [];
-  return arr.filter((entry) => !pred(entry));
-}
-
 /** Remove a key from an object and return whether it existed. */
 function removeKey(obj: Record<string, any> | undefined, key: string): boolean {
   if (!obj || !(key in obj)) return false;
@@ -111,11 +106,11 @@ function removeKey(obj: Record<string, any> | undefined, key: string): boolean {
   return true;
 }
 
-/** True when a hook entry (matcher + hooks array) contains a rafter command matching a prefix. */
-function hookEntryMatchesRafter(entry: any, prefix: string): boolean {
+/** True when a hook entry (matcher + hooks array) holds rafter's `hook <sub>`. */
+function hookEntryMatchesRafter(entry: any, sub: string): boolean {
   const hooks = entry?.hooks;
   if (!Array.isArray(hooks)) return false;
-  return hooks.some((h) => String(h?.command ?? "").startsWith(prefix));
+  return hooks.some((h) => isRafterHook(h?.command, sub));
 }
 
 /** True when a file exists and contains the rafter marker block. */
@@ -142,7 +137,7 @@ function claudeCodeHooks(): ComponentSpec {
       const s = readJson(settingsPath);
       const pre = s.hooks?.PreToolUse ?? [];
       for (const entry of pre) {
-        if (hookEntryMatchesRafter(entry, "rafter hook pretool")) return true;
+        if (hookEntryMatchesRafter(entry, "pretool")) return true;
       }
       return false;
     },
@@ -158,20 +153,11 @@ function claudeCodeHooks(): ComponentSpec {
       const pre = { type: "command", command: "rafter hook pretool" };
       const post = { type: "command", command: "rafter hook posttool" };
 
-      settings.hooks.PreToolUse = filterOutRafter(
-        settings.hooks.PreToolUse,
-        (e) => hookEntryMatchesRafter(e, "rafter hook pretool"),
-      );
-      settings.hooks.PostToolUse = filterOutRafter(
-        settings.hooks.PostToolUse,
-        (e) => hookEntryMatchesRafter(e, "rafter hook posttool"),
-      );
+      settings.hooks.PreToolUse = withoutRafterHooks(settings.hooks.PreToolUse, "pretool");
+      settings.hooks.PostToolUse = withoutRafterHooks(settings.hooks.PostToolUse, "posttool");
       // Strip legacy SessionStart entry from <=0.7.4 installs.
       if (Array.isArray(settings.hooks.SessionStart)) {
-        settings.hooks.SessionStart = filterOutRafter(
-          settings.hooks.SessionStart,
-          (e) => hookEntryMatchesRafter(e, "rafter hook session-start"),
-        );
+        settings.hooks.SessionStart = withoutRafterHooks(settings.hooks.SessionStart, "session-start");
         if (settings.hooks.SessionStart.length === 0) delete settings.hooks.SessionStart;
       }
 
@@ -190,22 +176,13 @@ function claudeCodeHooks(): ComponentSpec {
       if (!fs.existsSync(settingsPath)) return;
       const settings = loadConfig(settingsPath);
       if (settings.hooks?.PreToolUse) {
-        settings.hooks.PreToolUse = filterOutRafter(
-          settings.hooks.PreToolUse,
-          (e) => hookEntryMatchesRafter(e, "rafter hook pretool"),
-        );
+        settings.hooks.PreToolUse = withoutRafterHooks(settings.hooks.PreToolUse, "pretool");
       }
       if (settings.hooks?.PostToolUse) {
-        settings.hooks.PostToolUse = filterOutRafter(
-          settings.hooks.PostToolUse,
-          (e) => hookEntryMatchesRafter(e, "rafter hook posttool"),
-        );
+        settings.hooks.PostToolUse = withoutRafterHooks(settings.hooks.PostToolUse, "posttool");
       }
       if (Array.isArray(settings.hooks?.SessionStart)) {
-        settings.hooks.SessionStart = filterOutRafter(
-          settings.hooks.SessionStart,
-          (e) => hookEntryMatchesRafter(e, "rafter hook session-start"),
-        );
+        settings.hooks.SessionStart = withoutRafterHooks(settings.hooks.SessionStart, "session-start");
         if (settings.hooks.SessionStart.length === 0) delete settings.hooks.SessionStart;
       }
       writeJson(settingsPath, settings);
@@ -329,7 +306,7 @@ function codexHooks(): ComponentSpec {
       if (!fs.existsSync(hooksPath)) return false;
       const cfg = readJson(hooksPath);
       for (const entry of cfg.hooks?.PreToolUse ?? []) {
-        if (hookEntryMatchesRafter(entry, "rafter hook pretool")) return true;
+        if (hookEntryMatchesRafter(entry, "pretool")) return true;
       }
       return false;
     },
@@ -342,14 +319,8 @@ function codexHooks(): ComponentSpec {
       cfg.hooks.PostToolUse ??= [];
       const pre = { type: "command", command: "rafter hook pretool" };
       const post = { type: "command", command: "rafter hook posttool" };
-      cfg.hooks.PreToolUse = filterOutRafter(
-        cfg.hooks.PreToolUse,
-        (e) => hookEntryMatchesRafter(e, "rafter hook pretool"),
-      );
-      cfg.hooks.PostToolUse = filterOutRafter(
-        cfg.hooks.PostToolUse,
-        (e) => hookEntryMatchesRafter(e, "rafter hook posttool"),
-      );
+      cfg.hooks.PreToolUse = withoutRafterHooks(cfg.hooks.PreToolUse, "pretool");
+      cfg.hooks.PostToolUse = withoutRafterHooks(cfg.hooks.PostToolUse, "posttool");
       // Bash + apply_patch per Codex hook docs (rf-ovql verification). PostToolUse
       // mirrors that write/exec surface (narrowed from `.*` to skip Read/MCP log
       // noise), matching claude-code posttool scoping (sable-h0ah).
@@ -361,16 +332,10 @@ function codexHooks(): ComponentSpec {
       if (!fs.existsSync(hooksPath)) return;
       const cfg = loadConfig(hooksPath);
       if (cfg.hooks?.PreToolUse) {
-        cfg.hooks.PreToolUse = filterOutRafter(
-          cfg.hooks.PreToolUse,
-          (e) => hookEntryMatchesRafter(e, "rafter hook pretool"),
-        );
+        cfg.hooks.PreToolUse = withoutRafterHooks(cfg.hooks.PreToolUse, "pretool");
       }
       if (cfg.hooks?.PostToolUse) {
-        cfg.hooks.PostToolUse = filterOutRafter(
-          cfg.hooks.PostToolUse,
-          (e) => hookEntryMatchesRafter(e, "rafter hook posttool"),
-        );
+        cfg.hooks.PostToolUse = withoutRafterHooks(cfg.hooks.PostToolUse, "posttool");
       }
       writeJson(hooksPath, cfg);
     },
@@ -442,7 +407,7 @@ function cursorHooks(): ComponentSpec {
       const cfg = readJson(hooksPath);
       for (const { event } of CURSOR_HOOK_EVENTS) {
         for (const entry of cfg.hooks?.[event] ?? []) {
-          if (String(entry?.command ?? "").includes("rafter hook")) return true;
+          if (isRafterHook(entry?.command, "pretool") || isRafterHook(entry?.command, "posttool")) return true;
         }
       }
       return false;
@@ -455,10 +420,7 @@ function cursorHooks(): ComponentSpec {
       cfg.hooks ??= {};
       for (const { event, command } of CURSOR_HOOK_EVENTS) {
         cfg.hooks[event] ??= [];
-        cfg.hooks[event] = filterOutRafter(
-          cfg.hooks[event],
-          (e) => String(e?.command ?? "").includes("rafter hook"),
-        );
+        cfg.hooks[event] = withoutRafterHooks(cfg.hooks[event], "pretool", "posttool");
         cfg.hooks[event].push({ command, type: "command", timeout: 5000 });
       }
       writeJson(hooksPath, cfg);
@@ -468,10 +430,7 @@ function cursorHooks(): ComponentSpec {
       const cfg = loadConfig(hooksPath);
       for (const { event } of CURSOR_HOOK_EVENTS) {
         if (cfg.hooks?.[event]) {
-          cfg.hooks[event] = filterOutRafter(
-            cfg.hooks[event],
-            (e) => String(e?.command ?? "").includes("rafter hook"),
-          );
+          cfg.hooks[event] = withoutRafterHooks(cfg.hooks[event], "pretool", "posttool");
         }
       }
       writeJson(hooksPath, cfg);
@@ -561,7 +520,7 @@ function geminiHooks(): ComponentSpec {
       if (!fs.existsSync(settingsPath)) return false;
       const s = readJson(settingsPath);
       for (const entry of s.hooks?.BeforeTool ?? []) {
-        if (hookEntryMatchesRafter(entry, "rafter hook pretool")) return true;
+        if (hookEntryMatchesRafter(entry, "pretool")) return true;
       }
       return false;
     },
@@ -572,14 +531,8 @@ function geminiHooks(): ComponentSpec {
       s.hooks ??= {};
       s.hooks.BeforeTool ??= [];
       s.hooks.AfterTool ??= [];
-      s.hooks.BeforeTool = filterOutRafter(
-        s.hooks.BeforeTool,
-        (e) => hookEntryMatchesRafter(e, "rafter hook pretool"),
-      );
-      s.hooks.AfterTool = filterOutRafter(
-        s.hooks.AfterTool,
-        (e) => hookEntryMatchesRafter(e, "rafter hook posttool"),
-      );
+      s.hooks.BeforeTool = withoutRafterHooks(s.hooks.BeforeTool, "pretool");
+      s.hooks.AfterTool = withoutRafterHooks(s.hooks.AfterTool, "posttool");
       // Explicit Gemini built-in tool names per geminicli.com/docs/hooks/reference
       // (rf-044o verification).
       // No tool is named `edit`: Gemini's edit tool is `replace`.
@@ -597,16 +550,10 @@ function geminiHooks(): ComponentSpec {
       if (!fs.existsSync(settingsPath)) return;
       const s = loadConfig(settingsPath);
       if (s.hooks?.BeforeTool) {
-        s.hooks.BeforeTool = filterOutRafter(
-          s.hooks.BeforeTool,
-          (e) => hookEntryMatchesRafter(e, "rafter hook pretool"),
-        );
+        s.hooks.BeforeTool = withoutRafterHooks(s.hooks.BeforeTool, "pretool");
       }
       if (s.hooks?.AfterTool) {
-        s.hooks.AfterTool = filterOutRafter(
-          s.hooks.AfterTool,
-          (e) => hookEntryMatchesRafter(e, "rafter hook posttool"),
-        );
+        s.hooks.AfterTool = withoutRafterHooks(s.hooks.AfterTool, "posttool");
       }
       writeJson(settingsPath, s);
     },
