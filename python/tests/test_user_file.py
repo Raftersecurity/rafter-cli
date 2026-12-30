@@ -379,6 +379,37 @@ def test_a_cursor_hook_that_only_looks_like_rafters_stays(home, args):
     assert json.loads(f.read_bytes())["hooks"]["preToolUse"][:2] == [LOOKALIKE, MINE], _said(r)
 
 
+LEGACY = "# Rafter security MCP server\nmcp-server-command: rafter mcp serve\n"
+
+
+def test_the_old_aider_lines_go_and_a_string_that_looks_like_them_stays(home):
+    f = _put(home, ".aider.conf.yml", "note: |-\n  # Rafter security MCP server\nmcp-server-command: rafter mcp serve\nread:\n- notes.md\n")
+    r = _agent(home, "init", "--with-aider")
+    assert yaml.safe_load(f.read_bytes()) == {"note": "# Rafter security MCP server", "read": ["notes.md", "RAFTER.md"]}, _said(r)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        f"{LEGACY}mcp-server-command: rafter mcp serve\nread:\n- notes.md\n",
+        'note: "a\nmcp-server-command: rafter mcp serve\nb"\nmcp-server-command: rafter mcp serve\n',
+    ],
+    ids=["two equal keys", "the line inside a quoted string"],
+)
+def test_an_aider_file_that_cannot_be_cleaned_up_is_left(home, text):
+    f = _put(home, ".aider.conf.yml", text)
+    r = _agent(home, "init", "--with-aider")
+    assert f.read_bytes() == text.encode() and r.returncode == 1, _said(r)
+
+
+@pytest.mark.parametrize("text", ["read: [\n", "- a\n"])
+def test_aider_read_disable_names_a_file_it_cannot_read(home, text):
+    f = _put(home, ".aider.conf.yml", text)
+    r = _agent(home, "disable", "aider.read")
+    assert r.returncode == 1 and f"Left {f} unchanged".encode() in r.stderr.replace(b"\n", b""), _said(r)
+    assert f.read_bytes() == text.encode()
+
+
 @posix
 def test_a_read_only_file_is_not_removed(home):
     text = '{"mcpServers":{"rafter":{"command":"rafter","args":["mcp","serve"]}}}\n'

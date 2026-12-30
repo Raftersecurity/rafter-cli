@@ -1,6 +1,7 @@
 /** Read files that people and other tools write. Twin of python/rafter_cli/utils/config_file.py. */
 import { isUtf8 } from "buffer";
 import fs from "fs";
+import { isDeepStrictEqual } from "util";
 import yaml from "js-yaml";
 import { LeftAlone, writeUserFile } from "./user-file.js";
 import { byHand, editYaml } from "./yaml-edit.js";
@@ -127,6 +128,55 @@ export function loadConfig(file: string, kind: "JSON" | "YAML" = "JSON", opts: {
   if (!isPlain(data)) throw new UnusableConfig(file, `its ${kind} is not a mapping of keys to values`);
   checkShape(file, data, opts.serverList ?? false, kind);
   return data;
+}
+
+const AIDER_READ_ENTRY = "RAFTER.md";
+const AIDER_LEGACY_KEY = "mcp-server-command";
+/** The top-level line an older install added, with its comment. Aider has no MCP. */
+const AIDER_LEGACY_LINES =
+  /^(?:#[ \t]*Rafter security MCP server[ \t]*\r?\n(?:[ \t]*\r?\n)*)?mcp-server-command:[ \t]*rafter[ \t]+mcp[ \t]+serve[ \t]*\r?(?:\n|$)/gm;
+
+/** Put RAFTER.md under `read:` in `.aider.conf.yml`, and take out the lines an older install added. */
+export function addAiderRead(file: string): void {
+  let raw = fs.existsSync(file) ? readConfigText(file) : "";
+  const parse = (text: string): Record<string, any> => {
+    let loaded: unknown;
+    try {
+      loaded = text.trim() ? yaml.load(text) : null;
+    } catch (e) {
+      const why = String((e as Error).message).replace(/\s+/g, " ");
+      throw new UnusableConfig(file, `it is not valid YAML (${why}); it needs ${AIDER_READ_ENTRY} under read:`);
+    }
+    if (loaded === null || loaded === undefined) return {};
+    if (!isPlain(loaded)) throw new UnusableConfig(file, "its YAML is not a mapping of keys to values");
+    return loaded;
+  };
+
+  // The file as it is comes first: taking lines out could hide what is wrong with it.
+  const parsed = parse(raw);
+  if (![undefined, null].includes(parsed.read) && typeof parsed.read !== "string" && !Array.isArray(parsed.read)) {
+    throw new UnusableConfig(file, '"read" is not what rafter expects there');
+  }
+
+  if (parsed[AIDER_LEGACY_KEY] === "rafter mcp serve") {
+    const bom = raw.startsWith("\uFEFF") ? "\uFEFF" : "";
+    const stripped = bom + raw.slice(bom.length).replace(AIDER_LEGACY_LINES, "");
+    if (stripped !== raw) {
+      delete parsed[AIDER_LEGACY_KEY];
+      if (!isDeepStrictEqual(parse(stripped), parsed)) {
+        throw new UnusableConfig(file, "taking out the old rafter lines would change other settings");
+      }
+      raw = stripped;
+    }
+  }
+
+  const reads: string[] = Array.isArray(parsed.read)
+    ? parsed.read.map(String)
+    : typeof parsed.read === "string" ? [parsed.read] : [];
+  if (!reads.includes(AIDER_READ_ENTRY)) reads.push(AIDER_READ_ENTRY);
+  parsed.read = reads;
+  // The text with the old lines taken out is what gets edited.
+  writeYaml(file, parsed, raw);
 }
 
 /**

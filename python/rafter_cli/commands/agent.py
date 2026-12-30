@@ -43,9 +43,8 @@ from ..scanners.git_history_scan import git_repo_root, scan_git_history
 from ..scanners.regex_scanner import RegexScanner, ScanResult
 from ..scanners.secret_patterns import DEFAULT_SECRET_PATTERNS
 from ..scanners.union import union_scan_results
-from ..utils.config_file import load_config, read_config_text, unusable, without_rafter_hooks, write_json, write_yaml
+from ..utils.config_file import add_aider_read, load_config, without_rafter_hooks, write_json, write_yaml
 from ..utils.user_file import LeftAlone, keep_copy, note, set_quiet, write_user_file
-from ..utils.yaml_edit import load_yaml
 from ..core.config_schema import get_config_path
 from ..utils.formatter import fmt, is_agent_mode, print_stderr, print_formatted
 from ..utils.skill_manager import SkillManager
@@ -943,13 +942,6 @@ def _install_continue_dev_mcp(root: Path, quiet: bool = False) -> bool:
     return True
 
 
-_AIDER_LEGACY_MCP_BLOCK_RE = re.compile(
-    r"\n?#\s*Rafter security MCP server\s*\nmcp-server-command:\s*rafter\s+mcp\s+serve\s*\n?",
-)
-_AIDER_LEGACY_MCP_LINE_RE = re.compile(
-    r"^mcp-server-command:\s*rafter\s+mcp\s+serve\s*\n?",
-    flags=re.MULTILINE,
-)
 _AIDER_READ_ENTRY = "RAFTER.md"
 
 
@@ -977,40 +969,7 @@ def _install_aider_read(root: Path, quiet: bool = False) -> bool:
     _inject_aider_note(rafter_md_path)
 
     # 2. Update .aider.conf.yml read: list.
-    raw = read_config_text(config_path) if config_path.exists() else ""
-
-    # 2a. Strip legacy mcp-server-command silent-no-op (rf-du2o migration).
-    raw = _AIDER_LEGACY_MCP_BLOCK_RE.sub("\n", raw)
-    raw = _AIDER_LEGACY_MCP_LINE_RE.sub("", raw)
-
-    parsed: dict[str, Any] = {}
-    if raw.strip():
-        try:
-            loaded = load_yaml(raw)
-            if isinstance(loaded, dict):
-                parsed = loaded
-            elif loaded is not None:
-                raise unusable(config_path, "its YAML is not a mapping of keys to values")
-            if not isinstance(parsed.get("read"), (str, list, type(None))):
-                raise unusable(config_path, '"read" is not what rafter expects there')
-        except yaml.YAMLError as e:
-            why = " ".join(str(e).split())
-            raise unusable(config_path, f"it is not valid YAML ({why}); it needs {_AIDER_READ_ENTRY} under read:") from None
-
-    # Normalize read: to a list of strings.
-    reads: list[str] = []
-    raw_read = parsed.get("read")
-    if isinstance(raw_read, list):
-        reads = [str(p) for p in raw_read]
-    elif isinstance(raw_read, str):
-        reads = [raw_read]
-
-    if _AIDER_READ_ENTRY not in reads:
-        reads.append(_AIDER_READ_ENTRY)
-    parsed["read"] = reads
-
-    # The text with the legacy lines taken out is what gets edited.
-    write_yaml(config_path, parsed, raw)
+    add_aider_read(config_path)
     _init_print(quiet, fmt.success(
         f"Installed Rafter read-only context to {rafter_md_path} + {config_path}"
     ))

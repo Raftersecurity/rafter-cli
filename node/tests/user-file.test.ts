@@ -337,6 +337,30 @@ describe("what was in a file before rafter", () => {
     expect(JSON.parse(read(f)).hooks.preToolUse.slice(0, 2), all(r)).toEqual([LOOKALIKE, MINE]);
   });
 
+  const LEGACY = "# Rafter security MCP server\nmcp-server-command: rafter mcp serve\n";
+
+  it("takes the old Aider lines out without touching a string that looks like them", () => {
+    const f = inHome(".aider.conf.yml", "note: |-\n  # Rafter security MCP server\nmcp-server-command: rafter mcp serve\nread:\n- notes.md\n");
+    const r = run("init", "--with-aider");
+    expect(yaml.load(read(f)), all(r)).toEqual({ note: "# Rafter security MCP server", read: ["notes.md", "RAFTER.md"] });
+  });
+
+  it.each([
+    ["two equal keys", `${LEGACY}mcp-server-command: rafter mcp serve\nread:\n- notes.md\n`],
+    ["the line inside a quoted string", 'note: "a\nmcp-server-command: rafter mcp serve\nb"\nmcp-server-command: rafter mcp serve\n'],
+  ])("leaves an Aider file with %s", (_, text) => {
+    const f = inHome(".aider.conf.yml", text);
+    const r = run("init", "--with-aider");
+    expect(read(f), all(r)).toBe(text);
+    expect([r.status, r.stderr.includes(f) || r.stdout.includes(f)]).toEqual([1, true]);
+  });
+
+  it.each(["read: [\n", "- a\n"])("aider.read disable names a file it cannot read (%j)", (text) => {
+    const f = inHome(".aider.conf.yml", text);
+    const r = run("disable", "aider.read");
+    expect([r.status, r.stderr.includes(`Left ${f} unchanged`), read(f)], all(r)).toEqual([1, true, text]);
+  });
+
   it.runIf(posix)("does not remove a read-only file", () => {
     const text = '{"mcpServers":{"rafter":{"command":"rafter","args":["mcp","serve"]}}}\n';
     const f = inHome(".mcp.json", text);

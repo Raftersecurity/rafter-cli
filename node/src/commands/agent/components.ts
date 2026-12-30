@@ -13,7 +13,7 @@ import {
   stripMarkerBlock,
 } from "./instruction-block.js";
 import { ConfigManager } from "../../core/config-manager.js";
-import { isRafterHook, loadConfig, readConfigText, UnusableConfig, withoutRafterHooks, writeJson, writeYaml } from "../../utils/config-file.js";
+import { addAiderRead, isRafterHook, loadConfig, UnusableConfig, withoutRafterHooks, writeJson, writeYaml } from "../../utils/config-file.js";
 import { LeftAlone, removeUserFile, writeUserFile } from "../../utils/user-file.js";
 import { KNOWN_SKILL_NAMES } from "../skill/registry.js";
 import {
@@ -876,38 +876,7 @@ function aiderRead(): ComponentSpec {
     install: () => {
       injectInstructionFile(rafterMdPath);
       injectAiderNote(rafterMdPath);
-      let raw = fs.existsSync(configPath) ? readConfigText(configPath) : "";
-      // Strip legacy mcp-server-command silent-no-op (rf-du2o migration).
-      raw = raw.replace(
-        /\n?#\s*Rafter security MCP server\s*\nmcp-server-command:\s*rafter\s+mcp\s+serve\s*\n?/g,
-        "\n",
-      );
-      raw = raw.replace(/^mcp-server-command:\s*rafter\s+mcp\s+serve\s*\n?/gm, "");
-
-      let parsed: Record<string, any> = {};
-      if (raw.trim().length > 0) {
-        try {
-          const loaded = yaml.load(raw);
-          if (loaded && typeof loaded === "object" && !Array.isArray(loaded)) {
-            parsed = loaded as Record<string, any>;
-          } else if (loaded !== null && loaded !== undefined) {
-            throw new UnusableConfig(configPath, "its YAML is not a mapping of keys to values");
-          }
-          if (parsed.read !== undefined && parsed.read !== null && typeof parsed.read !== "string" && !Array.isArray(parsed.read)) {
-            throw new UnusableConfig(configPath, '"read" is not what rafter expects there');
-          }
-        } catch (e) {
-          if (e instanceof UnusableConfig) throw e;
-          const why = String((e as Error).message).replace(/\s+/g, " ");
-          throw new UnusableConfig(configPath, `it is not valid YAML (${why}); it needs ${READ_ENTRY} under read:`);
-        }
-      }
-      let reads: string[] = [];
-      if (Array.isArray(parsed.read)) reads = parsed.read.map(String);
-      else if (typeof parsed.read === "string") reads = [parsed.read];
-      if (!reads.includes(READ_ENTRY)) reads.push(READ_ENTRY);
-      parsed.read = reads;
-      writeYaml(configPath, parsed, raw);
+      addAiderRead(configPath);
     },
     uninstall: () => {
       // Excise only the managed block; any user content in RAFTER.md survives.
@@ -926,9 +895,16 @@ function aiderRead(): ComponentSpec {
       }
       if (!fs.existsSync(configPath)) return;
       const raw = fs.readFileSync(configPath, "utf-8");
+      let parsed: any;
       try {
-        const parsed = yaml.load(raw) as any;
-        if (parsed !== undefined && parsed !== null && (typeof parsed !== "object" || Array.isArray(parsed))) return;
+        parsed = yaml.load(raw);
+      } catch (e) {
+        throw new UnusableConfig(configPath, `it is not valid YAML (${String((e as Error).message).replace(/\s+/g, " ")})`);
+      }
+      if (parsed !== undefined && parsed !== null && (typeof parsed !== "object" || Array.isArray(parsed))) {
+        throw new UnusableConfig(configPath, "its YAML is not a mapping of keys to values");
+      }
+      try {
         if (parsed && Array.isArray(parsed.read)) {
           parsed.read = parsed.read.filter((p: any) => String(p) !== READ_ENTRY);
           if (parsed.read.length === 0) delete parsed.read;

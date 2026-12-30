@@ -131,6 +131,54 @@ def _check_shape(path: Path, data: dict, server_list: bool, kind: str) -> None:
             objects(inner, f"hooks.{event}[].hooks")
 
 
+_AIDER_READ_ENTRY = "RAFTER.md"
+_AIDER_LEGACY_KEY = "mcp-server-command"
+#: The top-level line an older install added, with its comment. Aider has no MCP.
+_AIDER_LEGACY_LINES = re.compile(
+    r"^(?:#[ \t]*Rafter security MCP server[ \t]*\r?\n(?:[ \t]*\r?\n)*)?"
+    r"mcp-server-command:[ \t]*rafter[ \t]+mcp[ \t]+serve[ \t]*\r?(?:\n|$)",
+    re.MULTILINE,
+)
+
+
+def add_aider_read(path: Path) -> None:
+    """Put RAFTER.md under ``read:`` in ``.aider.conf.yml``, and take out the
+    lines an older install added."""
+    raw = read_config_text(path) if path.exists() else ""
+
+    def parse(text: str) -> dict:
+        try:
+            loaded = load_yaml(text) if text.strip() else None
+        except yaml.YAMLError as e:
+            why = " ".join(str(e).split())
+            raise unusable(path, f"it is not valid YAML ({why}); it needs {_AIDER_READ_ENTRY} under read:") from None
+        if loaded is not None and not isinstance(loaded, dict):
+            raise unusable(path, "its YAML is not a mapping of keys to values")
+        return loaded or {}
+
+    # The file as it is comes first: taking lines out could hide what is wrong with it.
+    parsed = parse(raw)
+    if not isinstance(parsed.get("read"), (str, list, type(None))):
+        raise unusable(path, '"read" is not what rafter expects there')
+
+    if parsed.get(_AIDER_LEGACY_KEY) == "rafter mcp serve":
+        bom = "\ufeff" if raw.startswith("\ufeff") else ""
+        stripped = bom + _AIDER_LEGACY_LINES.sub("", raw[len(bom) :])
+        if stripped != raw:
+            del parsed[_AIDER_LEGACY_KEY]
+            if parse(stripped) != parsed:
+                raise unusable(path, "taking out the old rafter lines would change other settings")
+            raw = stripped
+
+    read = parsed.get("read")
+    reads = [str(p) for p in read] if isinstance(read, list) else [read] if isinstance(read, str) else []
+    if _AIDER_READ_ENTRY not in reads:
+        reads.append(_AIDER_READ_ENTRY)
+    parsed["read"] = reads
+    # The text with the old lines taken out is what gets edited.
+    write_yaml(path, parsed, raw)
+
+
 def write_yaml(path: Path, data: dict, old: str | None = None) -> bool:
     """Change a YAML file someone keeps by hand to hold ``data``, line by line.
     ``old`` is its text when the caller has already taken something out of it."""

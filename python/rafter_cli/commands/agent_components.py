@@ -24,9 +24,8 @@ import yaml
 
 from ..core.config_manager import ConfigManager
 from .skill import KNOWN_SKILL_NAMES
-from ..utils.config_file import is_rafter_hook, load_config, read_config_text, unusable, without_rafter_hooks, write_json, write_yaml
+from ..utils.config_file import add_aider_read, is_rafter_hook, load_config, unusable, without_rafter_hooks, write_json, write_yaml
 from ..utils.user_file import LeftAlone, remove_user_file, write_user_file
-from ..utils.yaml_edit import load_yaml
 from .install_files import (
     is_rafters,
     RULE_SKILLS,
@@ -1022,13 +1021,6 @@ def _opencode_mcp() -> ComponentSpec:
     )
 
 
-_AIDER_LEGACY_MCP_BLOCK_RE = re.compile(
-    r"\n?#\s*Rafter security MCP server\s*\nmcp-server-command:\s*rafter\s+mcp\s+serve\s*\n?",
-)
-_AIDER_LEGACY_MCP_LINE_RE = re.compile(
-    r"^mcp-server-command:\s*rafter\s+mcp\s+serve\s*\n?",
-    flags=re.MULTILINE,
-)
 _AIDER_READ_ENTRY = "RAFTER.md"
 
 
@@ -1053,7 +1045,7 @@ def _aider_read() -> ComponentSpec:
             parsed = yaml.safe_load(config_path.read_text(encoding="utf-8-sig", errors="replace")) or {}
         except yaml.YAMLError:
             return _AIDER_READ_ENTRY in config_path.read_text(encoding="utf-8-sig", errors="replace")
-        reads = parsed.get("read")
+        reads = parsed.get("read") if isinstance(parsed, dict) else None
         if isinstance(reads, list):
             return _AIDER_READ_ENTRY in [str(p) for p in reads]
         if isinstance(reads, str):
@@ -1063,35 +1055,7 @@ def _aider_read() -> ComponentSpec:
     def install() -> None:
         _inject_instruction_file(rafter_md_path)
         _inject_aider_note(rafter_md_path)
-        raw = read_config_text(config_path) if config_path.exists() else ""
-        # Strip legacy mcp-server-command silent-no-op (rf-du2o migration).
-        raw = _AIDER_LEGACY_MCP_BLOCK_RE.sub("\n", raw)
-        raw = _AIDER_LEGACY_MCP_LINE_RE.sub("", raw)
-
-        parsed: dict[str, Any] = {}
-        if raw.strip():
-            try:
-                loaded = load_yaml(raw)
-                if isinstance(loaded, dict):
-                    parsed = loaded
-                elif loaded is not None:
-                    raise unusable(config_path, "its YAML is not a mapping of keys to values")
-                if not isinstance(parsed.get("read"), (str, list, type(None))):
-                    raise unusable(config_path, '"read" is not what rafter expects there')
-            except yaml.YAMLError as e:
-                why = " ".join(str(e).split())
-                raise unusable(config_path, f"it is not valid YAML ({why}); it needs {_AIDER_READ_ENTRY} under read:") from None
-
-        reads: list[str] = []
-        raw_read = parsed.get("read")
-        if isinstance(raw_read, list):
-            reads = [str(p) for p in raw_read]
-        elif isinstance(raw_read, str):
-            reads = [raw_read]
-        if _AIDER_READ_ENTRY not in reads:
-            reads.append(_AIDER_READ_ENTRY)
-        parsed["read"] = reads
-        write_yaml(config_path, parsed, raw)
+        add_aider_read(config_path)
 
     def uninstall() -> None:
         # Excise only the managed block; any user content in RAFTER.md survives.
@@ -1113,10 +1077,10 @@ def _aider_read() -> ComponentSpec:
             return
         try:
             parsed = yaml.safe_load(config_path.read_text(encoding="utf-8-sig", errors="replace")) or {}
-        except yaml.YAMLError:
-            return
+        except yaml.YAMLError as e:
+            raise unusable(config_path, f"it is not valid YAML ({' '.join(str(e).split())})") from None
         if not isinstance(parsed, dict):
-            return
+            raise unusable(config_path, "its YAML is not a mapping of keys to values")
         reads = parsed.get("read")
         if isinstance(reads, list):
             parsed["read"] = [str(p) for p in reads if str(p) != _AIDER_READ_ENTRY]

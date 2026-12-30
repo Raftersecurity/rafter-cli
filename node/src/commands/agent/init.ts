@@ -11,7 +11,7 @@ import { fileURLToPath } from "url";
 import { createRequire } from "module";
 import { askYesNo } from "../../utils/prompt.js";
 import { fmt } from "../../utils/formatter.js";
-import { isRafterHook, loadConfig, readConfigText, UnusableConfig, withoutRafterHooks, writeJson, writeYaml } from "../../utils/config-file.js";
+import { addAiderRead, isRafterHook, loadConfig, withoutRafterHooks, writeJson, writeYaml } from "../../utils/config-file.js";
 import { LeftAlone, setQuiet, writeUserFile } from "../../utils/user-file.js";
 import { injectInstructionFile, injectAiderNote, retireInstructionFile } from "./instruction-block.js";
 import { KNOWN_SKILL_NAMES } from "../skill/registry.js";
@@ -33,7 +33,6 @@ import {
   type FileArtifact,
   type RuleKind,
 } from "./install-files.js";
-import yaml from "js-yaml";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -985,7 +984,6 @@ function installOpenCodeMcp(root: string, out: InitOutput): boolean {
 function installAiderRead(root: string, out: InitOutput): boolean {
   const rafterMdPath = path.join(root, "RAFTER.md");
   const configPath = path.join(root, ".aider.conf.yml");
-  const RAFTER_READ_ENTRY = "RAFTER.md";
 
   // 1. Write RAFTER.md (idempotent — the marker block is replaced in place).
   injectInstructionFile(rafterMdPath);
@@ -994,54 +992,7 @@ function installAiderRead(root: string, out: InitOutput): boolean {
   injectAiderNote(rafterMdPath);
 
   // 2. Update .aider.conf.yml read: list.
-  let raw = "";
-  if (fs.existsSync(configPath)) {
-    raw = readConfigText(configPath);
-  }
-
-  // 2a. Strip the legacy mcp-server-command line(s). Match a contiguous block
-  // that may include the preceding `# Rafter security MCP server` comment.
-  raw = raw.replace(
-    /\n?#\s*Rafter security MCP server\s*\nmcp-server-command:\s*rafter\s+mcp\s+serve\s*\n?/g,
-    "\n",
-  );
-  raw = raw.replace(/^mcp-server-command:\s*rafter\s+mcp\s+serve\s*\n?/gm, "");
-
-  // 2b. Parse remaining YAML, normalize read:.
-  let parsed: Record<string, any> = {};
-  if (raw.trim().length > 0) {
-    try {
-      const loaded = yaml.load(raw);
-      if (loaded && typeof loaded === "object" && !Array.isArray(loaded)) {
-        parsed = loaded as Record<string, any>;
-      } else if (loaded !== null && loaded !== undefined) {
-        throw new UnusableConfig(configPath, "its YAML is not a mapping of keys to values");
-      }
-      if (![undefined, null].includes(parsed.read) && typeof parsed.read !== "string" && !Array.isArray(parsed.read)) {
-        throw new UnusableConfig(configPath, '"read" is not what rafter expects there');
-      }
-    } catch (e) {
-      if (e instanceof UnusableConfig) throw e;
-      const why = String((e as Error).message).replace(/\s+/g, " ");
-      throw new UnusableConfig(configPath, `it is not valid YAML (${why}); it needs ${RAFTER_READ_ENTRY} under read:`);
-    }
-  }
-
-  // Normalize `read:` to a string array.
-  let reads: string[] = [];
-  if (Array.isArray(parsed.read)) {
-    reads = parsed.read.map(String);
-  } else if (typeof parsed.read === "string") {
-    reads = [parsed.read];
-  }
-
-  if (!reads.includes(RAFTER_READ_ENTRY)) {
-    reads.push(RAFTER_READ_ENTRY);
-  }
-  parsed.read = reads;
-
-  // The text with the legacy lines taken out is what gets edited.
-  writeYaml(configPath, parsed, raw);
+  addAiderRead(configPath);
   out.info(fmt.success(`Installed Rafter read-only context to ${rafterMdPath} + ${configPath}`));
   return true;
 }
