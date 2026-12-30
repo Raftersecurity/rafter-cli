@@ -112,8 +112,9 @@ def _keep_copy(path: str | os.PathLike, content: bytes) -> Path:
     except OSError:
         copy.unlink(missing_ok=True)
         raise
-    ours = sorted(p for p in directory.iterdir() if _COPY_NAME.match(p.name) and not p.is_symlink())
-    for old in ours[:-KEEP]:
+    # The copy just made stays even when a clock set back makes it look the oldest.
+    others = sorted(p for p in directory.iterdir() if _COPY_NAME.match(p.name) and not p.is_symlink() and p != copy)
+    for old in others[:-(KEEP - 1)]:
         try:
             old.unlink()
         except OSError:
@@ -204,6 +205,8 @@ def remove_user_file(path: str | os.PathLike, *, copy: bool = True) -> None:
     path = Path(path)
     if not path.is_symlink() and not path.exists():
         return
+    if path.is_file() and not path.stat().st_mode & 0o222:
+        raise LeftAlone(f"Left {path} in place: it is read-only.", errno.EACCES)
     saved = None
     if copy and path.is_file():
         saved = keep_copy(path, _read(path, _target(path)) or b"")

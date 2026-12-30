@@ -45,7 +45,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `rafter run --skip-interactive` prints the scan ID on stdout, as `{"scan_id": "..."}` with `--format json`, also with `--quiet`. Stdout was empty, so the documented way to fetch the result later did not work. Both Node and Python.
 - Python: `rafter run` accepts any 2xx answer to a new scan, as Node does.
-- Before rafter changes or deletes a file of yours, it keeps a copy in `~/.rafter/backups/` (the last 10 per file) and says where. Both Node and Python.
+- Before rafter changes or deletes a file of yours, it keeps a copy in `~/.rafter/backups/` (the last 10 per file, always including the newest write) and says where. This includes a `.bak` file that `--force` replaces, and your global git config before `install-hook --global` sets `core.hooksPath`. Both Node and Python.
 - Changes to your files are written to a temporary file and renamed into place, keeping the file's mode and any symlink to it. Both Node and Python.
 - A file that cannot be read, is not UTF-8, holds a value of an unexpected type, is read-only, or is a symlink leading out of its project is left as it is and named. Both Node and Python.
 - `rafter agent init` exits 1 and names what is not installed when it left a config file as it was. Both Node and Python.

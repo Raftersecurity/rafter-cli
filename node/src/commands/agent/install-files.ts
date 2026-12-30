@@ -26,6 +26,7 @@ import { createRequire } from "module";
 import { fileURLToPath } from "url";
 import { fmt } from "../../utils/formatter.js";
 import { KNOWN_SKILL_NAMES, RETIRED_SKILL_NAMES, isRafterAuthoredSkillDir, removeRetiredSkills, setOwnershipCheck } from "../skill/registry.js";
+import { keepCopy, note } from "../../utils/user-file.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -179,6 +180,11 @@ export function manifestKey(root: string, dest: string): string {
   const rel = path.relative(root, dest);
   const key = rel.startsWith("..") || path.isAbsolute(rel) ? path.resolve(dest) : rel;
   return key.split(path.sep).join("/");
+}
+
+function keepBackupFile(file: string): void {
+  if (!fs.lstatSync(file, { throwIfNoEntry: false })?.isFile()) return;
+  note(`Replaced ${file}; the previous copy is ${keepCopy(file, fs.readFileSync(file))}`);
 }
 
 /**
@@ -373,6 +379,8 @@ export class InstallSession {
         break;
       case "replaced":
         // Moving the old file (or link) aside, not copying it, never reads or writes through a link.
+        // The one already there may be the only copy of an earlier edit.
+        keepBackupFile(a.dest + BACKUP_SUFFIX);
         fs.renameSync(a.dest, a.dest + BACKUP_SUFFIX);
         writeNoFollow(a.dest, a.content);
         this.record(a);

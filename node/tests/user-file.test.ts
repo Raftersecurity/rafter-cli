@@ -279,3 +279,34 @@ describe("the last of the review", () => {
     expect(copies(f)).toHaveLength(2);
   });
 });
+
+describe("what was in a file before rafter", () => {
+  const all = (r: ReturnType<typeof run>) => r.stdout + r.stderr;
+  const inHome = (name: string, content: string) => file(`home/${name}`, content);
+
+  it("keeps the copy just made when older ones are dated later", () => {
+    const f = file("f", "mine");
+    const dir = copiesDir(f);
+    fs.mkdirSync(dir, { recursive: true });
+    for (let i = 0; i < 10; i++) fs.writeFileSync(path.join(dir, `20990101T000000.${String(i).padStart(6, "0")}Z-111111`), "later");
+    writeUserFile(f, "new");
+    expect(copies(f).map(read)).toContain("mine");
+    expect(copies(f)).toHaveLength(10);
+  });
+
+  it("keeps the .bak that --force replaces", () => {
+    const skill = inHome(".openclaw/workspace/skills/rafter-security/SKILL.md", "current\n");
+    fs.writeFileSync(`${skill}.bak`, "older\n");
+    const r = run("init", "--with-openclaw", "--force");
+    expect(read(`${skill}.bak`), all(r)).toBe("current\n");
+    expect(copies(`${skill}.bak`).map(read)).toEqual(["older\n"]);
+  });
+
+  it.runIf(posix)("does not remove a read-only file", () => {
+    const text = '{"mcpServers":{"rafter":{"command":"rafter","args":["mcp","serve"]}}}\n';
+    const f = inHome(".mcp.json", text);
+    fs.chmodSync(f, 0o444);
+    const r = run("disable", "claude-code.mcp");
+    expect([r.status, r.stderr.includes("it is read-only"), fs.existsSync(f) && read(f)], all(r)).toEqual([1, true, text]);
+  });
+});

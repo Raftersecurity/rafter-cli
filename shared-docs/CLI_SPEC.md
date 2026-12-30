@@ -385,7 +385,7 @@ Each run reports one line per file with its outcome, except that unchanged files
 | `unchanged` | The file already holds the current content (counted, not listed) |
 | `updated` | The file held content rafter wrote (per the install manifest) or shipped in a published release; replaced |
 | `kept` | The file was modified locally or is not rafter's; left as is, new version written to `<file>.rafter-new` (stderr under `--quiet`) |
-| `replaced` | As `kept`, but `--force` was given; old file saved as `<file>.bak` (stderr under `--quiet`) |
+| `replaced` | As `kept`, but `--force` was given; old file saved as `<file>.bak` (stderr under `--quiet`). A `<file>.bak` already there is first copied to `~/.rafter/backups/` |
 | `reconciled` | A kept file whose `<file>.rafter-new` the user removed (keeping their version) or moved over it after merging; recorded, and reported once |
 
 When any file is kept, the run ends with one line naming how many and how to reconcile them: merge the local changes into `<file>.rafter-new`, move it over `<file>`, then run `rafter agent update` (`--local` for a project install), or delete `<file>.rafter-new` to keep the local version as is.
@@ -424,7 +424,7 @@ This covers the files above, git hooks, CI workflows, `policy export --output` a
 
 **Written whole.** New content goes to a temporary file in the same directory and is renamed over the file, so an interrupted or failed write leaves the old one. The file keeps its mode; a symlink stays and its target is written. YAML is edited by its lines, never dumped anew, so comments, anchors and order stay: rafter adds or removes its own lines, parses the result and writes it only when it holds the original data plus or minus rafter's entry. Otherwise (a flow-style `read:` or `mcp_servers:`, tabs, an anchor on that key) the file is left and the lines to add or remove are printed. `.rafter.yml`, which rafter also creates, is written anew by `suppress_finding` only when it holds no comment and no anchor.
 
-**Copied first.** Before a file's content changes, or it is deleted, the old content is copied to `~/.rafter/backups/<flattened path>-<hash>/<UTC time>-<random>` (directories mode 700, files mode 600). `original-path` in that directory holds the path the copies came from. The last 10 per file are kept. The run prints `Changed <file>; the previous copy is <copy>` to stderr, except under `--quiet`. Files rafter installed and you did not edit are not copied.
+**Copied first.** Before a file's content changes, or it is deleted, the old content is copied to `~/.rafter/backups/<flattened path>-<hash>/<UTC time>-<random>` (directories mode 700, files mode 600). `original-path` in that directory holds the path the copies came from. The last 10 per file are kept, always including the one just made, whatever the clock says. The run prints `Changed <file>; the previous copy is <copy>` to stderr, except under `--quiet`. Files rafter installed and you did not edit are not copied.
 
 **Going back.** There is no restore command. Find the directory for the file (`grep -r . ~/.rafter/backups/*/original-path`), then copy the version you want over it: `cp ~/.rafter/backups/<dir>/<time>-<random> <file>`.
 

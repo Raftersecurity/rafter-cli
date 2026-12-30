@@ -32,6 +32,7 @@ from typing import Literal
 from rich.console import Console
 
 from ..utils.formatter import fmt
+from ..utils.user_file import keep_copy, note
 from .skill import (
     KNOWN_SKILL_NAMES,
     RETIRED_SKILL_NAMES,
@@ -334,7 +335,11 @@ class InstallSession:
                 self._drop_stale_new_version(a)
         elif outcome == "replaced":
             # Moving the old file (or link) aside, not copying it, never reads or writes through a link.
-            os.replace(a.dest, Path(str(a.dest) + BACKUP_SUFFIX))
+            backup = Path(str(a.dest) + BACKUP_SUFFIX)
+            # The one already there may be the only copy of an earlier edit.
+            if backup.is_file() and not backup.is_symlink():
+                note(f"Replaced {backup}; the previous copy is {keep_copy(backup, backup.read_bytes())}")
+            os.replace(a.dest, backup)
             _write_no_follow(a.dest, a.content)
             self._record(a)
         elif outcome == "reconciled":

@@ -297,3 +297,57 @@ def test_under_sudo_the_files_keep_their_owner(home):
 def _agent(home, *args):
     env = {**os.environ, "HOME": str(home), "USERPROFILE": str(home), "RAFTER_DISABLE_AUTO_UPDATE": "1"}
     return subprocess.run([sys.executable, "-m", "rafter_cli", "agent", *args], capture_output=True, env=env, cwd=home)
+
+
+# ── what was in a file before rafter ────────────────────────────────
+
+
+def _said(r) -> str:
+    return (r.stdout + r.stderr).decode()
+
+
+def _put(home, name: str, content: str):
+    f = home / name
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_bytes(content.encode())
+    return f
+
+
+def test_the_copy_just_made_is_kept_when_older_ones_are_dated_later(tmp_path):
+    f = tmp_path / "f"
+    f.write_bytes(b"mine")
+    directory = user_file.copies_dir(os.path.realpath(f))
+    directory.mkdir(parents=True)
+    for i in range(10):
+        (directory / f"20990101T000000.{i:06d}Z-111111").write_bytes(b"later")
+    write_user_file(f, "new")
+    assert b"mine" in [c.read_bytes() for c in copies(f)] and len(copies(f)) == 10
+
+
+def test_force_keeps_the_bak_it_replaces(home):
+    skill = _put(home, ".openclaw/workspace/skills/rafter-security/SKILL.md", "current\n")
+    bak = _put(home, ".openclaw/workspace/skills/rafter-security/SKILL.md.bak", "older\n")
+    r = _agent(home, "init", "--with-openclaw", "--force")
+    assert bak.read_bytes() == b"current\n", _said(r)
+    assert [c.read_bytes() for c in copies(bak)] == [b"older\n"]
+
+
+@posix
+def test_a_read_only_file_is_not_removed(home):
+    text = '{"mcpServers":{"rafter":{"command":"rafter","args":["mcp","serve"]}}}\n'
+    f = _put(home, ".mcp.json", text)
+    f.chmod(0o444)
+    r = _agent(home, "disable", "claude-code.mcp")
+    assert r.returncode == 1 and b"it is read-only" in r.stderr, _said(r)
+    assert f.read_bytes() == text.encode()
+
+
+def test_an_edited_global_hook_is_kept_and_said(home, monkeypatch):
+    _git_env_is_the_test_home(monkeypatch)
+    assert _agent(home, "install-hook", "--global").returncode == 0
+    hook = home / ".rafter" / "git-hooks" / "pre-commit"
+    edited = hook.read_bytes() + b"# mine\n"
+    hook.write_bytes(edited)
+    r = _agent(home, "install-hook", "--global")
+    assert r.returncode == 0 and hook.read_bytes() == edited, _said(r)
+    assert b"changed by hand" in r.stdout
