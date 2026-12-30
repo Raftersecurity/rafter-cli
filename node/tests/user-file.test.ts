@@ -12,6 +12,9 @@ import { writeSuppression } from "../src/core/suppression-writer.js";
 
 const CLI = path.resolve(__dirname, "..", "dist", "index.js");
 const posix = process.platform !== "win32";
+// They move git's global config out of the test's home; GitHub's runners set the second.
+delete process.env.GIT_CONFIG_GLOBAL;
+delete process.env.XDG_CONFIG_HOME;
 let tmp: string;
 let home: string;
 let oldHome: string | undefined;
