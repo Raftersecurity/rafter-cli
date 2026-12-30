@@ -7,7 +7,11 @@ import path from "path";
 import { AddressInfo } from "net";
 import { claimScan, isStop, repoTarget, ScanClaim, siteTarget } from "../src/core/scan-limits.js";
 import { parseCooldown, parseMonthlyCap } from "../src/core/scan-limit-values.js";
+import { passScanLimits } from "../src/commands/backend/limit-gate.js";
+import { askYesNo } from "../src/utils/prompt.js";
 import { CommandInterceptor } from "../src/core/command-interceptor.js";
+
+vi.mock("../src/utils/prompt.js", () => ({ askYesNo: vi.fn() }));
 
 /**
  * Limits on remote scans. The tables are shared with
@@ -198,27 +202,24 @@ describe("the CLI", () => {
     expect(scans()[1].commit).toBeNull();
   });
 
-  // `script` gives the CLI a terminal; its options differ on macOS.
-  it.skipIf(process.platform !== "linux")("asks a person at a terminal", async () => {
+  it("asks a person at a terminal", async () => {
     configure({ requireApproval: true });
-    const answer = (text: string) => new Promise<number | null>((resolve) => {
-      const child = spawn("script", ["-qec", `node ${CLI} ${RUN.join(" ")}`, "/dev/null"], {
-        cwd: path.join(home, "repo"),
-        env: { ...process.env, HOME: home, RAFTER_API_URL: url, RAFTER_API_KEY: "k", RAFTER_DISABLE_AUTO_UPDATE: "1" },
-      });
-      let shown = "";
-      child.stdout.on("data", (d) => {
-        if (shown.includes("[y/N]")) return;
-        shown += d;
-        if (shown.includes("Start this scan anyway? [y/N]")) child.stdin.write(`${text}\n`);
-      });
-      child.on("close", resolve);
-    });
-    expect(await answer("n")).toBe(7);
-    expect(await answer("")).toBe(7);
-    expect(api.posts).toEqual([]);
-    expect(await answer("y")).toBe(0);
-    expect(api.posts).toHaveLength(1);
+    const isTTY = process.stdin.isTTY;
+    process.stdin.isTTY = true;
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.spyOn(process, "exit").mockImplementation((code) => { throw new Error(`exit ${code}`); });
+    const pass = () => passScanLimits({ kind: "code", target: "github:o/r", name: "o/r", command: "rafter run" }, "k", {});
+    try {
+      vi.mocked(askYesNo).mockResolvedValueOnce(false);
+      await expect(pass()).rejects.toThrow("exit 7");
+      expect(fs.existsSync(state())).toBe(false);
+      vi.mocked(askYesNo).mockResolvedValueOnce(true);
+      expect(await pass()).toBeInstanceOf(ScanClaim);
+      expect(scans()).toMatchObject([{ override: { limits: ["require_approval"], reason: "confirmed at a terminal" } }]);
+    } finally {
+      process.stdin.isTTY = isTTY;
+      vi.restoreAllMocks();
+    }
   });
 });
 
