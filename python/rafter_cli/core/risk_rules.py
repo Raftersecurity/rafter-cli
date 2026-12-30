@@ -1033,14 +1033,14 @@ _PACKAGE_RUNNERS = {"npx", "bunx", "pnpx", "dlx", "npm", "pnpm", "yarn", "bun"}
 _RAFTER_PACKAGE = re.compile(r"^(?:@rafter-security/cli|rafter-cli|rafter)(?:@[\w.^~*-]+)?$")
 
 # The installed package's entry script, run as `node <path>`.
-_RAFTER_SCRIPT = re.compile(r"(?:^|/)(?:@rafter-security/cli|rafter-cli/node)/dist/index\.js$")
-_DASH_M_RAFTER = re.compile(r"^-[a-z]*mrafter_cli$")
+_RAFTER_SCRIPT = re.compile(r"(?:^|/)(?:(?:@rafter-security/cli|rafter-cli/node)/dist/index\.js|rafter_cli/__main__\.py)$")
+_DASH_M_RAFTER = re.compile(r"^-[a-z]*mrafter_cli(?:\.__main__)?$")
 _DASH_M = re.compile(r"^-[a-z]*m$")
 
 # Config keys that gate the hook. A namespace, not a leaf — see hook_control.
 # Both spellings: this CLI stores and reads snake_case. A key the shell computes
 # cannot be read here, so it counts as protected.
-_PROTECTED_CONFIG_KEY = re.compile(r"^(?:agent\.)?(?:hooks|command[-_]?policy)\b|^agent(?:\.risk[-_]?level)?$|[$`]")
+_PROTECTED_CONFIG_KEY = re.compile(r"^(?:agent\.)?(?:hooks|command[-_]?policy)\b|^agent(?:\.risk[-_]?level)?$|^(?:agent\.)?scan(?:\.(?:cooldown|monthly_?cap|(?:plus_?)?requires?_?approval))?$|[$`]")
 
 
 def _rafter_exec_runs_operand(pieces: list[_Piece], exec_idx: int) -> bool:
@@ -1100,11 +1100,12 @@ def _is_rafter_module_or_script(words: list[_Piece], i: int) -> bool:
     text = words[i].text.lower()
     if _RAFTER_SCRIPT.search(text) or _DASH_M_RAFTER.match(text):
         return True
-    return text == "rafter_cli" and i > 0 and bool(_DASH_M.match(words[i - 1].text.lower()))
+    return text in ("rafter_cli", "rafter_cli.__main__") and i > 0 and bool(_DASH_M.match(words[i - 1].text.lower()))
 
 
-def _statement_disarms_rafter(words: list[_Piece]) -> bool:
-    """True if this statement's argv reconfigures or removes a rafter control.
+def _statement_calls_rafter(words: list[_Piece], test, script=None) -> bool:
+    """True if ``test`` holds for the words after some rafter invocation in this
+    statement.
 
     The rafter invocation is looked for at ANY position, not just as the
     statement's own exec: a shell carrying a command string puts it in the
@@ -1118,7 +1119,7 @@ def _statement_disarms_rafter(words: list[_Piece]) -> bool:
         if words[j].quoted:
             continue
         k = j
-        exec_ = _exec_name(words[k].text)
+        exec_ = _exec_name(words[k].text.lstrip("("))  # `(rafter …)` runs in a subshell
         k += 1
 
         if exec_ in _PACKAGE_RUNNERS:
@@ -1128,24 +1129,69 @@ def _statement_disarms_rafter(words: list[_Piece]) -> bool:
                 continue
             k += 1
             exec_ = "rafter"
-        if exec_ not in _RAFTER_EXECS and not _is_rafter_module_or_script(words, j):
+        if (
+            exec_ not in _RAFTER_EXECS
+            and not _is_rafter_module_or_script(words, j)
+            and not (script and script.search(words[j].text))
+        ):
             continue
-
-        help_ = any(w.text in ("--help", "-h") for w in words[k:])
-        args = [w.text.lower() for w in words[k:] if not w.text.startswith("-")]
-        for n in range(len(args) - 1):
-            if args[n] == "config" and args[n + 1] == "set":
-                key = args[n + 2] if n + 2 < len(args) else None
-                # No key here means another command supplies it (`… | xargs rafter …`).
-                if _PROTECTED_CONFIG_KEY.search(key) if key else not help_:
-                    return True
-            if args[n] == "agent" and args[n + 1] == "disable":
-                return True
+        if test([w.text for w in words[k:]]):
+            return True
     return False
 
 
-def _disarms_rafter(command: str, depth: int = 0) -> bool:
-    """True if any statement (or command substitution) disarms rafter."""
+def _disarms(words: list[str]) -> bool:
+    """Does this rafter call reconfigure or remove a rafter security control?"""
+    help_ = any(w in ("--help", "-h") for w in words)
+    args = [w.lower() for w in words if not w.startswith("-")]
+    for n in range(len(args) - 1):
+        if args[n] == "config" and args[n + 1] == "set":
+            key = args[n + 2] if n + 2 < len(args) else None
+            # No key here means another command supplies it (`… | xargs rafter …`).
+            if _PROTECTED_CONFIG_KEY.search(key) if key else not help_:
+                return True
+        if args[n] == "agent" and args[n + 1] == "disable":
+            return True
+    return False
+
+
+def _starts_scan(words: list[str]) -> bool:
+    """Does this rafter call start a scan, or serve the MCP tools that do? A word
+    the shell fills in may."""
+    return "--help" not in words and any(
+        w.lower() in ("run", "scan", "sites", "mcp") or "$" in w or "`" in w for w in words
+    )
+
+
+#: Any build of the CLI, for a command that already names ``--override-limit``.
+_ANY_BUILD = re.compile(r"(?:^|/)dist/index\.js$")
+
+
+#: ``python -m rafter_cli …``. Sanitizing takes the word after ``-m`` for a message,
+#: so this is read from the command itself.
+_PYTHON_MODULE = re.compile(
+    r"""(?:python[\w.]*|\$\{?\w+\}?)["']?\s[^;&|\n]{0,200}?-[a-z]*m\s*["']?rafter_cli\b""", re.I | re.A
+)
+
+
+def _overrides_scan_limit(command: str) -> bool:
+    """Does the command start a scan past a limit the user set? Whether a person
+    allowed that is theirs to say, so it needs approval.
+
+    The flag may reach rafter through a variable, a pipe or xargs, so it counts
+    wherever it stands. The rafter call is looked for where text that is only
+    data (a commit message, a heredoc for a file) is already gone.
+    """
+    views = [command, *normalized_views(command)]
+    if not any(re.search(r"--override-limit|override_limit", re.sub(r"[\"'\\]", "", v)) for v in views):
+        return False
+    return any(_PYTHON_MODULE.search(v) for v in views) or any(
+        _calls_rafter(v, _starts_scan, _ANY_BUILD) for v in _match_variants(command)
+    )
+
+
+def _calls_rafter(command: str, test, script=None, depth: int = 0) -> bool:
+    """True if ``test`` holds for a rafter call in any statement or command substitution."""
     if depth > _MAX_SANITIZE_DEPTH:
         return False
     pieces, _ = _tokenize(command)
@@ -1159,10 +1205,10 @@ def _disarms_rafter(command: str, depth: int = 0) -> bool:
             continue
         stmt.append(p)
         for sub in (p.substs or []):
-            if _disarms_rafter(sub, depth + 1):
+            if _calls_rafter(sub, test, script, depth + 1):
                 return True
     statements.append(stmt)
-    return any(_statement_disarms_rafter(st) for st in statements)
+    return any(_statement_calls_rafter(st, test, script) for st in statements)
 
 
 def modifies_rafter_security_config(command: str) -> bool:
@@ -1172,15 +1218,15 @@ def modifies_rafter_security_config(command: str) -> bool:
     OUTPUT of something else, whose own exec is `echo` and which a walk over
     the raw argv therefore reads, correctly, as a print.
     """
-    if _disarms_rafter(command):
+    if _calls_rafter(command, _disarms):
         return True
     if _writes_rafter_dir(command):
         return True
     for normalized in normalized_views(command):
-        if normalized != command and _disarms_rafter(normalized):
+        if normalized != command and _calls_rafter(normalized, _disarms):
             return True
     sanitized = sanitize_command_for_matching(command)
-    return sanitized != command and _disarms_rafter(sanitized)
+    return sanitized != command and _calls_rafter(sanitized, _disarms)
 
 
 def _writes_rafter_dir(command: str) -> bool:
@@ -2245,7 +2291,7 @@ def assess_command_risk(command: str) -> str:
     # approval. Checked AFTER critical so `echo 'rm -rf /' | sh` -- where the
     # payload IS readable and matches -- keeps its hard block rather than being
     # softened to approval.
-    if shell_program_from_stream(command) or evasion_construct_risk(command):
+    if shell_program_from_stream(command) or evasion_construct_risk(command) or _overrides_scan_limit(command):
         return "high"
     # The find-as-rm views count here too, so `find ~ -delete` rates like
     # `rm -rf ~` (sable-e7ju); they hold only critical and home roots.
@@ -2258,6 +2304,10 @@ def assess_command_risk(command: str) -> str:
     return "low"
 
 
+#: Shown to the person who is asked.
+SCAN_LIMIT_RULE = "builtin: --override-limit starts a scan past a limit you set; allow it only if you want this scan"
+
+
 def match_high_reason(command: str) -> str | None:
     """Why assess_command_risk() rated a command high, named for a person, or
     None. Mirrors its checks in order; call it only once a command rates high."""
@@ -2266,6 +2316,8 @@ def match_high_reason(command: str) -> str | None:
     evasion = evasion_construct(command)
     if evasion:
         return evasion
+    if _overrides_scan_limit(command):
+        return SCAN_LIMIT_RULE
     variants = _critical_variants(_match_variants(command))
     for p in HIGH_PATTERNS:
         if any(re.search(p, v, re.IGNORECASE) for v in variants):

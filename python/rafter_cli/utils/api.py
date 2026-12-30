@@ -53,6 +53,9 @@ EXIT_INSUFFICIENT_SCOPE = 4
 # sable-9ddf — a paid Plus scan was refused because approval is required and no
 # explicit confirmation (--yes / RAFTER_CONFIRM=1 / interactive yes) was given.
 EXIT_CONFIRMATION_REQUIRED = 5
+#: A remote scan was not started because of ``scan.cooldown``, ``scan.monthly_cap``
+#: or ``scan.require_approval``.
+EXIT_SCAN_LIMIT = 7
 
 
 def handle_403(resp: "requests.Response") -> int:

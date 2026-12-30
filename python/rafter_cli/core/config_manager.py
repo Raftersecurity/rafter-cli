@@ -16,6 +16,7 @@ from .config_schema import (
     get_default_config,
     get_rafter_dir,
 )
+from .scan_limits import tighten_scan_limits
 from .warn_once import reading_file, warn_once
 
 # Config keys whose leaf name names a bearer credential — their values must be
@@ -294,6 +295,7 @@ class ConfigManager:
             # globally.
             if scan.get("plus_requires_approval") is True:
                 config.agent.scan.plus_requires_approval = True
+            tighten_scan_limits(config.agent.scan, scan)
 
         if policy.get("ignore"):
             from .config_schema import ScanIgnoreRule
@@ -394,6 +396,9 @@ class ConfigManager:
                 ignore=cls._parse_ignore_rules(scan_raw.get("ignore")),
                 auto_update_betterleaks=scan_raw.get("auto_update_betterleaks") is not False,
                 plus_requires_approval=scan_raw.get("plus_requires_approval") is True,
+                cooldown=scan_raw.get("cooldown"),
+                monthly_cap=scan_raw.get("monthly_cap"),
+                require_approval=scan_raw.get("require_approval") is True,
             ),
             hooks=section(HooksConfig, "hooks"),
             components=agent_raw.get("components") or {},

@@ -4,6 +4,7 @@ import crypto from "crypto";
 import { execSync } from "child_process";
 import yaml from "js-yaml";
 import { camelAliases, unknownKeyWarnings } from "./policy-keys.js";
+import { COOLDOWN_EXPECTED, limitAsWritten, MONTHLY_CAP_EXPECTED, parseCooldown, parseMonthlyCap } from "./scan-limit-values.js";
 import { readingFile, warnOnce } from "./warn-once.js";
 
 export interface PolicyCustomPattern {
@@ -46,6 +47,9 @@ export interface PolicyFile {
     customPatterns?: PolicyCustomPattern[];
     autoUpdateBetterleaks?: boolean;
     plusRequiresApproval?: boolean;
+    cooldown?: string | false;
+    monthlyCap?: number | "off" | false;
+    requireApproval?: boolean;
   };
   ignore?: PolicyIgnoreRule[];
   audit?: {
@@ -125,18 +129,39 @@ export function loadPolicy(baseDir?: string): PolicyFile | null {
   const policyPath = findPolicyFile(baseDir ?? process.cwd());
   if (!policyPath) return null;
 
+  let content = "";
   try {
-    const content = fs.readFileSync(policyPath, "utf-8");
+    content = fs.readFileSync(policyPath, "utf-8");
     readingFile(policyPath, content);
     const loaded = yaml.load(content) as Record<string, any>;
     if (!isPlainObject(loaded)) return null;
     if (unknownKeysReported) unknownKeyWarnings(loaded).forEach(warnOnce);
     const parsed = normalizeKeySpelling(loaded);
+    if (isPlainObject(parsed.scan)) {
+      try {
+        parsed.scan = { ...parsed.scan, ...limitsAsWritten(content) };
+      } catch { /* a tag that only the full parser knows: its value stands */ }
+    }
     return validatePolicy(mapPolicy(parsed), parsed);
   } catch (e: any) {
     warnOnce(`Warning: Failed to parse policy file ${policyPath}: ${e.message}`);
+    // A key given twice stops this parser and not Python's. That must not switch off a scan limit.
+    try {
+      const scan = limitsAsWritten(content);
+      if (Object.keys(scan).length > 0) return validatePolicy(mapPolicy({ scan }), { scan });
+    } catch { /* not YAML at all */ }
     return null;
   }
+}
+
+/** The scan limits as the text of the file gives them; of a key given twice, the last. */
+function limitsAsWritten(content: string): Record<string, unknown> {
+  const loaded = yaml.load(content, { schema: yaml.FAILSAFE_SCHEMA, json: true });
+  const scan = isPlainObject(loaded) ? normalizeKeySpelling(loaded).scan : undefined;
+  if (!isPlainObject(scan)) return {};
+  return Object.fromEntries(["cooldown", "monthly_cap", "require_approval"]
+    .filter((key) => Object.prototype.hasOwnProperty.call(scan, key))
+    .map((key) => [key, limitAsWritten(key, scan[key])]));
 }
 
 const isPlainObject = (v: unknown): v is Record<string, any> =>
@@ -213,6 +238,9 @@ function mapPolicy(raw: Record<string, any>): PolicyFile {
     if (typeof raw.scan.plus_requires_approval === "boolean") {
       policy.scan.plusRequiresApproval = raw.scan.plus_requires_approval;
     }
+    if (parseCooldown(raw.scan.cooldown) !== undefined) policy.scan.cooldown = raw.scan.cooldown;
+    if (parseMonthlyCap(raw.scan.monthly_cap) !== undefined) policy.scan.monthlyCap = raw.scan.monthly_cap;
+    if (typeof raw.scan.require_approval === "boolean") policy.scan.requireApproval = raw.scan.require_approval;
   }
 
   // sable-c1c — backend flat-shape compat. rafter-backend reads
@@ -419,6 +447,18 @@ function validatePolicy(policy: PolicyFile, raw: Record<string, any>): PolicyFil
         raw.scan.plus_requires_approval !== undefined &&
         typeof raw.scan.plus_requires_approval !== "boolean") {
       warnOnce(`Warning: "scan.plus_requires_approval" must be a boolean — ignoring.`);
+    }
+    if (isPlainObject(raw.scan)) {
+      const { cooldown, monthly_cap: cap, require_approval: approval } = raw.scan;
+      if (cooldown !== undefined && parseCooldown(cooldown) === undefined) {
+        warnOnce(`Warning: "scan.cooldown" must be ${COOLDOWN_EXPECTED} — ignoring.`);
+      }
+      if (cap !== undefined && parseMonthlyCap(cap) === undefined) {
+        warnOnce(`Warning: "scan.monthly_cap" must be ${MONTHLY_CAP_EXPECTED} — ignoring.`);
+      }
+      if (approval !== undefined && typeof approval !== "boolean") {
+        warnOnce(`Warning: "scan.require_approval" must be a boolean — ignoring.`);
+      }
     }
   }
 

@@ -292,11 +292,16 @@ export class AuditLogger {
     }
   }
 
-  private writeEntry(entry: Omit<AuditLogEntry, "timestamp" | "sessionId">): void {
+  /** Log an event that must not happen unrecorded, whatever `logAllActions` says. Throws when it cannot. */
+  logRequired(entry: Omit<AuditLogEntry, "timestamp" | "sessionId">): void {
+    this.writeEntry(entry, true);
+  }
+
+  private writeEntry(entry: Omit<AuditLogEntry, "timestamp" | "sessionId">, required = false): void {
     const config = this.configManager.load();
 
     // Check if logging is enabled
-    if (!config.agent?.audit.logAllActions) {
+    if (!required && !config.agent?.audit.logAllActions) {
       return;
     }
 

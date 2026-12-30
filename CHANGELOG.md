@@ -15,8 +15,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `rafter secrets --range` finds more than before: keys added and removed again inside the range, and keys in commit and tag messages. A CI job that uses it can fail where it passed.
 - `rafter agent init` exits 1 when it left a config file as it was. It used to exit 0.
 
+### Added
+
+- Limits on remote scans, all off by default: `scan.cooldown` (least time between two scans of a repository, such as `24h` or `7d`), `scan.monthly_cap` (at most this many scans a month) and `scan.require_approval` (every scan needs a person's yes). Set them with `rafter agent config set scan.cooldown 24h` or in `.rafter.yml`; the stricter value counts. They cover `rafter run`, `rafter scan`, `rafter sites create`, `rafter sites scan` and the MCP site tools. A scan that a limit stops is not requested; the command exits 7 and names the limit, when the next scan is allowed and how to read the last result. See "Limits on remote scans" in `shared-docs/CLI_SPEC.md`. Both Node and Python.
+- `--override-limit "<who allowed it and why>"` starts one scan past the limits, for use with a person's permission. It prints a warning, and the scan starts only once the override is in the audit log. With the rafter hook installed, an agent's command with this flag needs approval: Claude Code asks you first. At a terminal, rafter asks instead. When a limit is set, `rafter usage` shows how many scans passed one this month. Both Node and Python.
+- GitHub Action (`github-action/`): `scan.monthly_cap` and `scan.require_approval` in a checked-out `.rafter.yml` count there too, and the new `override-limit` input starts the scan anyway.
+
 ### Changed
 
+- `rafter agent config set` on `scan.plus_requires_approval` is blocked for agents, like the settings for the hooks and the command policy. Both Node and Python.
 - `rafter agent install-hook` stores how to start rafter in the git hooks, so they also work where git runs with a short `PATH`. The hooks now say why they block: a secret, a scan that did not finish, or a rafter that could not start. A stored rafter that starts and then fails blocks the commit. Both Node and Python.
 - `rafter agent install-hook` works from a linked worktree, and says so when `core.hooksPath` keeps the hook from running, or when the hook will not run the stored Node or Python because others can change the file. Both Node and Python.
 - `rafter secrets --range` scans the lines each commit in the range adds, not the difference between its two ends, and names the commit in each finding (`commit` in JSON). New `--range-exclude` leaves out commits reachable from a revision or ref prefix. `--diff` is unchanged. Commits a remote's default branch already has are left out, apart from what differs between the two ends, and the output says how many. In a shallow clone, where the result cannot be exact, it warns and says to fetch the full history. Both Node and Python.

@@ -4,6 +4,7 @@ import { RafterConfig } from "./config-schema.js";
 import { getDefaultConfig, getConfigPath, getRafterDir, CONFIG_VERSION } from "./config-defaults.js";
 import { hasTopLevelPlusApproval, readConfigFile, setInConfigFile } from "./config-keys.js";
 import { loadPolicy, findPolicyFile } from "./policy-loader.js";
+import { tightenScanLimits } from "./scan-limit-values.js";
 import { readingFile, warnOnce } from "./warn-once.js";
 import { LeftAlone, writeUserFile } from "../utils/user-file.js";
 
@@ -290,6 +291,7 @@ export class ConfigManager {
       if (policy.scan.plusRequiresApproval === true) {
         config.agent.scan.plusRequiresApproval = true;
       }
+      tightenScanLimits(config.agent.scan, policy.scan);
     }
 
     // Ignore rules — top-level policy key, applied per finding at scan time.

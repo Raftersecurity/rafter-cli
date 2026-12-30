@@ -54,6 +54,9 @@ jobs:
       - name: Run action.yml defaults / drift check
         run: bash github-action/tests/test-action-yml-defaults.sh
 
+      - name: Scan limits of .rafter.yml
+        run: bash github-action/tests/test-scan-limits.sh
+
   test-action-outcomes:
     name: "Outcomes: unscannable, failed and partial runs say so"
     runs-on: ubuntu-latest
