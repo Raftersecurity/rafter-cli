@@ -1,6 +1,7 @@
 """Every MCP tool reads or refuses an argument as the Node server does."""
 import asyncio
 import json
+import time
 from pathlib import Path
 
 from mcp.server.fastmcp.exceptions import ToolError
@@ -43,9 +44,17 @@ def test_values_are_read_in_every_form_that_clients_send():
     assert json.dumps(read) == json.dumps([c["read"] for c in CASES["values"]])
 
 
-def test_times_are_read_in_every_form_that_clients_send():
+def test_times_are_read_in_every_form_that_clients_send(monkeypatch):
     def iso(text):
-        time = parse_timestamp(text)
-        return time and time.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+        read = parse_timestamp(text)
+        return read and read.isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
-    assert [{"text": c["text"], "time": iso(c["text"])} for c in CASES["times"]] == CASES["times"]
+    # A time without a zone is UTC, which only a machine in another zone can show.
+    monkeypatch.setenv("TZ", "Asia/Kolkata")
+    tzset = getattr(time, "tzset", lambda: None)  # not on Windows
+    tzset()
+    try:
+        assert [{"text": c["text"], "time": iso(c["text"])} for c in CASES["times"]] == CASES["times"]
+    finally:
+        monkeypatch.undo()
+        tzset()

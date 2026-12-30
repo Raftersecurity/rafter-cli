@@ -3,7 +3,7 @@ import { spawnSync } from "child_process";
 import fs from "fs";
 import os from "os";
 import path from "path";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { checkArguments, parseTimestamp } from "../src/commands/mcp/arguments.js";
 
 const CLI = path.resolve(import.meta.dirname, "../dist/index.js");
@@ -48,6 +48,12 @@ it("reads values in every form that clients send", () => {
 });
 
 it("reads times in every form that clients send", () => {
-  const read = CASES.times.map(({ text }) => ({ text, time: parseTimestamp(text)?.toISOString() ?? null }));
-  expect(read).toEqual(CASES.times);
+  // A time without a zone is UTC, which only a machine in another zone can show.
+  vi.stubEnv("TZ", "Asia/Kolkata");
+  try {
+    const read = CASES.times.map(({ text }) => ({ text, time: parseTimestamp(text)?.toISOString() ?? null }));
+    expect(read).toEqual(CASES.times);
+  } finally {
+    vi.unstubAllEnvs();
+  }
 });

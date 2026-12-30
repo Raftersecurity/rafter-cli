@@ -1371,7 +1371,7 @@ The block is absent when nothing was suppressed.
 **`read_audit_log` inputs:**
 - `limit` (optional, number) — max entries to return (default: 20)
 - `event_type` (optional, string) — filter by event type (e.g. `command_intercepted`, `secret_detected`)
-- `since` (optional, ISO 8601 string) — only return entries after this timestamp; an RFC 2822 date and milliseconds since 1970 work too
+- `since` (optional, ISO 8601 string) — only return entries after this timestamp; an RFC 2822 date and milliseconds since 1970 work too. A time without a zone is UTC
 
 **`get_config` inputs:**
 - `key` (optional, string) — dot-path config key (e.g. `agent.commandPolicy`); omit for full config

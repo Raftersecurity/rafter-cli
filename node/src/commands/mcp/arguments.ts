@@ -92,9 +92,13 @@ const READERS: Record<string, (value: unknown) => unknown> = {
 const ISO =
   /^(\d{4})(?:-?(\d{2})-?(\d{2})|-?W(\d{2})(?:-?([1-7]))?)(?:[^\d+-](\d{2})(?::?(\d{2})(?::?(\d{2})(?:[.,](\d+))?)?)?(Z|[+-]\d{2}(?::?\d{2})?)?)?$/i;
 
+// The zone names and offsets that Date reads.
+const ZONE = /\b(?:GMT|UTC?|[ECMP][SD]T)(?![a-z])|\d\s*Z\b|(?:\s|:\d\d(?:\.\d+)?)[+-]\d/i;
+
 /**
  * The time a `since` argument names, or null: ISO 8601 in its extended, basic
  * and week forms, milliseconds since 1970, and what Date reads, such as RFC 2822.
+ * Without a zone it is UTC.
  */
 export function parseTimestamp(text: string): Date | null {
   text = text.trim();
@@ -102,7 +106,9 @@ export function parseTimestamp(text: string): Date | null {
   const m = ISO.exec(text);
   if (!m) {
     // Date reads a lone number as a month or a year of its own choice.
-    const date = /^[+-]?[\d.]+$/.test(text) && !/^\d{4}$/.test(text) ? new Date(NaN) : new Date(text);
+    if (/^[+-]?[\d.]+$/.test(text) && !/^\d{4}$/.test(text)) return null;
+    // Date takes a time without a zone as local, and an added UTC overrides a given one.
+    const date = new Date(ZONE.test(text) ? text : `${text} UTC`);
     return Number.isNaN(date.getTime()) ? null : date;
   }
   const [, year, month, day, week, weekday = "1", hour, minute = "00", second = "00", fraction = "", offset = ""] = m;
@@ -120,7 +126,7 @@ export function parseTimestamp(text: string): Date | null {
     if (Number.isNaN(date.getTime()) || date.getUTCDate() !== Number(day)) return null;
   }
   if (hour === undefined) return date;
-  const zone = /^[+-]/.test(offset) ? `${offset.slice(0, 3)}:${offset.slice(3).replace(":", "") || "00"}` : offset.toUpperCase();
+  const zone = /^[+-]/.test(offset) ? `${offset.slice(0, 3)}:${offset.slice(3).replace(":", "") || "00"}` : "Z";
   const time = new Date(`${date.toISOString().slice(0, 10)}T${hour}:${minute}:${second}.${fraction.slice(0, 3).padEnd(3, "0")}${zone}`);
   return Number.isNaN(time.getTime()) ? null : time;
 }
