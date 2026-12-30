@@ -30,6 +30,7 @@ vi.mock("../src/core/config-manager.js", () => ({
 }));
 
 vi.mock("../src/core/policy-loader.js", () => ({
+  findPolicyFile: () => null,
   loadPolicy: () =>
     state.policyFlag === undefined
       ? null
