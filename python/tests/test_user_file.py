@@ -342,6 +342,36 @@ def test_a_read_only_file_is_not_removed(home):
     assert f.read_bytes() == text.encode()
 
 
+def _git_env_is_the_test_home(monkeypatch):
+    for name in ("GIT_CONFIG_GLOBAL", "XDG_CONFIG_HOME"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+
+
+@pytest.mark.parametrize("name", [".gitconfig", ".config/git/config"])
+def test_the_git_config_is_copied_before_hooks_path_is_first_set(home, monkeypatch, name):
+    _git_env_is_the_test_home(monkeypatch)
+    old = "[user]\n\tname = Review\n"
+    f = _put(home, name, old)
+    r = _agent(home, "install-hook", "--global")
+    assert r.returncode == 0, _said(r)
+    [copy] = copies(f)
+    assert copy.read_bytes() == old.encode() and str(copy).encode() in r.stderr
+    assert b"hooksPath" in f.read_bytes()
+    _agent(home, "install-hook", "--global")
+    assert len(copies(f)) == 1
+
+
+@posix
+def test_a_read_only_git_config_is_left(home, monkeypatch):
+    _git_env_is_the_test_home(monkeypatch)
+    f = _put(home, ".gitconfig", "[user]\n\tname = Review\n")
+    f.chmod(0o444)
+    r = _agent(home, "install-hook", "--global")
+    assert r.returncode == 1 and b"it is read-only" in r.stderr, _said(r)
+    assert b"hooksPath" not in f.read_bytes()
+
+
 def test_an_edited_global_hook_is_kept_and_said(home, monkeypatch):
     _git_env_is_the_test_home(monkeypatch)
     assert _agent(home, "install-hook", "--global").returncode == 0

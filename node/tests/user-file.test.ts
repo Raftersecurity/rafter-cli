@@ -309,4 +309,33 @@ describe("what was in a file before rafter", () => {
     const r = run("disable", "claude-code.mcp");
     expect([r.status, r.stderr.includes("it is read-only"), fs.existsSync(f) && read(f)], all(r)).toEqual([1, true, text]);
   });
+
+  it.each([".gitconfig", ".config/git/config"])("copies %s before setting core.hooksPath for the first time", (name) => {
+    const old = "[user]\n\tname = Review\n";
+    const f = inHome(name, old);
+    const r = run("install-hook", "--global");
+    expect(r.status, all(r)).toBe(0);
+    expect(copies(f).map(read)).toEqual([old]);
+    expect(r.stderr).toContain(copies(f)[0]);
+    expect(read(f)).toContain("hooksPath");
+    run("install-hook", "--global");
+    expect(copies(f)).toHaveLength(1);
+  });
+
+  it.runIf(posix)("leaves a read-only git config", () => {
+    const f = inHome(".gitconfig", "[user]\n\tname = Review\n");
+    fs.chmodSync(f, 0o444);
+    const r = run("install-hook", "--global");
+    expect([r.status, r.stderr.includes("it is read-only"), read(f).includes("hooksPath")], all(r)).toEqual([1, true, false]);
+  });
+
+  it("keeps an edited global hook and says so", () => {
+    expect(run("install-hook", "--global").status).toBe(0);
+    const hook = path.join(home, ".rafter", "git-hooks", "pre-commit");
+    const edited = `${read(hook)}# mine\n`;
+    fs.writeFileSync(hook, edited);
+    const r = run("install-hook", "--global");
+    expect([r.status, read(hook)], all(r)).toEqual([0, edited]);
+    expect(r.stdout).toContain("changed by hand");
+  });
 });

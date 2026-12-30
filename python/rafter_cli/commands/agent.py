@@ -3375,6 +3375,58 @@ def _warn_if_hooks_path_elsewhere(hooks_dir: Path, hook_name: str) -> None:
     print(f"   Add this line to {where}: {command}", file=sys.stderr)
 
 
+def _place_hook(hook_path: Path, hook_name: str, paths: dict[str, str], quiet: bool) -> bool:
+    """Put rafter's hook at ``hook_path``. False when a rafter hook was there:
+    one nobody edited is brought up to date, an edited one is kept and said."""
+    template = _get_hook_template(hook_name)
+    hook_content = _render_hook(template, paths)
+
+    if not hook_path.exists():
+        _write_hook(hook_path, hook_content)
+        return True
+
+    existing = hook_path.read_bytes().decode("utf-8", errors="replace")
+    marker = f"Rafter Security Pre-{'Push' if hook_name == 'pre-push' else 'Commit'} Hook"
+    if marker not in existing:
+        import time
+        backup_path = hook_path.with_name(f"{hook_name}.backup-{int(time.time() * 1000)}")
+        hook_path.rename(backup_path)
+        if not quiet:
+            rprint(fmt.info(f"Backed up existing hook to: {backup_path.name}"))
+        try:
+            _write_hook(hook_path, hook_content)
+        except (LeftAlone, OSError):
+            backup_path.rename(hook_path)
+            raise
+        return True
+
+    unmodified = _is_unmodified_hook(existing, template, hook_name)
+    if unmodified and existing != hook_content:
+        import time
+
+        # The stored paths may have been set by hand, so they are not lost.
+        def stored(text: str) -> list[str]:
+            return [m[0] for m in _STORED_PATH.finditer(text.replace("\r\n", "\n")) if not m[0].endswith("=")]
+
+        backup = None
+        if stored(existing) and stored(existing) != stored(hook_content):
+            backup = hook_path.with_name(f"{hook_name}.backup-{int(time.time() * 1000)}")
+            backup.write_bytes(hook_path.read_bytes())
+        _write_hook(hook_path, hook_content)
+        if not quiet:
+            rprint(fmt.success(f"Updated Rafter {hook_name} hook"))
+            if backup:
+                print(f"   Its stored paths changed. The previous hook is saved as {backup.name}")
+    elif not quiet:
+        rprint(fmt.success(f"Rafter {hook_name} hook already installed"))
+        if not unmodified:
+            print(
+                "   It was changed by hand, so it was not updated. For the current version, "
+                f"delete {hook_path} and run this again."
+            )
+    return False
+
+
 def _install_local_hook(hook_name: str = "pre-commit", quiet: bool = False) -> None:
     """Install hook for the current repository."""
     try:
@@ -3389,57 +3441,12 @@ def _install_local_hook(hook_name: str = "pre-commit", quiet: bool = False) -> N
 
     hooks_dir.mkdir(parents=True, exist_ok=True)
 
-    template = _get_hook_template(hook_name)
     paths = _stored_paths()
-    hook_content = _render_hook(template, paths)
-
-    if hook_path.exists():
-        existing = hook_path.read_bytes().decode("utf-8", errors="replace")
-        marker = f"Rafter Security Pre-{'Push' if hook_name == 'pre-push' else 'Commit'} Hook"
-        if marker in existing:
-            unmodified = _is_unmodified_hook(existing, template, hook_name)
-            if unmodified and existing != hook_content:
-                import time
-
-                # The stored paths may have been set by hand, so they are not lost.
-                def stored(text: str) -> list[str]:
-                    return [m[0] for m in _STORED_PATH.finditer(text.replace("\r\n", "\n")) if not m[0].endswith("=")]
-
-                backup = None
-                if stored(existing) and stored(existing) != stored(hook_content):
-                    backup = hook_path.with_name(f"{hook_name}.backup-{int(time.time() * 1000)}")
-                    backup.write_bytes(hook_path.read_bytes())
-                _write_hook(hook_path, hook_content)
-                if not quiet:
-                    rprint(fmt.success(f"Updated Rafter {hook_name} hook"))
-                    if backup:
-                        print(f"   Its stored paths changed. The previous hook is saved as {backup.name}")
-            elif not quiet:
-                rprint(fmt.success(f"Rafter {hook_name} hook already installed"))
-                if not unmodified:
-                    print(
-                        "   It was changed by hand, so it was not updated. For the current version, "
-                        f"delete {hook_path} and run this again."
-                    )
-            _warn_if_hooks_path_elsewhere(hooks_dir, hook_name)
-            _warn_if_runtime_untrusted(hook_name, paths)
-            return
-        import time
-        backup_path = hook_path.with_name(f"{hook_name}.backup-{int(time.time() * 1000)}")
-        hook_path.rename(backup_path)
-        if not quiet:
-            rprint(fmt.info(f"Backed up existing hook to: {backup_path.name}"))
-        try:
-            _write_hook(hook_path, hook_content)
-        except (LeftAlone, OSError):
-            backup_path.rename(hook_path)
-            raise
-    else:
-        _write_hook(hook_path, hook_content)
+    placed = _place_hook(hook_path, hook_name, paths, quiet)
     _warn_if_hooks_path_elsewhere(hooks_dir, hook_name)
     _warn_if_runtime_untrusted(hook_name, paths)
 
-    if quiet:
+    if not placed or quiet:
         return
 
     rprint(fmt.success(f"Installed Rafter {hook_name} hook"))
@@ -3458,17 +3465,26 @@ def _install_local_hook(hook_name: str = "pre-commit", quiet: bool = False) -> N
 
 
 def _keep_git_setting(name: str, value: str) -> None:
-    """Before replacing a global git setting: copy the file and say the old value."""
+    """Before writing a global git setting: copy the file, and say the old value if there is one."""
     r = subprocess.run(
         ["git", "config", "--global", "--get", name], capture_output=True, text=True, encoding="utf-8", errors="replace",
     )
-    old = r.stdout.strip()
-    if r.returncode != 0 or old == value:
+    old = r.stdout.strip() if r.returncode == 0 else None
+    if old == value:
         return
+    # The file `git config --global` writes to.
     config = Path(os.environ.get("GIT_CONFIG_GLOBAL") or Path.home() / ".gitconfig")
+    xdg = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "git" / "config"
+    if not os.environ.get("GIT_CONFIG_GLOBAL") and not config.exists() and xdg.exists():
+        config = xdg
     if config.is_file():
-        keep_copy(config, config.read_bytes())
-    note(f"git's global {name} was {old}. To go back: git config --global {name} {shlex.quote(old)}")
+        if not config.stat().st_mode & 0o222:
+            raise LeftAlone(f"Left {config} unchanged: it is read-only.")
+        saved = keep_copy(config, config.read_bytes())
+        if old is None:
+            note(f"Changing {config}; the previous copy is {saved}")
+    if old is not None:
+        note(f"git's global {name} was {old}. To go back: git config --global {name} {shlex.quote(old)}")
 
 
 def _install_global_hook(hook_name: str = "pre-commit", quiet: bool = False) -> None:
@@ -3481,7 +3497,7 @@ def _install_global_hook(hook_name: str = "pre-commit", quiet: bool = False) -> 
     global_hooks_dir.mkdir(parents=True, exist_ok=True)
 
     paths = _stored_paths()
-    _write_hook(hook_path, _render_hook(_get_hook_template(hook_name), paths))
+    placed = _place_hook(hook_path, hook_name, paths, quiet)
     _warn_if_runtime_untrusted(hook_name, paths)
 
     try:
@@ -3495,6 +3511,9 @@ def _install_global_hook(hook_name: str = "pre-commit", quiet: bool = False) -> 
         raise typer.Exit(code=1)
 
     if quiet:
+        return
+    if not placed:
+        rprint(f"  Git config: core.hooksPath = {global_hooks_dir}")
         return
 
     rprint(fmt.success(f"Installed Rafter {hook_name} hook globally"))

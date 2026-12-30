@@ -48,6 +48,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Before rafter changes or deletes a file of yours, it keeps a copy in `~/.rafter/backups/` (the last 10 per file, always including the newest write) and says where. This includes a `.bak` file that `--force` replaces, and your global git config before `install-hook --global` sets `core.hooksPath`. Both Node and Python.
 - Changes to your files are written to a temporary file and renamed into place, keeping the file's mode and any symlink to it. Both Node and Python.
 - A file that cannot be read, is not UTF-8, holds a value of an unexpected type, is read-only, or is a symlink leading out of its project is left as it is and named. Both Node and Python.
+- `rafter agent install-hook --global` keeps a hook you edited, as the per-repository install does. Both Node and Python.
 - `rafter agent init` exits 1 and names what is not installed when it left a config file as it was. Both Node and Python.
 - YAML configs (`.aider.conf.yml`, `~/.hermes/config.yaml`) are edited line by line, so comments, anchors and order stay. Where that is not possible the file is left as it is and the lines to add are printed. Both Node and Python.
 - The `suppress_finding` tool keeps the comments in `.rafter.yml`, and says why when it cannot change the file. Both Node and Python.

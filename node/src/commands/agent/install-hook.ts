@@ -158,6 +158,66 @@ function warnIfHooksPathElsewhere(hooksDir: string, hookName: string): void {
 }
 
 /**
+ * Put rafter's hook at `hookPath`. False when a rafter hook was there: one
+ * nobody edited is brought up to date, an edited one is kept and said.
+ */
+function placeHook(
+  hookPath: string,
+  hookName: string,
+  templateName: string,
+  paths: { runtime: string; runtime2: string; entry: string },
+  quiet: boolean,
+): boolean {
+  const template = fs.readFileSync(getTemplatePath(templateName), "utf-8");
+  const hookContent = renderHook(template, paths);
+  const write = () => {
+    writeUserFile(hookPath, hookContent);
+    fs.chmodSync(hookPath, 0o755);
+  };
+
+  if (!fs.existsSync(hookPath)) {
+    write();
+    return true;
+  }
+
+  const existing = fs.readFileSync(hookPath, "utf-8");
+  const marker = hookName === "pre-push" ? "Rafter Security Pre-Push Hook" : "Rafter Security Pre-Commit Hook";
+  if (!existing.includes(marker)) {
+    const backupPath = `${hookPath}.backup-${Date.now()}`;
+    fs.renameSync(hookPath, backupPath);
+    if (!quiet) {
+      console.log(fmt.info(`Backed up existing hook to: ${path.basename(backupPath)}`));
+    }
+    try {
+      write();
+    } catch (e) {
+      fs.renameSync(backupPath, hookPath);
+      throw e;
+    }
+    return true;
+  }
+
+  const unmodified = isUnmodifiedHook(existing, template, templateName);
+  if (unmodified && existing !== hookContent) {
+    // The stored paths may have been set by hand, so they are not lost.
+    const stored = (text: string) => (text.replace(/\r\n/g, "\n").match(STORED_PATH) ?? []).filter((l) => !l.endsWith("=")).join("\n");
+    const backup = stored(existing) && stored(existing) !== stored(hookContent) ? `${hookPath}.backup-${Date.now()}` : "";
+    if (backup) fs.copyFileSync(hookPath, backup);
+    write();
+    if (!quiet) {
+      console.log(fmt.success(`Updated Rafter ${hookName} hook`));
+      if (backup) console.log(`   Its stored paths changed. The previous hook is saved as ${path.basename(backup)}`);
+    }
+  } else if (!quiet) {
+    console.log(fmt.success(`Rafter ${hookName} hook already installed`));
+    if (!unmodified) {
+      console.log(`   It was changed by hand, so it was not updated. For the current version, delete ${hookPath} and run this again.`);
+    }
+  }
+  return false;
+}
+
+/**
  * Install hook for current repository
  */
 async function installLocalHook(hookName: string, templateName: string, quiet: boolean): Promise<void> {
@@ -177,55 +237,12 @@ async function installLocalHook(hookName: string, templateName: string, quiet: b
     fs.mkdirSync(hooksDir, { recursive: true });
   }
 
-  const template = fs.readFileSync(getTemplatePath(templateName), "utf-8");
   const paths = storedPaths();
-  const hookContent = renderHook(template, paths);
-
-  if (fs.existsSync(hookPath)) {
-    const existing = fs.readFileSync(hookPath, "utf-8");
-    const marker = hookName === "pre-push" ? "Rafter Security Pre-Push Hook" : "Rafter Security Pre-Commit Hook";
-    if (existing.includes(marker)) {
-      const unmodified = isUnmodifiedHook(existing, template, templateName);
-      if (unmodified && existing !== hookContent) {
-        // The stored paths may have been set by hand, so they are not lost.
-        const stored = (text: string) => (text.replace(/\r\n/g, "\n").match(STORED_PATH) ?? []).filter((l) => !l.endsWith("=")).join("\n");
-        const backup = stored(existing) && stored(existing) !== stored(hookContent) ? `${hookPath}.backup-${Date.now()}` : "";
-        if (backup) fs.copyFileSync(hookPath, backup);
-        writeUserFile(hookPath, hookContent);
-        fs.chmodSync(hookPath, 0o755);
-        if (!quiet) {
-          console.log(fmt.success(`Updated Rafter ${hookName} hook`));
-          if (backup) console.log(`   Its stored paths changed. The previous hook is saved as ${path.basename(backup)}`);
-        }
-      } else if (!quiet) {
-        console.log(fmt.success(`Rafter ${hookName} hook already installed`));
-        if (!unmodified) {
-          console.log(`   It was changed by hand, so it was not updated. For the current version, delete ${hookPath} and run this again.`);
-        }
-      }
-      warnIfHooksPathElsewhere(hooksDir, hookName);
-      warnIfRuntimeUntrusted(hookName, paths);
-      return;
-    }
-    const backupPath = `${hookPath}.backup-${Date.now()}`;
-    fs.renameSync(hookPath, backupPath);
-    if (!quiet) {
-      console.log(fmt.info(`Backed up existing hook to: ${path.basename(backupPath)}`));
-    }
-    try {
-      writeUserFile(hookPath, hookContent);
-    } catch (e) {
-      fs.renameSync(backupPath, hookPath);
-      throw e;
-    }
-  } else {
-    writeUserFile(hookPath, hookContent);
-  }
-  fs.chmodSync(hookPath, 0o755);
+  const placed = placeHook(hookPath, hookName, templateName, paths, quiet);
   warnIfHooksPathElsewhere(hooksDir, hookName);
   warnIfRuntimeUntrusted(hookName, paths);
 
-  if (quiet) {
+  if (!placed || quiet) {
     return;
   }
 
@@ -246,18 +263,26 @@ async function installLocalHook(hookName: string, templateName: string, quiet: b
   console.log();
 }
 
-/** Before replacing a global git setting: copy the file and say the old value. */
+/** Before writing a global git setting: copy the file, and say the old value if there is one. */
 function keepGitSetting(name: string, value: string): void {
-  let old: string;
+  let old: string | null = null;
   try {
     old = execFileSync("git", ["config", "--global", "--get", name], { stdio: "pipe", encoding: "utf-8" }).trim();
   } catch {
-    return; // not set
+    // not set
   }
   if (old === value) return;
-  const config = process.env.GIT_CONFIG_GLOBAL || path.join(os.homedir(), ".gitconfig");
-  if (fs.existsSync(config)) keepCopy(config, fs.readFileSync(config));
-  note(`git's global ${name} was ${old}. To go back: git config --global ${name} '${old.replace(/'/g, "'\\''")}'`);
+  // The file `git config --global` writes to.
+  const named = process.env.GIT_CONFIG_GLOBAL;
+  let config = named || path.join(os.homedir(), ".gitconfig");
+  const xdg = path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), ".config"), "git", "config");
+  if (!named && !fs.existsSync(config) && fs.existsSync(xdg)) config = xdg;
+  if (fs.existsSync(config)) {
+    if (!(fs.statSync(config).mode & 0o222)) throw new LeftAlone(`Left ${config} unchanged: it is read-only.`, "EACCES");
+    const saved = keepCopy(config, fs.readFileSync(config));
+    if (old === null) note(`Changing ${config}; the previous copy is ${saved}`);
+  }
+  if (old !== null) note(`git's global ${name} was ${old}. To go back: git config --global ${name} '${old.replace(/'/g, "'\\''")}'`);
 }
 
 /**
@@ -278,15 +303,17 @@ async function installGlobalHook(hookName: string, templateName: string, quiet: 
     fs.mkdirSync(globalHooksDir, { recursive: true });
   }
 
-  const template = fs.readFileSync(getTemplatePath(templateName), "utf-8");
   const paths = storedPaths();
-  writeUserFile(hookPath, renderHook(template, paths));
-  fs.chmodSync(hookPath, 0o755);
+  const placed = placeHook(hookPath, hookName, templateName, paths, quiet);
   warnIfRuntimeUntrusted(hookName, paths);
 
   try {
     execFileSync("git", ["config", "--global", "core.hooksPath", globalHooksDir], { stdio: "pipe" });
     if (quiet) {
+      return;
+    }
+    if (!placed) {
+      console.log(`  Git config: core.hooksPath = ${globalHooksDir}`);
       return;
     }
     console.log(fmt.success(`Installed Rafter ${hookName} hook globally`));
