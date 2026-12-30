@@ -19,10 +19,12 @@ from ..core.config_manager import (
     redact_config_secrets,
 )
 from ..core.docs_loader import fetch_doc, list_docs, resolve_doc_selector
+from ..core.scan_limits import EMPTY_OVERRIDE, LimitStop, ScanRequest, claim_scan, site_target
 from ..scanners.betterleaks import BetterleaksScanner
 from ..scanners.regex_scanner import RegexScanner, ScanResult
 from ..scanners.union import union_scan_results
 from ..utils.api import API_TIMEOUT, api_get, api_post
+from .limit_gate import post_claimed
 from .sites import describe_sites_error, sites_api_url, resolve_mcp_api_key
 
 mcp_app = typer.Typer(
@@ -268,10 +270,27 @@ def _require_mcp_api_key() -> str:
     return key
 
 
-def handle_sites_create(url: str) -> dict:
+def _claim_site_scan(tool: str, site: str, key: str, override_limit: "str | None"):
+    """Ask the scan limits. A stop is a normal answer: the agent is meant to read it."""
+    if override_limit is not None and not override_limit.strip():
+        raise RuntimeError(EMPTY_OVERRIDE.replace("--override-limit", "override_limit"))
+    return claim_scan(
+        ScanRequest(kind="site", target=site_target(site), name=site, command=f"mcp {tool} {site}"),
+        key,
+        how=f"call {tool} again with override_limit set to who allowed it and why.",
+        override=override_limit,
+    )
+
+
+def handle_sites_create(url: str, override_limit: "str | None" = None) -> dict:
     """Register a URL as a Rafter Site and kick off its first scan."""
     key = _require_mcp_api_key()
-    resp = api_post(sites_api_url(), headers={"x-api-key": key}, json={"url": url}, timeout=API_TIMEOUT)
+    claim = _claim_site_scan("sites_create", url, key, override_limit)
+    if isinstance(claim, LimitStop):
+        return claim.json
+    resp = post_claimed(claim, lambda: api_post(
+        sites_api_url(), headers={"x-api-key": key}, json={"url": url}, timeout=API_TIMEOUT
+    ))
     if resp.status_code != 200:
         message, _ = describe_sites_error(resp)
         raise RuntimeError(message)
@@ -282,6 +301,7 @@ def handle_sites_scan(
     project_id: "str | None" = None,
     url: "str | None" = None,
     sections: "list[str] | None" = None,
+    override_limit: "str | None" = None,
 ) -> dict:
     """Trigger a re-scan of an existing Rafter Site, identified by projectId XOR url."""
     if project_id and url:
@@ -294,7 +314,12 @@ def handle_sites_scan(
     if sections:
         body["sections"] = list(sections)
 
-    resp = api_post(sites_api_url("/scan"), headers={"x-api-key": key}, json=body, timeout=API_TIMEOUT)
+    claim = _claim_site_scan("sites_scan", project_id or url, key, override_limit)
+    if isinstance(claim, LimitStop):
+        return claim.json
+    resp = post_claimed(claim, lambda: api_post(
+        sites_api_url("/scan"), headers={"x-api-key": key}, json=body, timeout=API_TIMEOUT
+    ))
     if resp.status_code != 200:
         message, _ = describe_sites_error(resp)
         raise RuntimeError(message)
@@ -457,21 +482,25 @@ def create_mcp_server():
         return json.dumps(handle_suppress_finding(path, rules, reason))
 
     @mcp.tool()
-    def sites_create(url: str) -> str:
+    def sites_create(url: str, override_limit: str | None = None) -> str:
         """Register a URL as a Rafter Site for live-application security monitoring
         (exposed backends, DNS misconfig, SEO, accessibility) and kick off its
         first scan. Use when asked to start monitoring a domain/site.
 
         Args:
             url: URL of the site to monitor.
+            override_limit: Start the scan although a scan limit set by the user is
+                reached. Only when a person has allowed this one scan: say who
+                allowed it and why.
         """
-        return json.dumps(handle_sites_create(url))
+        return json.dumps(handle_sites_create(url, override_limit))
 
     @mcp.tool()
     def sites_scan(
         projectId: str | None = None,
         url: str | None = None,
         sections: list[str] | None = None,
+        override_limit: str | None = None,
     ) -> str:
         """Trigger a re-scan of an existing Rafter Site. Identify the site by
         projectId OR url (exactly one required). Use when asked to re-scan or
@@ -481,8 +510,11 @@ def create_mcp_server():
             projectId: The site's project id (use this or url, not both).
             url: The site's URL (use this or projectId, not both).
             sections: Subset of scan sections to run (flight, security, dns). Omit to run all.
+            override_limit: Start the scan although a scan limit set by the user is
+                reached. Only when a person has allowed this one scan: say who
+                allowed it and why.
         """
-        return json.dumps(handle_sites_scan(projectId, url, sections))
+        return json.dumps(handle_sites_scan(projectId, url, sections, override_limit))
 
     @mcp.tool()
     def sites_list(

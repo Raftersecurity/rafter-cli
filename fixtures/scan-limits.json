@@ -1,0 +1,41 @@
+{
+  "cooldowns": [
+    ["30m", 1800], ["24h", 86400], ["7d", 604800], ["365d", 31536000], ["off", null], [false, null],
+    ["366d", "invalid"], ["0h", "invalid"], ["24", "invalid"], [24, "invalid"], ["24H", "invalid"], ["1.5h", "invalid"],
+    [" 24h", "invalid"], ["24h\n", "invalid"], ["", "invalid"], [true, "invalid"], [["24h"], "invalid"]
+  ],
+  "monthly_caps": [
+    [0, 0], [16, 16], [16.0, 16], ["off", null], [false, null],
+    [-1, "invalid"], [1.5, "invalid"], ["16", "invalid"], [true, "invalid"], [1000001, "invalid"], [[16], "invalid"]
+  ],
+  "same_repo": [
+    "o/r", "O/R", "o/r.git", " o/r ", "o/r/", "/o/r", "o/r@main", "o/r?x=1", "https://github.com/o/r", "https://www.github.com/o/r.git",
+    "http://github.com/o/r/tree/main", "git@github.com:o/r.git", "ssh://git@github.com/o/r", "git://github.com/o/r", "https://github.com/https://github.com/o/r"
+  ],
+  "other_repos": [["o/r2", null], ["p/r", null], ["o/r", "gitlab"], ["o/sub/r", "gitlab"]],
+  "same_site": ["https://example.com", "https://www.Example.com/a?b", "http://example.com:8080/"],
+  "scenarios": [
+    {"name": "no limits, nothing recorded", "scans": [{"minutes": 1}], "stopped_by": null},
+    {"name": "inside the cooldown", "user": {"cooldown": "24h"}, "scans": [{"minutes": 60}], "stopped_by": ["cooldown"], "free_in_minutes": 1380, "last": "s0"},
+    {"name": "after the cooldown", "user": {"cooldown": "24h"}, "scans": [{"minutes": 1441}], "stopped_by": null},
+    {"name": "the newest scan counts, whatever the order", "user": {"cooldown": "24h"}, "scans": [{"minutes": 10}, {"minutes": 3000}], "stopped_by": ["cooldown"], "last": "s0"},
+    {"name": "another repository", "user": {"cooldown": "24h"}, "scans": [{"minutes": 1, "target": "github:o/other"}], "stopped_by": null},
+    {"name": "a failed scan starts no cooldown", "user": {"cooldown": "24h"}, "scans": [{"minutes": 1, "failed": true}], "stopped_by": null},
+    {"name": "a clock that was ahead costs one cooldown at most", "user": {"cooldown": "24h"}, "scans": [{"minutes": -999999}], "stopped_by": ["cooldown"], "free_in_minutes": 1440},
+    {"name": "the same commit is named first", "user": {"cooldown": "24h"}, "commit": "abcdef1234", "scans": [{"minutes": 90, "commit": "abcdef1234"}, {"minutes": 5, "commit": "9999999999"}], "stopped_by": ["cooldown"], "last": "s0", "same_commit": true, "starts_with": "This commit (abcdef1) was already scanned, "},
+    {"name": "an unsafe id is not put in a command", "user": {"cooldown": "24h"}, "scans": [{"minutes": 1, "scan_id": "x; rm -rf y"}], "stopped_by": ["cooldown"], "last": null},
+    {"name": "the project tightens", "user": {"cooldown": "1h"}, "project": {"cooldown": "24h"}, "scans": [{"minutes": 90}], "stopped_by": ["cooldown"]},
+    {"name": "the project cannot loosen", "user": {"cooldown": "24h", "monthly_cap": 1, "require_approval": true}, "project": {"cooldown": "off", "monthly_cap": 99, "require_approval": false}, "scans": [{"minutes": 90}], "usage": {"fast": 1, "plus": 0}, "stopped_by": ["cooldown", "monthly_cap", "require_approval"]},
+    {"name": "the project alone", "project": {"require_approval": true}, "stopped_by": ["require_approval"], "last": null},
+    {"name": "a person said yes at the Plus prompt", "user": {"require_approval": true}, "approved": true, "stopped_by": null},
+    {"name": "that yes passes no other limit", "user": {"require_approval": true, "cooldown": "1h"}, "approved": true, "scans": [{"minutes": 1}], "stopped_by": ["cooldown"]},
+    {"name": "cap by the account, fast and plus", "user": {"monthly_cap": 5}, "usage": {"fast": 3, "plus": 2}, "stopped_by": ["monthly_cap"], "used": 5, "counted": "account"},
+    {"name": "cap by the account, one left", "user": {"monthly_cap": 5}, "usage": {"fast": 4, "plus": 0}, "scans": [{"minutes": 30}, {"minutes": 40}], "stopped_by": null},
+    {"name": "a request on its way takes the last one", "user": {"monthly_cap": 5}, "usage": {"fast": 4, "plus": 0}, "scans": [{"minutes": 1, "scan_id": null}], "stopped_by": ["monthly_cap"], "used": 5, "counted": "account", "last": null},
+    {"name": "the account does not say: counted here", "user": {"monthly_cap": 1}, "scans": [{"minutes": 0}], "stopped_by": ["monthly_cap"], "used": 1, "counted": "this_machine"},
+    {"name": "last month does not count", "user": {"monthly_cap": 1}, "scans": [{"minutes": 46080}], "stopped_by": null},
+    {"name": "cap 0", "user": {"monthly_cap": 0}, "stopped_by": ["monthly_cap"], "used": 0, "counted": "this_machine", "free_in_minutes": null},
+    {"name": "site scans are counted apart from code scans", "kind": "site", "user": {"monthly_cap": 1}, "scans": [{"minutes": 0}], "usage": {"fast": 9, "plus": 0}, "stopped_by": null},
+    {"name": "a site by the project id of its last scan", "kind": "site", "target": "site:s0", "user": {"cooldown": "1h"}, "scans": [{"minutes": 1, "kind": "site", "target": "site:example.com"}], "stopped_by": ["cooldown"], "last": "s0", "get": "rafter sites get s0"}
+  ]
+}

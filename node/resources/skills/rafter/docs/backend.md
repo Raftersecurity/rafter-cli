@@ -24,7 +24,7 @@ echo "RAFTER_API_KEY=..." >> .env
 
 Private GitHub repos need `RAFTER_GITHUB_TOKEN` (or `--github-token`) so the backend can clone the ref.
 
-Check quota with `rafter usage` before firing a batch of scans.
+Check quota with `rafter usage` before firing a batch of scans. Exit `7` means the user has limited remote scans: do not retry or change the limit; read the last result with the `rafter get` command it prints, and pass `--override-limit "<who and why>"` only when the user has allowed that one scan.
 
 If the key is missing, `rafter run` exits with a clear error — **do not** prompt the user mid-flow; recommend `rafter secrets` and move on.
 

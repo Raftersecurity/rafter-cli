@@ -68,6 +68,8 @@ a quick look for those.
   not a code review.
 - `rafter run` adds remote SAST + SCA on the pushed commit (needs
   `RAFTER_API_KEY`). `--mode plus` is paid: ask the user first.
+  Exit 7 is a scan limit the user set: read the last result instead, and pass
+  `--override-limit` only when the user has allowed that one scan.
 {RAFTER_MARKER_END}"""
 
 

@@ -1040,7 +1040,7 @@ _DASH_M = re.compile(r"^-[a-z]*m$")
 # Config keys that gate the hook. A namespace, not a leaf — see hook_control.
 # Both spellings: this CLI stores and reads snake_case. A key the shell computes
 # cannot be read here, so it counts as protected.
-_PROTECTED_CONFIG_KEY = re.compile(r"^(?:agent\.)?(?:hooks|command[-_]?policy)\b|^agent(?:\.risk[-_]?level)?$|[$`]")
+_PROTECTED_CONFIG_KEY = re.compile(r"^(?:agent\.)?(?:hooks|command[-_]?policy)\b|^agent(?:\.risk[-_]?level)?$|^(?:agent\.)?scan(?:\.(?:cooldown|monthly_?cap|(?:plus_?)?requires?_?approval))?$|[$`]")
 
 
 def _rafter_exec_runs_operand(pieces: list[_Piece], exec_idx: int) -> bool:

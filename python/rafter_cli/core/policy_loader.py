@@ -8,6 +8,7 @@ from pathlib import Path
 from ..utils.git import get_git_root
 from ..utils.rule_text import read_rule_text
 from .policy_keys import camel_aliases, unknown_key_warnings
+from .scan_limits import COOLDOWN_EXPECTED, INVALID, MONTHLY_CAP_EXPECTED, parse_cooldown, parse_monthly_cap
 from .warn_once import reading_file, warn_once
 
 
@@ -169,6 +170,12 @@ def _map_policy(raw: dict) -> dict:
             policy["scan"]["auto_update_betterleaks"] = scan["auto_update_betterleaks"]
         if isinstance(scan.get("plus_requires_approval"), bool):
             policy["scan"]["plus_requires_approval"] = scan["plus_requires_approval"]
+        if parse_cooldown(scan.get("cooldown")) is not INVALID:
+            policy["scan"]["cooldown"] = scan["cooldown"]
+        if parse_monthly_cap(scan.get("monthly_cap")) is not INVALID:
+            policy["scan"]["monthly_cap"] = scan["monthly_cap"]
+        if isinstance(scan.get("require_approval"), bool):
+            policy["scan"]["require_approval"] = scan["require_approval"]
 
     # sable-c1c — backend flat-shape compat. rafter-backend reads
     # exclude_paths / custom_patterns at the top level (no `scan:` nesting),
@@ -346,6 +353,13 @@ def _validate_policy(policy: dict, raw: dict) -> dict:
     # sable-9ddf — same guard for the Plus-approval flag.
     if isinstance(raw_scan, dict) and "plus_requires_approval" in raw_scan and not isinstance(raw_scan["plus_requires_approval"], bool):
         warn_once('Warning: "scan.plus_requires_approval" must be a boolean — ignoring.')
+    if isinstance(raw_scan, dict):
+        if "cooldown" in raw_scan and parse_cooldown(raw_scan["cooldown"]) is INVALID:
+            warn_once(f'Warning: "scan.cooldown" must be {COOLDOWN_EXPECTED} — ignoring.')
+        if "monthly_cap" in raw_scan and parse_monthly_cap(raw_scan["monthly_cap"]) is INVALID:
+            warn_once(f'Warning: "scan.monthly_cap" must be {MONTHLY_CAP_EXPECTED} — ignoring.')
+        if "require_approval" in raw_scan and not isinstance(raw_scan["require_approval"], bool):
+            warn_once('Warning: "scan.require_approval" must be a boolean — ignoring.')
 
     ignore = policy.get("ignore")
     if ignore is not None:

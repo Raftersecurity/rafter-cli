@@ -173,6 +173,13 @@ export interface RafterConfig {
        * YAML key: `scan.plus_requires_approval`.
        */
       plusRequiresApproval?: boolean;
+      /**
+       * Limits on remote scans (core/scan-limits.ts), all off by default. A
+       * project `.rafter.yml` can tighten them, never loosen them.
+       */
+      cooldown?: string | false;
+      monthlyCap?: number | "off" | false;
+      requireApproval?: boolean;
     };
     /**
      * Fine-grained per-component install state. Keys are component IDs like

@@ -22,6 +22,10 @@ inputs:
     description: 'What to do when severity-threshold is set and a scan did not finish completely. "false" fails the check, "true" accepts the scan. Unset: the check still passes, with an error annotation; a coming release will fail it.'
     required: false
     default: ''
+  override-limit:
+    description: 'Start the scan although a limit in the checked-out .rafter.yml (scan.monthly_cap or scan.require_approval) stops it: say who allowed it and why. The log shows it.'
+    required: false
+    default: ''
   comment-on-pr:
     description: 'Post scan results as a PR comment'
     required: false
@@ -62,7 +66,7 @@ outputs:
     description: '"true" when some scanners did not finish, so findings may be missing. Empty otherwise.'
     value: ${{ steps.results.outputs.partial }}
   status:
-    description: 'Scan status: completed, skipped (a fork or Dependabot run that cannot be scanned), failed, timeout, unreadable (the scan may have finished but its report could not be read), rate-limited (the API throttled us until the retry budget ran out), or unreachable (the Rafter API could not be contacted)'
+    description: 'Scan status: completed, skipped (a fork or Dependabot run that cannot be scanned, or a scan limit in .rafter.yml), failed, timeout, unreadable (the scan may have finished but its report could not be read), rate-limited (the API throttled us until the retry budget ran out), or unreachable (the Rafter API could not be contacted)'
     value: ${{ steps.results.outputs.status || steps.poll.outputs.status || steps.scan.outputs.status }}
 
 runs:
@@ -86,8 +90,10 @@ runs:
         GH_BRANCH: ${{ github.head_ref || github.ref_name }}
         PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
         SEVERITY_THRESHOLD: ${{ inputs.severity-threshold }}
+        OVERRIDE_LIMIT: ${{ inputs.override-limit }}
       run: |
         source "${{ github.action_path }}/lib/severity.sh"
+        source "${{ github.action_path }}/lib/scan-limits.sh"
 
         if ! command -v jq >/dev/null 2>&1; then
           echo "::error::This runner has no 'jq'. Install it (for example: apt-get install -y jq) and re-run."
@@ -121,6 +127,21 @@ runs:
 
         if [ -z "$RAFTER_API_KEY" ]; then
           echo "::error::No Rafter API key. Create one at https://rafter.so/account, add it as a repository secret named RAFTER_API_KEY, and pass it to this action as the 'api-key' input."
+          exit 1
+        fi
+
+        # The limits the CLI keeps for `rafter run`, as far as a runner can.
+        LIMIT=$(rafter_limit_reached "${GITHUB_WORKSPACE:-.}")
+        if [ -n "$LIMIT" ] && [ -n "$OVERRIDE_LIMIT" ]; then
+          rafter_say warning "Scan limit overridden. ${LIMIT} Reason given: ${OVERRIDE_LIMIT}"
+        elif [ -n "$LIMIT" ]; then
+          if [ "$SEVERITY_THRESHOLD" = "none" ]; then
+            rafter_say warning "NOT SCANNED. ${LIMIT}"
+            echo "status=skipped" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          rafter_say error "NOT SCANNED. ${LIMIT}"
+          echo "::error::severity-threshold is set, so this check does not pass unscanned code. With a person's permission, the 'override-limit' input starts the scan."
           exit 1
         fi
 

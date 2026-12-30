@@ -386,6 +386,18 @@ scan:
 
 Custom patterns are merged with built-in patterns at scan time. They appear in JSON output, audit logs, and pre-commit hooks — no difference from built-in rules.
 
+### Limit how often agents scan
+
+Remote scans use your plan's quota. Three settings, all off by default, limit them on this machine:
+
+```sh
+rafter agent config set scan.cooldown 24h          # one scan per repository in 24 hours
+rafter agent config set scan.monthly_cap 16        # at most 16 scans a month
+rafter agent config set scan.require_approval true # every scan needs your yes
+```
+
+The same keys work under `scan:` in `.rafter.yml`; the stricter value counts. A scan that a limit stops is not started, and the agent is shown the last result instead. If you allow one scan anyway, the agent passes `--override-limit "<who allowed it and why>"`, which prints a warning and goes into the audit log. This is a guard rail, not a lock. Details: [Limits on remote scans](shared-docs/CLI_SPEC.md#limits-on-remote-scans).
+
 ### Policy File (`.rafter.yml`)
 
 Drop a `.rafter.yml` in your project root to define per-repo security policies. The CLI walks from cwd to git root looking for it.
@@ -550,6 +562,8 @@ Exit codes are part of Rafter's output contract — CI pipelines and orchestrato
 | 2 | Scan not found | Check scan ID |
 | 3 | Quota exhausted | Back off / alert |
 | 4 | Insufficient scope / forbidden | Check API key permissions |
+| 5 | Paid Plus scan not confirmed | Ask the user |
+| 7 | Scan not started: a scan limit is reached | Read the last result, or ask the user |
 
 ## File Locations
 
@@ -558,6 +572,7 @@ Exit codes are part of Rafter's output contract — CI pipelines and orchestrato
 ├── config.json        # Configuration
 ├── backups/           # Copies of your files from before rafter changed them
 ├── audit.jsonl        # Security event log (JSON lines)
+├── remote-scans.json  # Remote scans started here, only when a scan limit is set
 ├── bin/betterleaks    # Betterleaks binary
 ├── patterns/          # Custom patterns (reserved)
 ├── usage/             # Local usage counters, 7 days (rafter counters show)

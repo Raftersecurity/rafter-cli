@@ -17,6 +17,7 @@ from urllib.parse import quote, urlparse
 import requests
 import typer
 
+from ..core.scan_limits import ScanClaim, ScanRequest, site_target
 from ..utils.api import (
     api_get,
     api_post,
@@ -29,6 +30,8 @@ from ..utils.api import (
     resolve_key,
     write_payload,
 )
+from .limit_gate import OVERRIDE_LIMIT_HELP, check_override_reason, pass_scan_limits, post_claimed
+
 
 def sites_api_url(suffix: str = "") -> str:
     """Sites endpoint, built per call so RAFTER_API_URL is honored."""
@@ -121,6 +124,11 @@ def resolve_mcp_api_key() -> "str | None":
     return None
 
 
+def _pass_limits(what: str, site: str, key: str, override_limit: "str | None", fmt: str) -> "ScanClaim | None":
+    request = ScanRequest(kind="site", target=site_target(site), name=site, command=f"rafter sites {what} {site}")
+    return pass_scan_limits(request, key, override_limit=override_limit, fmt=fmt)
+
+
 sites_app = typer.Typer(
     name="sites",
     help="Manage Rafter Sites — live-application security monitoring",
@@ -133,18 +141,21 @@ def sites_create(
     url: str = typer.Argument(..., help="URL of the site to monitor"),
     api_key: "str | None" = typer.Option(None, "--api-key", "-k", envvar="RAFTER_API_KEY", help="API key"),
     fmt: str = typer.Option("json", "--format", "-f", help="json | md"),
+    override_limit: "str | None" = typer.Option(None, "--override-limit", metavar="REASON", help=OVERRIDE_LIMIT_HELP),
     quiet: bool = typer.Option(False, "--quiet", help="suppress status messages"),
 ):
     """Register a site for live monitoring and kick off its first scan."""
     if reject_unsupported_format(fmt):
         raise typer.Exit(code=EXIT_GENERAL_ERROR)
+    check_override_reason(override_limit)
     key = resolve_key(api_key)
-    resp = api_post(
+    claim = _pass_limits("create", url, key, override_limit, fmt)
+    resp = post_claimed(claim, lambda: api_post(
         sites_api_url(),
         headers={"x-api-key": key},
         json={"url": url},
         timeout=API_TIMEOUT,
-    )
+    ))
     if resp.status_code != 200:
         message, exit_code = describe_sites_error(resp)
         print(f"Error: {message}", file=sys.stderr)
@@ -158,11 +169,13 @@ def sites_scan(
     api_key: "str | None" = typer.Option(None, "--api-key", "-k", envvar="RAFTER_API_KEY", help="API key"),
     fmt: str = typer.Option("json", "--format", "-f", help="json | md"),
     sections: "str | None" = typer.Option(None, "--sections", help="comma-separated subset of flight,security,dns (default: all)"),
+    override_limit: "str | None" = typer.Option(None, "--override-limit", metavar="REASON", help=OVERRIDE_LIMIT_HELP),
     quiet: bool = typer.Option(False, "--quiet", help="suppress status messages"),
 ):
     """Trigger a re-scan of an existing site."""
     if reject_unsupported_format(fmt):
         raise typer.Exit(code=EXIT_GENERAL_ERROR)
+    check_override_reason(override_limit)
 
     body: dict = {"url": project_id_or_url} if _looks_like_url(project_id_or_url) else {"projectId": project_id_or_url}
 
@@ -178,12 +191,13 @@ def sites_scan(
         body["sections"] = section_list
 
     key = resolve_key(api_key)
-    resp = api_post(
+    claim = _pass_limits("scan", project_id_or_url, key, override_limit, fmt)
+    resp = post_claimed(claim, lambda: api_post(
         sites_api_url("/scan"),
         headers={"x-api-key": key},
         json=body,
         timeout=API_TIMEOUT,
-    )
+    ))
     if resp.status_code != 200:
         message, exit_code = describe_sites_error(resp)
         print(f"Error: {message}", file=sys.stderr)

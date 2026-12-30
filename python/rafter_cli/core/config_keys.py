@@ -12,6 +12,15 @@ import re
 import sys
 
 from .config_schema import get_default_config
+from .scan_limits import (
+    COOLDOWN_EXPECTED,
+    INVALID,
+    MONTHLY_CAP_EXPECTED,
+    parse_cooldown,
+    parse_monthly_cap,
+    strictest_cooldown,
+    strictest_monthly_cap,
+)
 from .warn_once import warn_once
 
 CONFIG_KEYS: dict[str, str] = {
@@ -48,6 +57,9 @@ CONFIG_KEYS: dict[str, str] = {
     "agent.scan.ignore": "object[]",
     "agent.scan.autoUpdateBetterleaks": "boolean",
     "agent.scan.plusRequiresApproval": "boolean",
+    "agent.scan.cooldown": "cooldown",
+    "agent.scan.monthlyCap": "scan count",
+    "agent.scan.requireApproval": "boolean",
 }
 
 
@@ -94,6 +106,10 @@ def _type_error(key: str, type_: str, value) -> str | None:
     if type_ == "number":
         ok = isinstance(value, (int, float)) and not isinstance(value, bool) and abs(value) <= sys.float_info.max
         return None if ok else f"{key} must be a number"
+    if type_ == "cooldown":
+        return None if parse_cooldown(value) is not INVALID else f"{key} must be {COOLDOWN_EXPECTED}"
+    if type_ == "scan count":
+        return None if parse_monthly_cap(value) is not INVALID else f"{key} must be {MONTHLY_CAP_EXPECTED}"
     if type_ == "string[]":
         ok = isinstance(value, list) and all(isinstance(v, str) for v in value)
         return None if ok else f"{key} must be a JSON array of strings"
@@ -144,6 +160,8 @@ _EXPECTED = {
     "number": "a number",
     "string[]": "an array of strings",
     "object[]": "an array",
+    "cooldown": COOLDOWN_EXPECTED,
+    "scan count": MONTHLY_CAP_EXPECTED,
 }
 
 
@@ -234,6 +252,9 @@ _COMBINE = {
     "agent.notifications.min_risk_level": _first_of("low", "medium", "high", "critical"),
     "agent.scan.exclude_paths": _in_all,
     "agent.scan.plus_requires_approval": _allow(True),
+    "agent.scan.cooldown": strictest_cooldown,
+    "agent.scan.monthly_cap": strictest_monthly_cap,
+    "agent.scan.require_approval": _allow(True),
 }
 
 

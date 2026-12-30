@@ -1015,10 +1015,10 @@ function isRafterModuleOrScript(words: Piece[], i: number): boolean {
   return text === "rafter_cli" && i > 0 && /^-[a-z]*m$/.test(words[i - 1].text.toLowerCase());
 }
 
-/** Config keys that gate the hook. Namespace, not a leaf — see hook-control.
+/** Config keys that gate the hook, and the limits on remote scans. Namespace, not a leaf — see hook-control.
  * Both spellings: the Python CLI stores and reads snake_case. A key the shell
  * computes cannot be read here, so it counts as protected. */
-const PROTECTED_CONFIG_KEY = /^(?:agent\.)?(?:hooks|command[-_]?policy)\b|^agent(?:\.risk[-_]?level)?$|[$`]/;
+const PROTECTED_CONFIG_KEY = /^(?:agent\.)?(?:hooks|command[-_]?policy)\b|^agent(?:\.risk[-_]?level)?$|^(?:agent\.)?scan(?:\.(?:cooldown|monthly_?cap|(?:plus_?)?requires?_?approval))?$|[$`]/;
 
 /**
  * sable-lbyp (from rf-ss67) — `rafter agent exec <operand>` RUNS its operand,

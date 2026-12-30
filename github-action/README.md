@@ -45,6 +45,7 @@ jobs:
 | `scan-mode` | `fast` or `plus` | `fast` |
 | `severity-threshold` | Fail if findings at this level or above: `critical`, `high`, `medium`, `low`, `none`. Default `none` so first installs don't break builds — set to `high` once the baseline is triaged. See [How severities are counted](#how-severities-are-counted). | `none` |
 | `allow-partial` | What to do when `severity-threshold` is set and a scan did not finish completely. `false` fails the check, `true` accepts the scan. Unset: the check still passes, with an error annotation; a coming release will fail it. | unset |
+| `override-limit` | Start the scan although `scan.monthly_cap` or `scan.require_approval` in the checked-out `.rafter.yml` stops it. Say who allowed it and why; the log shows it. Without it such a job is `status: skipped`, or fails when `severity-threshold` is set. | unset |
 | `comment-on-pr` | Post results as PR comment | `true` |
 | `upload-sarif` | Upload SARIF to GitHub Code Scanning | `true` |
 | `timeout-minutes` | Max wait time for scan completion | `10` |

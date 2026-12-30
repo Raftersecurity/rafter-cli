@@ -4,6 +4,7 @@ import crypto from "crypto";
 import { execSync } from "child_process";
 import yaml from "js-yaml";
 import { camelAliases, unknownKeyWarnings } from "./policy-keys.js";
+import { COOLDOWN_EXPECTED, MONTHLY_CAP_EXPECTED, parseCooldown, parseMonthlyCap } from "./scan-limit-values.js";
 import { readingFile, warnOnce } from "./warn-once.js";
 
 export interface PolicyCustomPattern {
@@ -46,6 +47,9 @@ export interface PolicyFile {
     customPatterns?: PolicyCustomPattern[];
     autoUpdateBetterleaks?: boolean;
     plusRequiresApproval?: boolean;
+    cooldown?: string | false;
+    monthlyCap?: number | "off" | false;
+    requireApproval?: boolean;
   };
   ignore?: PolicyIgnoreRule[];
   audit?: {
@@ -213,6 +217,9 @@ function mapPolicy(raw: Record<string, any>): PolicyFile {
     if (typeof raw.scan.plus_requires_approval === "boolean") {
       policy.scan.plusRequiresApproval = raw.scan.plus_requires_approval;
     }
+    if (parseCooldown(raw.scan.cooldown) !== undefined) policy.scan.cooldown = raw.scan.cooldown;
+    if (parseMonthlyCap(raw.scan.monthly_cap) !== undefined) policy.scan.monthlyCap = raw.scan.monthly_cap;
+    if (typeof raw.scan.require_approval === "boolean") policy.scan.requireApproval = raw.scan.require_approval;
   }
 
   // sable-c1c — backend flat-shape compat. rafter-backend reads
@@ -419,6 +426,18 @@ function validatePolicy(policy: PolicyFile, raw: Record<string, any>): PolicyFil
         raw.scan.plus_requires_approval !== undefined &&
         typeof raw.scan.plus_requires_approval !== "boolean") {
       warnOnce(`Warning: "scan.plus_requires_approval" must be a boolean — ignoring.`);
+    }
+    if (isPlainObject(raw.scan)) {
+      const { cooldown, monthly_cap: cap, require_approval: approval } = raw.scan;
+      if (cooldown !== undefined && parseCooldown(cooldown) === undefined) {
+        warnOnce(`Warning: "scan.cooldown" must be ${COOLDOWN_EXPECTED} — ignoring.`);
+      }
+      if (cap !== undefined && parseMonthlyCap(cap) === undefined) {
+        warnOnce(`Warning: "scan.monthly_cap" must be ${MONTHLY_CAP_EXPECTED} — ignoring.`);
+      }
+      if (approval !== undefined && typeof approval !== "boolean") {
+        warnOnce(`Warning: "scan.require_approval" must be a boolean — ignoring.`);
+      }
     }
   }
 

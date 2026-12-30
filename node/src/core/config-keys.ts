@@ -1,4 +1,7 @@
 import { getDefaultConfig } from "./config-defaults.js";
+import {
+  COOLDOWN_EXPECTED, MONTHLY_CAP_EXPECTED, parseCooldown, parseMonthlyCap, strictestCooldown, strictestMonthlyCap,
+} from "./scan-limit-values.js";
 import { warnOnce } from "./warn-once.js";
 
 /**
@@ -43,6 +46,9 @@ export const CONFIG_KEYS: Record<string, string> = {
   "agent.scan.ignore": "object[]",
   "agent.scan.autoUpdateBetterleaks": "boolean",
   "agent.scan.plusRequiresApproval": "boolean",
+  "agent.scan.cooldown": "cooldown",
+  "agent.scan.monthlyCap": "scan count",
+  "agent.scan.requireApproval": "boolean",
 };
 
 const ENTRIES = Object.entries(CONFIG_KEYS).map(([key, type]) => ({ segments: key.split("."), type }));
@@ -81,6 +87,8 @@ function typeError(key: string, type: string, value: unknown): string | null {
     case "string": return typeof value === "string" ? null : `${key} must be a string`;
     case "boolean": return typeof value === "boolean" ? null : `${key} must be true or false`;
     case "number": return Number.isFinite(value) ? null : `${key} must be a number`;
+    case "cooldown": return parseCooldown(value) !== undefined ? null : `${key} must be ${COOLDOWN_EXPECTED}`;
+    case "scan count": return parseMonthlyCap(value) !== undefined ? null : `${key} must be ${MONTHLY_CAP_EXPECTED}`;
     case "string[]": return isStrings(value) ? null : `${key} must be a JSON array of strings`;
     case "object[]": return isObjects(value) ? null : `${key} must be a JSON array of objects`;
     default: return typeof value === "string" && type.split("|").includes(value)
@@ -133,6 +141,8 @@ const EXPECTED: Record<string, string> = {
   "number": "a number",
   "string[]": "an array of strings",
   "object[]": "an array",
+  "cooldown": COOLDOWN_EXPECTED,
+  "scan count": MONTHLY_CAP_EXPECTED,
 };
 
 /** Entries of `agent.scan.customPatterns` that can be scanned for. */
@@ -213,6 +223,9 @@ const COMBINE: Record<string, (values: any[]) => unknown> = {
   "agent.notifications.minRiskLevel": firstOf("low", "medium", "high", "critical"),
   "agent.scan.excludePaths": inAll,
   "agent.scan.plusRequiresApproval": allow(true),
+  "agent.scan.cooldown": strictestCooldown,
+  "agent.scan.monthlyCap": strictestMonthlyCap,
+  "agent.scan.requireApproval": allow(true),
 };
 
 /** A switch that the default config leaves out is off. */

@@ -10,7 +10,7 @@ import { escapeUnsafe } from "./warn-once.js";
 export const POLICY_KEYS: Record<string, string[]> = {
   "": ["version", "risk_level", "command_policy", "scan", "ignore", "audit", "docs", "exclude_paths", "custom_patterns"],
   "command_policy": ["mode", "blocked_patterns", "require_approval", "allowed_patterns"],
-  "scan": ["exclude_paths", "custom_patterns", "auto_update_betterleaks", "plus_requires_approval"],
+  "scan": ["exclude_paths", "custom_patterns", "auto_update_betterleaks", "plus_requires_approval", "cooldown", "monthly_cap", "require_approval"],
   "scan.custom_patterns[]": ["name", "regex", "severity", "description"],
   "custom_patterns[]": ["name", "regex", "severity", "description"],
   "ignore[]": ["paths", "rules", "reason"],

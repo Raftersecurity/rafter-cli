@@ -31,6 +31,7 @@ The CLI follows UNIX principles:
 | 3 | Quota exhausted (HTTP 429 **on scan submit**, or 403 scan-mode limit) |
 | 4 | Insufficient scope / forbidden (HTTP 403) |
 | 5 | Paid Plus scan refused — approval required (`scan.plus_requires_approval` on) and no `--yes`/`RAFTER_CONFIRM=1`/interactive confirmation |
+| 7 | Scan not started: a [limit on remote scans](#limits-on-remote-scans) is reached |
 
 ### Local Secret Scan (`rafter secrets`)
 
@@ -49,6 +50,7 @@ The CLI follows UNIX principles:
 | 2 | Not found (HTTP 404) — site not found, or not owned by this account (deliberately not distinguished) |
 | 3 | Quota / rate limited (HTTP 429) |
 | 4 | Insufficient scope / forbidden (HTTP 403) — the Sites API returns 403 for both wrong API-key scope and plan/site limits; the only signal is the free-text `error` message |
+| 7 | Site scan not started (`create`, `scan`): a [limit on remote scans](#limits-on-remote-scans) is reached |
 
 ### Docs (`rafter docs list`, `rafter docs show`)
 
@@ -88,7 +90,8 @@ Trigger a new security scan for a repository.
 - `--provider [gitlab|gitea|bitbucket]` — git provider for non-GitHub remotes. Default: auto-detected from the git remote host. GitHub requires nothing — leave unset. Overrides the inferred provider when set.
 - `--repo-url TEXT` — full HTTPS clone URL for non-GitHub remotes (e.g. `https://gitlab.com/owner/repo`). Default: auto-detected and normalized from the git remote. Overrides the inferred URL when set.
 - `--skip-interactive` — fire-and-forget mode (don't poll for completion)
-- `-y, --yes` — confirm a paid Plus scan without an interactive prompt. Only consulted when the Plus-approval gate is on (`scan.plus_requires_approval`); `RAFTER_CONFIRM=1` is an equivalent env-var form. Ignored for `--mode fast`.
+- `-y, --yes` — confirm a paid Plus scan without an interactive prompt. Only consulted when the Plus-approval gate is on (`scan.plus_requires_approval`); `RAFTER_CONFIRM=1` is an equivalent env-var form. Ignored for `--mode fast`. It does not pass a [limit on remote scans](#limits-on-remote-scans).
+- `--override-limit REASON` — start this scan although a [limit on remote scans](#limits-on-remote-scans) is reached. Only with a person's permission: the text says who allowed it and why. An empty text exits `2`
 - `--quiet` — suppress status messages on stderr
 - `-h, --help`
 
@@ -96,6 +99,46 @@ Trigger a new security scan for a repository.
 - With a TTY: rafter prompts `[y/N]` before submitting.
 - Without a TTY (agent/CI): rafter refuses with exit code `5` unless `--yes` or `RAFTER_CONFIRM=1` is present.
 - Precedence is **additive (OR)**: a project `.rafter.yml` can turn the gate *on*, but cannot turn *off* a gate the machine owner enabled in global config. `fast` scans are never gated.
+
+#### Limits on remote scans
+
+Three settings under `scan`, in the user's config (`rafter agent config set scan.cooldown 24h`) and in `.rafter.yml`. All are off by default, and then no command behaves differently and nothing is recorded.
+
+| Setting | Value | Effect |
+|---------|-------|--------|
+| `cooldown` | `30m`, `24h`, `7d` (up to `365d`), or `off` | The least time between two scans of one repository, whatever the branch or mode |
+| `monthly_cap` | a whole number, or `off` | At most this many scans a month. `0` allows none without an override |
+| `require_approval` | `true` or `false` | Every scan needs a person's yes |
+
+- **Where they apply:** `rafter run`, `rafter scan`, `rafter scan remote`, `rafter sites create`, `rafter sites scan`, and the MCP tools `sites_create` and `sites_scan`. (The MCP server has no tool that starts a code scan.) Local scans are never limited. For a site, the cooldown counts per site.
+- **Precedence:** the stricter value of the two files counts. A project can tighten the user's limits, never loosen them. An invalid value gets a warning and is ignored.
+- **The cap's number:** for code scans, the scans your Rafter account used in its current billing period, Fast and Plus together, as `rafter usage` shows them, with the account's own reset date. When the API does not say, and for site scans, which that number leaves out, it is the number of scans started on this machine in the calendar month (UTC). The message and the JSON say which.
+- **The record:** `~/.rafter/remote-scans.json`, shared by both CLIs, written only when a limit is set. A scan is entered under a lock before its request goes out, so scans started at the same time cannot pass a limit together. A request the server refuses is taken out again; one whose connection broke still counts. A scan that rafter saw fail starts no cooldown and is not counted. When the record cannot be read or written, rafter says so on stderr and holds nothing back because of it. An entry from the future (the clock was wrong) counts from the moment it is noticed.
+- **When a limit stops a scan:** no scan is requested, and the command exits `7`. stderr names the limit, the time the next scan is allowed, and the last scan of that repository with the `rafter get` command for its result. If that scan covered the commit at the tip of the branch, this comes first. rafter knows the commit only when it can ask this checkout's `origin`. With `--format json` (the default for `rafter sites`) stdout holds the same as an object:
+
+```json
+{
+  "error": "scan_limit_reached",
+  "limits": ["cooldown"],
+  "message": "This commit (4b825dc) was already scanned, 2026-12-30 17:05 UTC. Read its result with: ...",
+  "target": "org/repo",
+  "branch": "main",
+  "commit": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+  "same_commit_scanned": true,
+  "last_scan": {"id": "abc", "started_at": "2026-12-30T17:05:11.120Z", "branch": "main", "commit": "4b825dc642cb6eb9a060e54bf8d69288fbee4904", "get": "rafter get abc"},
+  "next_allowed_at": "2026-12-31T17:05:11.120Z",
+  "cooldown": "24h",
+  "monthly_cap": {"limit": 16, "used": 9, "counted": "account", "resets_at": "2027-01-17T05:03:53.652Z"},
+  "require_approval": false
+}
+```
+
+  `limits` holds every limit that is reached: `cooldown`, `monthly_cap`, `require_approval`. `last_scan`, `monthly_cap`, `branch`, `commit` and `next_allowed_at` can be `null`; `counted` is `account` or `this_machine`. The MCP tools return this object as a normal answer.
+- **Passing a limit:** at a terminal, rafter asks `Start this scan anyway? [y/N]`. Elsewhere, `--override-limit "<who allowed it and why>"` (`override_limit` in the MCP tools) passes every limit for one scan. Either way rafter prints a warning and writes a `policy_override` entry with the reason to the audit log (`rafter agent audit --event policy_override`). `--yes` and `RAFTER_CONFIRM=1` confirm a paid Plus scan only; a yes at the Plus prompt also counts for `require_approval`.
+- **For agents:** with the rafter hook installed, an agent's `rafter agent config set` on these settings, and its writes to `~/.rafter/`, are blocked, as they are for the hook's own settings.
+- **GitHub Action:** it reads `monthly_cap` and `require_approval` from `.rafter.yml` when the job has checked the repository out, and takes the count from the account. A runner keeps no record, so `cooldown` is not checked there, nor is it for `rafter run` in CI jobs that start with an empty home folder.
+
+These limits guide agents that follow the rules. They are not a lock: a process with a shell and the API key can edit the files or call the API directly.
 
 #### Scan request body (provider fields)
 
@@ -182,7 +225,7 @@ After either budget is exhausted the command exits `1`. If the failures reached 
 
 ### rafter usage [OPTIONS]
 
-Check API quota and usage statistics.
+Check API quota and usage statistics. When a [limit on remote scans](#limits-on-remote-scans) is set, the JSON also has `scan_limits`: `cooldown`, `monthly_cap`, `require_approval` and `overrides_this_month`, the number of scans that passed a limit on this machine this month.
 
 - `-k, --api-key TEXT` — API key. Resolution order: this flag → `RAFTER_API_KEY` env → `backend.apiKey` in global config (see `rafter agent config`)
 - `-h, --help`
@@ -1754,6 +1797,11 @@ scan:
   # `RAFTER_CONFIRM=1` is present, and prompts when a TTY is attached. Additive
   # (OR) with the global config: a project file can turn this ON but never OFF.
   plus_requires_approval: false
+  # Default: off. Limits on remote scans; the stricter of this file and the
+  # user's config counts. See "Limits on remote scans".
+  cooldown: 24h
+  monthly_cap: 16
+  require_approval: false
 ignore:
   - paths: ["tests/fixtures/**", "*.example.env"]
     rules: ["AWS Access Key", "Generic API Key"]

@@ -1,5 +1,7 @@
 import { Command } from "commander";
 import { apiUrl, resolveKey, writePayload, EXIT_GENERAL_ERROR, apiClient} from "../../utils/api.js";
+import { siteClaimId, siteTarget } from "../../core/scan-limits.js";
+import { checkOverrideReason, OVERRIDE_LIMIT_FLAG, OVERRIDE_LIMIT_HELP, passScanLimits } from "../backend/limit-gate.js";
 import { describeSitesError, rejectUnsupportedFormat } from "./errors.js";
 
 const VALID_SECTIONS = new Set(["flight", "security", "dns"]);
@@ -19,11 +21,13 @@ export interface SitesScanOpts {
   format?: string;
   sections?: string;
   quiet?: boolean;
+  overrideLimit?: string;
 }
 
 /** Trigger a re-scan of an existing site, identified by project id or URL. Returns the process exit code. */
 export async function runSitesScan(projectIdOrUrl: string, opts: SitesScanOpts): Promise<number> {
   if (rejectUnsupportedFormat(opts.format)) return EXIT_GENERAL_ERROR;
+  checkOverrideReason(opts.overrideLimit);
   const key = resolveKey(opts.apiKey);
 
   const body: Record<string, unknown> = looksLikeUrl(projectIdOrUrl)
@@ -40,14 +44,21 @@ export async function runSitesScan(projectIdOrUrl: string, opts: SitesScanOpts):
     body.sections = sections;
   }
 
+  const claim = await passScanLimits(
+    { kind: "site", target: siteTarget(projectIdOrUrl), name: projectIdOrUrl, command: `rafter sites scan ${projectIdOrUrl}` },
+    key,
+    { overrideLimit: opts.overrideLimit, format: opts.format ?? "json" },
+  );
   try {
     const { data } = await apiClient.post(
       apiUrl("static/sites/scan"),
       body,
       { headers: { "x-api-key": key } }
     );
+    claim?.started(siteClaimId(data));
     return writePayload(data, opts.format, opts.quiet);
   } catch (e: any) {
+    claim?.requestFailed(e);
     const { message, exitCode } = describeSitesError(e);
     console.error(`Error: ${message}`);
     return exitCode;
@@ -61,6 +72,7 @@ export function createSitesScanCommand(): Command {
     .option("-k, --api-key <key>", "API key or RAFTER_API_KEY env var")
     .option("-f, --format <format>", "json | md", "json")
     .option("--sections <sections>", "comma-separated subset of flight,security,dns (default: all)")
+    .option(OVERRIDE_LIMIT_FLAG, OVERRIDE_LIMIT_HELP)
     .option("--quiet", "suppress status messages")
     .action(async (projectIdOrUrl, opts) => {
       process.exit(await runSitesScan(projectIdOrUrl, opts));
