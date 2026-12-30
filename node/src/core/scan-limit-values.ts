@@ -29,6 +29,20 @@ export function parseMonthlyCap(value: unknown): number | null | undefined {
     ? value as number : undefined;
 }
 
+const OFF = /^(?:off|no|false)$/i;
+const ON = /^(?:on|yes|true)$/i;
+
+/**
+ * A limit from the text that stands in `.rafter.yml`. The two CLIs' YAML
+ * parsers disagree on `yes`, `off`, `010` and `1_0`, so neither decides.
+ */
+export function limitAsWritten(key: string, text: unknown): unknown {
+  if (typeof text !== "string") return text;
+  if (key === "require_approval") return ON.test(text) ? true : OFF.test(text) ? false : text;
+  if (OFF.test(text)) return "off";
+  return key === "monthly_cap" && /^[0-9]{1,9}$/.test(text) ? Number(text) : text;
+}
+
 /** The value that allows fewer scans: the longer cooldown, the lower cap. "No limit" loses to any limit. */
 function stricter(parse: (v: unknown) => number | null | undefined, wins: (a: number, b: number) => boolean) {
   return (values: unknown[]): any => values.reduce((best, v) => {

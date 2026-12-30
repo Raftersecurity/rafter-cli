@@ -8,7 +8,7 @@ from pathlib import Path
 from ..utils.git import get_git_root
 from ..utils.rule_text import read_rule_text
 from .policy_keys import camel_aliases, unknown_key_warnings
-from .scan_limits import COOLDOWN_EXPECTED, INVALID, MONTHLY_CAP_EXPECTED, parse_cooldown, parse_monthly_cap
+from .scan_limits import COOLDOWN_EXPECTED, INVALID, MONTHLY_CAP_EXPECTED, limit_as_written, parse_cooldown, parse_monthly_cap
 from .warn_once import reading_file, warn_once
 
 
@@ -85,13 +85,16 @@ def load_policy(base_dir: str | Path | None = None) -> dict | None:
         import yaml
 
         reading_file(path, path.read_bytes())
-        raw = yaml.safe_load(read_rule_text(path))
+        text = read_rule_text(path)
+        raw = yaml.safe_load(text)
         if not raw or not isinstance(raw, dict):
             return None
         if _unknown_keys_reported:
             for warning in unknown_key_warnings(raw):
                 warn_once(warning)
         raw = _normalize_key_spelling(raw)
+        if isinstance(raw.get("scan"), dict):
+            raw["scan"].update(_limits_as_written(text))
         return _validate_policy(_map_policy(raw), raw)
     except OSError as e:
         warn_once(f"Warning: Cannot read policy file {path}: {e}")
@@ -103,6 +106,17 @@ def load_policy(base_dir: str | Path | None = None) -> dict | None:
         # Node loader.
         warn_once(f"Warning: Failed to parse policy file {path}: {e}")
         return None
+
+
+def _limits_as_written(text: str) -> dict:
+    """The scan limits as the text of the file gives them; of a key given twice, the last."""
+    import yaml
+
+    loaded = yaml.load(text, Loader=yaml.BaseLoader)  # every scalar is a string
+    scan = _normalize_key_spelling(loaded).get("scan") if isinstance(loaded, dict) else None
+    if not isinstance(scan, dict):
+        return {}
+    return {k: limit_as_written(k, scan[k]) for k in ("cooldown", "monthly_cap", "require_approval") if k in scan}
 
 
 def _snake_keys(d: dict, aliases: dict[str, str]) -> dict:

@@ -5,7 +5,7 @@ import http from "http";
 import os from "os";
 import path from "path";
 import { AddressInfo } from "net";
-import { claimScan, isStop, repoTarget, ScanClaim, siteTarget } from "../src/core/scan-limits.js";
+import { claimScan, isStop, loadScanLimits, repoTarget, ScanClaim, siteTarget } from "../src/core/scan-limits.js";
 import { parseCooldown, parseMonthlyCap } from "../src/core/scan-limit-values.js";
 import { passScanLimits } from "../src/commands/backend/limit-gate.js";
 import { decidePretool } from "../src/commands/hook/pretool.js";
@@ -20,7 +20,7 @@ vi.mock("../src/utils/prompt.js", () => ({ askYesNo: vi.fn() }));
  */
 const CASES = JSON.parse(fs.readFileSync(path.join(__dirname, "../../fixtures/scan-limits.json"), "utf-8"));
 const CLI = path.join(__dirname, "../dist/index.js");
-const api = { posts: [] as string[], gets: 0, usage: null as { fast: number; plus: number } | null, status: 200, delay: 0, scan: "completed" };
+const api = { posts: [] as string[], gets: 0, usage: null as { fast: number; plus: number } | null, answered: 0, drop: false, status: 200, delay: 0, scan: "completed" };
 const oldCwd = process.cwd();
 let server: http.Server;
 let home: string;
@@ -51,14 +51,15 @@ beforeAll(async () => {
     const send = (code: number, body: object) => { res.writeHead(code, { "content-type": "application/json" }); res.end(JSON.stringify(body)); };
     if (req.method === "POST") {
       api.posts.push(req.url!);
-      setTimeout(() => send(api.status, { scan_id: `scan-${api.posts.length}` }), api.delay);
+      if (api.drop) return void req.socket.destroy();
+      setTimeout(() => { api.answered++; send(api.status, { scan_id: `scan-${api.posts.length}` }); }, api.delay);
     } else if (req.url!.includes("static/scan")) {
       send(200, { status: api.scan });
     } else {
       api.gets++;
       const { usage } = api;
       if (!usage) return send(500, {});
-      send(200, { quota: { fast: { used: usage.fast }, plus: { used: usage.plus }, quota_reset_date: new Date(Date.now() + 5 * 86_400_000).toISOString() } });
+      send(200, { quota: { fast: { used: usage.fast + api.answered }, plus: { used: usage.plus }, quota_reset_date: new Date(Date.now() + 5 * 86_400_000).toISOString() } });
     }
   });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
@@ -73,7 +74,7 @@ beforeEach(() => {
   process.chdir(path.join(home, "repo"));
   vi.stubEnv("HOME", home);
   vi.stubEnv("RAFTER_API_URL", url);
-  Object.assign(api, { posts: [], gets: 0, usage: null, status: 200, delay: 0, scan: "completed" });
+  Object.assign(api, { posts: [], gets: 0, usage: null, answered: 0, drop: false, status: 200, delay: 0, scan: "completed" });
   return () => vi.unstubAllEnvs();
 });
 
@@ -88,12 +89,19 @@ describe("values and names", () => {
 });
 
 describe("the decision", () => {
+  it.each(CASES.policies)("reads the policy %j", (text, want) => {
+    fs.writeFileSync(path.join(home, "repo", ".rafter.yml"), text);
+    const got = loadScanLimits();
+    expect([got.cooldown?.text ?? null, got.monthlyCap, got.requireApproval]).toEqual(want);
+  });
+
   it.each(CASES.scenarios.map((s: any) => [s.name, s]))("%s", async (_name, s: any) => {
     const now = Date.now();
     configure(s.user ?? {});
     if (s.project) fs.writeFileSync(path.join(home, "repo", ".rafter.yml"), JSON.stringify({ scan: s.project }));
     if (s.scans) fs.writeFileSync(state(), JSON.stringify({ version: 1, scans: s.scans.map((e: any, i: number) => ({
       id: `e${i}`, kind: "code", target: "github:o/r", scan_id: `s${i}`, commit: null, started_at: new Date(now - e.minutes * 60_000).toISOString(), ...e,
+      ...("answered_in_minutes" in e ? { answered_at: new Date(now + e.answered_in_minutes * 60_000).toISOString() } : {}),
     })) }));
     const before = s.scans ? fs.readFileSync(state(), "utf-8") : null;
     api.usage = s.usage ?? null;
@@ -130,6 +138,9 @@ describe("the decision", () => {
 
 describe("the CLI", () => {
   it("writes and asks nothing when no limit is set", async () => {
+    fs.writeFileSync(path.join(home, "repo", ".rafter.yml"), "bogus: 1\ncommand_policy:\n  require_approval: [npm publish]\n");
+    expect((await start([...RUN, "--quiet"])).err).toBe("");
+    api.posts = [];
     expect((await start(RUN)).code).toBe(0);
     expect(api).toMatchObject({ gets: 0, posts: ["/api/static/scan"] });
     expect(fs.existsSync(state())).toBe(false);
@@ -155,7 +166,7 @@ describe("the CLI", () => {
     expect(api.posts).toHaveLength(2);
     const entry = JSON.parse(fs.readFileSync(path.join(home, ".rafter", "audit.jsonl"), "utf-8"));
     expect(entry).toMatchObject({ eventType: "policy_override", resolution: { actionTaken: "overridden", overrideReason: "Ann: release check" } });
-    api.usage = { fast: 2, plus: 0 };
+    api.usage = { fast: 0, plus: 0 };
     expect(JSON.parse((await start(["usage"])).out).scan_limits).toEqual({ cooldown: "1h", monthly_cap: 1, require_approval: false, overrides_this_month: 1 });
   });
 
@@ -165,6 +176,35 @@ describe("the CLI", () => {
     const codes = await Promise.all([1, 2, 3, 4, 5].map((i) => start(["run", "--repo", `o/r${i}`, "--branch", "main", "--skip-interactive", "--quiet"]).then((r) => r.code)));
     expect(codes.sort()).toEqual([0, 0, 7, 7, 7]);
     expect(api.posts).toHaveLength(2);
+  });
+
+  it("claims made at once are all in the record", async () => {
+    configure({ monthlyCap: 1000 });
+    const claim = `const m = await import(${JSON.stringify(path.join(__dirname, "../dist/core/scan-limits.js"))});
+      for (let i = 0; i < 15; i++) await m.claimScan({ kind: "site", target: "site:" + process.pid + "-" + i, name: "n", command: "c" }, "k", { how: "" });`;
+    await Promise.all([1, 2, 3, 4, 5].map(() => new Promise((resolve) =>
+      spawn("node", ["--input-type=module", "-e", claim], { cwd: path.join(home, "repo"), env: { ...process.env, HOME: home }, stdio: "ignore" }).on("close", resolve))));
+    expect(scans()).toHaveLength(75);
+  });
+
+  it("a broken connection holds the next scan back for ten minutes, not for the cooldown", async () => {
+    configure({ cooldown: "24h" });
+    api.drop = true;
+    expect((await start(RUN)).code).toBe(1);
+    const r = await start([...RUN, "--format", "json"]);
+    expect(r.code).toBe(7);
+    expect(r.err).toContain("No answer came back, so it may not have started");
+    expect(Date.parse(JSON.parse(r.out).next_allowed_at) - Date.now()).toBeLessThan(600_000);
+  });
+
+  it("the reason is kept without secrets, and cut between characters", async () => {
+    configure({ requireApproval: true });
+    const key = "AKIA" + "Q3EGR7XZ2MNB4TYU";
+    await start([...RUN, "--override-limit", `${key} ${"a".repeat(499)}\u{1F600}`]);
+    const text = fs.readFileSync(state(), "utf-8") + fs.readFileSync(path.join(home, ".rafter", "audit.jsonl"), "utf-8");
+    expect(text).not.toContain(key);
+    await start([...RUN, "--override-limit", `${"a".repeat(499)}\u{1F600}b`]);
+    expect(scans()[1].override.reason).toBe(`${"a".repeat(499)}\u{1F600}`);
   });
 
   it("a request that fails, or a scan that failed, starts no cooldown", async () => {

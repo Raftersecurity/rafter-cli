@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 import sys
-from typing import Callable
+from typing import Callable, NoReturn
 
 import requests
 import typer
@@ -42,13 +42,17 @@ def pass_scan_limits(
     if isinstance(result, LimitStop) and sys.stdin.isatty():
         print(f"{result.text}\n  Start this scan anyway? [y/N] ", end="", file=sys.stderr, flush=True)
         if sys.stdin.readline().strip().lower() not in ("y", "yes"):
-            raise typer.Exit(code=EXIT_SCAN_LIMIT)
+            _stop(result, fmt)
         result = ask("confirmed at a terminal")
     if not isinstance(result, LimitStop):
         return result
     print(result.message, file=sys.stderr)
+    _stop(result, fmt)
+
+
+def _stop(stop: LimitStop, fmt: str) -> NoReturn:
     if fmt == "json":
-        print(json.dumps(result.json, indent=2))
+        print(json.dumps(stop.json, indent=2))
     raise typer.Exit(code=EXIT_SCAN_LIMIT)
 
 
@@ -64,7 +68,7 @@ def post_claimed(claim: ScanClaim | None, post: Callable[[], requests.Response])
         try:
             claim.started(site_claim_id(resp.json()))
         except ValueError:
-            pass
+            claim.request_failed()  # a page of some proxy, not an answer of the API
     elif claim:
         claim.request_failed()
     return resp

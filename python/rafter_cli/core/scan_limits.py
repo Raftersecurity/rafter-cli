@@ -19,9 +19,8 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
-from urllib.parse import urlsplit
 
-from .config_schema import get_rafter_dir
+from .config_schema import get_config_path, get_rafter_dir
 from .warn_once import escape_unsafe, warn_once
 
 # ── values ──────────────────────────────────────────────────────────
@@ -62,6 +61,22 @@ def parse_monthly_cap(value: Any) -> Any:
     return int(value) if 0 <= value <= _MAX_MONTHLY_CAP and value == int(value) else INVALID
 
 
+_OFF = re.compile(r"off|no|false", re.I)
+_ON = re.compile(r"on|yes|true", re.I)
+
+
+def limit_as_written(key: str, text: Any) -> Any:
+    """A limit from the text that stands in ``.rafter.yml``. The two CLIs' YAML
+    parsers disagree on ``yes``, ``off``, ``010`` and ``1_0``, so neither decides."""
+    if not isinstance(text, str):
+        return text
+    if key == "require_approval":
+        return True if _ON.fullmatch(text) else False if _OFF.fullmatch(text) else text
+    if _OFF.fullmatch(text):
+        return "off"
+    return int(text) if key == "monthly_cap" and re.fullmatch(r"[0-9]{1,9}", text) else text
+
+
 def _stricter(parse: Callable, wins: Callable) -> Callable[[list], Any]:
     """The value that allows fewer scans. "No limit" loses to any limit."""
 
@@ -97,7 +112,8 @@ _STATE_FILE = "remote-scans.json"
 _STATE_SHOWN = f"~/.rafter/{_STATE_FILE}"
 #: Longer than the longest cooldown.
 _KEEP = timedelta(days=400)
-#: A request without an answer after this time is no longer on its way.
+#: How long a request without an answer counts: long enough for one that is on its
+#: way, and no longer, because the scan may never have started.
 _IN_FLIGHT = timedelta(minutes=10)
 _USAGE_TIMEOUT = (10, 10)
 _MAX_REASON_LENGTH = 500
@@ -126,8 +142,31 @@ class ScanRequest:
     mode: str | None = None
 
 
+#: A limit in the text of a settings file. ``command_policy.require_approval`` is a list, and is not one.
+_NAMES_LIMIT = re.compile(r"""cooldown|monthly_?cap|require_?approval["']?\s*:[ \t]*[^\s\[]""", re.I)
+
+
+def _limit_is_named() -> bool:
+    """Could a limit be set? Where none is named, the settings are not even loaded,
+    which could print warnings."""
+    from .policy_loader import find_policy_file
+
+    for find in (get_config_path, find_policy_file):
+        try:
+            file = find()
+            if file and _NAMES_LIMIT.search(file.read_bytes().decode("utf-8", errors="replace")):
+                return True
+        except FileNotFoundError:
+            pass
+        except Exception:
+            return True
+    return False
+
+
 def load_scan_limits() -> ScanLimits:
     """The limits in effect: the user's config, tightened by the project's policy."""
+    if not _limit_is_named():
+        return ScanLimits()
     from .config_manager import ConfigManager
     from .config_schema import ScanConfig
     from .policy_loader import load_policy
@@ -156,20 +195,22 @@ def load_scan_limits() -> ScanLimits:
 
 # ── what is scanned ─────────────────────────────────────────────────
 
+#: scheme, user and port are all optional: ``git@github.com:o/r``, ``https://github.com/o/r``, ``github.com/o/r``.
 _GITHUB_PREFIX = re.compile(
-    r"^(?:git@github\.com:|(?:ssh://git@|git://|https?://(?:www\.)?)github\.com/|/+)", re.I
+    r"^(?:(?:[a-z][a-z0-9+.-]*://)?(?:[^/@\s]*@)?(?:www\.)?github\.com(?::[0-9]+/|[:/])|/+)", re.I
 )
+_ANY_HOST = re.compile(r"^[a-z][a-z0-9+.-]*://[^/]+/", re.I)
 
 
 def repo_target(repo: str, provider: str | None = None) -> str:
     """One name for all the ways to write a repository that the API takes as the same one."""
+    host = (provider or "github").lower()
     s = repo.strip()
     before = None
     while before != s:
         before = s
-        s = _GITHUB_PREFIX.sub("", s)
+        s = (_GITHUB_PREFIX if host == "github" else _ANY_HOST).sub("", s)
     parts = [p for p in re.split(r"[?#]", s)[0].split("/") if p]
-    host = (provider or "github").lower()
     if host == "github":
         parts = parts[:2]
     if parts:
@@ -178,13 +219,12 @@ def repo_target(repo: str, provider: str | None = None) -> str:
 
 
 def site_target(project_id_or_url: str) -> str:
-    try:
-        hostname = urlsplit(project_id_or_url.strip()).hostname if "://" in project_id_or_url else None
-    except ValueError:
-        hostname = None
-    if hostname:
-        return f"site:{re.sub(r'^www[.]', '', hostname)}"
-    return f"site:{project_id_or_url.strip().lower()}"
+    s = project_id_or_url.strip().lower()
+    # A project id has no dot; a URL may come without its scheme.
+    if "." not in s and "://" not in s:
+        return f"site:{s}"
+    host = re.split(r"[/?#]", re.sub(r"^[a-z][a-z0-9+.-]*://", "", s))[0].split("@")[-1]
+    return "site:" + re.sub(r"\.$", "", re.sub(r"^www\.", "", re.sub(r":[0-9]*$", "", host)))
 
 
 def site_claim_id(data: Any) -> str | None:
@@ -231,11 +271,16 @@ def _started(scan: dict) -> datetime:
     return _parse_time(scan["started_at"])
 
 
+def _answered(scan: dict) -> bool:
+    """Did the server take it? Without an answer, nobody knows."""
+    return bool(scan["scan_id"]) or "answered_at" in scan
+
+
 def _is_started_scan(s: Any) -> bool:
     return (
         isinstance(s, dict)
         and all(isinstance(s.get(k), str) for k in ("id", "kind", "target", "started_at"))
-        and _parse_time(s["started_at"]) is not None
+        and all(re.match(r"\d{4}-\d\d-\d\dT", str(t)) and _parse_time(t) for t in (s["started_at"], s.get("answered_at", s["started_at"])))
     )
 
 
@@ -291,7 +336,7 @@ def _with_state(change: Callable[[list, bool], Any]) -> Any:
                 s["started_at"] = _iso(now)
 
         result = change(kept, problem is None)
-        after = json.dumps({"version": 1, "scans": kept}, indent=2, ensure_ascii=False) + "\n"
+        after = json.dumps({"version": 1, "scans": kept}, indent=2) + "\n"
         if problem in (None, _BAD_JSON) and after != before and (before or kept):
             try:
                 write_user_file(path, after, copy=problem == _BAD_JSON, mode=0o600)
@@ -397,13 +442,17 @@ def _decide(
 ) -> LimitStop | None:
     now = _now()
     name = escape_unsafe(req.name)
-    counted = [s for s in scans if s["kind"] == req.kind and not s.get("failed")]
+    counted = [
+        s for s in scans
+        if s["kind"] == req.kind and not s.get("failed") and (_answered(s) or now - _started(s) < _IN_FLIGHT)
+    ]
+    # A site is named by its URL or by its project id, which its scans are read with.
+    ids = {s["scan_id"] for s in scans if s["target"] == req.target and s["scan_id"]}
     of_target = sorted(
         (
             s for s in counted
-            # A site is named by its URL or by its project id, which its scans are read with.
             if s["target"] == req.target
-            or (s["kind"] == "site" and s["scan_id"] and site_target(s["scan_id"]) == req.target)
+            or (s["kind"] == "site" and s["scan_id"] and (s["scan_id"] in ids or site_target(s["scan_id"]) == req.target))
         ),
         key=_started,
         reverse=True,
@@ -415,7 +464,8 @@ def _decide(
     cap = None
 
     if limits.cooldown and of_target:
-        next_ = _started(of_target[0]) + timedelta(seconds=limits.cooldown_seconds)
+        wait = timedelta(seconds=limits.cooldown_seconds)
+        next_ = _started(of_target[0]) + (wait if _answered(of_target[0]) else min(wait, _IN_FLIGHT))
         if now < next_:
             reached.append("cooldown")
             free.append(next_)
@@ -426,10 +476,10 @@ def _decide(
     if limits.monthly_cap is not None:
         resets_at = account.resets_at if account else _next_month(now)
         if account:
-            # Scans that started since the account was asked, or are on their way to it.
+            # Scans the account may not have counted yet when it was asked.
             used = account.used + sum(
                 1 for s in counted
-                if _started(s) >= account.asked_at or (not s["scan_id"] and now - _started(s) < _IN_FLIGHT)
+                if not _answered(s) or _parse_time(s.get("answered_at", s["started_at"])) >= account.asked_at
             )
         else:
             used = sum(1 for s in counted if _started(s) >= _month_start(now))
@@ -466,7 +516,10 @@ def _decide(
     same = next((s for s in of_target if commit and s.get("commit") == commit), None)
     last = same or (of_target[0] if of_target else None)
     get = f"rafter {'sites ' if req.kind == 'site' else ''}get {last['scan_id']}" if last and last["scan_id"] else None
-    read = f"Read its result with: {get}" if get else "Its id is not known here; look for it at https://rafter.so/dashboard"
+    if last and not _answered(last):
+        read = "No answer came back, so it may not have started; see https://rafter.so/dashboard"
+    else:
+        read = f"Read its result with: {get}" if get else "Its id is not known here; look for it at https://rafter.so/dashboard"
     said = []
     if same:
         said.append(f"This commit ({commit[:7]}) was already scanned, {_shown_time(_started(same))}. {read}")
@@ -513,19 +566,19 @@ class ScanClaim:
 
     def started(self, scan_id: str | None = None) -> None:
         """The server took it; ``scan_id`` is what reads its result, when the answer says so."""
-        if not (isinstance(scan_id, str) and _SCAN_ID.fullmatch(scan_id)):
-            return
 
         def change(scans: list, _readable: bool) -> None:
             for s in scans:
                 if s["id"] == self._id:
-                    s["scan_id"] = scan_id
+                    s["answered_at"] = _iso(_now())
+                    if isinstance(scan_id, str) and _SCAN_ID.fullmatch(scan_id):
+                        s["scan_id"] = scan_id
 
         _with_state(change)
 
     def request_failed(self, error: BaseException | None = None) -> None:
-        """The request failed. It still counts when the connection broke after it was
-        sent: the scan may be running."""
+        """The request failed. It counts for a while when the connection broke: the
+        scan may be running."""
         import requests
         import urllib3
 

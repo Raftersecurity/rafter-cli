@@ -10,10 +10,26 @@
   ],
   "same_repo": [
     "o/r", "O/R", "o/r.git", " o/r ", "o/r/", "/o/r", "o/r@main", "o/r?x=1", "https://github.com/o/r", "https://www.github.com/o/r.git",
-    "http://github.com/o/r/tree/main", "git@github.com:o/r.git", "ssh://git@github.com/o/r", "git://github.com/o/r", "https://github.com/https://github.com/o/r"
+    "http://github.com/o/r/tree/main", "git@github.com:o/r.git", "ssh://git@github.com/o/r", "git://github.com/o/r", "https://github.com/https://github.com/o/r",
+    "github.com/o/r", "www.github.com/o/r", "https://x@github.com/o/r", "https://x:y@github.com/o/r.git", "ssh://git@github.com:22/o/r"
   ],
-  "other_repos": [["o/r2", null], ["p/r", null], ["o/r", "gitlab"], ["o/sub/r", "gitlab"]],
-  "same_site": ["https://example.com", "https://www.Example.com/a?b", "http://example.com:8080/"],
+  "other_repos": [["o/r2", null], ["p/r", null], ["o/r", "gitlab"], ["o/sub/r", "gitlab"], ["mygithub.com/o/r", null]],
+  "same_site": ["https://example.com", "https://www.Example.com/a?b", "http://example.com:8080/", "example.com", "example.com/", "www.example.com/a", "https://me@example.com."],
+  "policies": [
+    ["scan: {cooldown: 24h, monthly_cap: 3, require_approval: true}", ["24h", 3, true]],
+    ["scan:\n  require_approval: yes", [null, null, true]],
+    ["scan:\n  requireApproval: On\n  monthlyCap: '7'", [null, 7, true]],
+    ["scan:\n  require_approval: no\n  cooldown: off\n  monthly_cap: Off", [null, null, false]],
+    ["scan:\n  monthly_cap: 010", [null, 10, false]],
+    ["scan:\n  monthly_cap: 1_0", [null, null, false]],
+    ["scan:\n  monthly_cap: 1:30", [null, null, false]],
+    ["scan:\n  monthly_cap: 0x10", [null, null, false]],
+    ["scan:\n  monthly_cap:\n  cooldown: ~", [null, null, false]],
+    ["scan:\n  monthly_cap: 5\n  monthly_cap: 6", [null, 6, false]],
+    ["scan:\n  cooldown: 24h\nscan:\n  monthly_cap: 3", [null, 3, false]],
+    ["command_policy:\n  require_approval: [npm publish]", [null, null, false]],
+    ["scan: [cooldown", [null, null, false]]
+  ],
   "asked": [
     "rafter run --override-limit 'Ann said so'",
     "rafter run --override-limit=Ann",
@@ -61,6 +77,11 @@
     {"name": "that yes passes no other limit", "user": {"require_approval": true, "cooldown": "1h"}, "approved": true, "scans": [{"minutes": 1}], "stopped_by": ["cooldown"]},
     {"name": "cap by the account, fast and plus", "user": {"monthly_cap": 5}, "usage": {"fast": 3, "plus": 2}, "stopped_by": ["monthly_cap"], "used": 5, "counted": "account"},
     {"name": "cap by the account, one left", "user": {"monthly_cap": 5}, "usage": {"fast": 4, "plus": 0}, "scans": [{"minutes": 30}, {"minutes": 40}], "stopped_by": null},
+    {"name": "a scan answered after the account was asked", "user": {"monthly_cap": 5}, "usage": {"fast": 4, "plus": 0}, "scans": [{"minutes": 1, "answered_in_minutes": 1}], "stopped_by": ["monthly_cap"], "used": 5, "counted": "account"},
+    {"name": "no answer yet holds back for ten minutes", "user": {"cooldown": "24h"}, "scans": [{"minutes": 4, "scan_id": null}], "stopped_by": ["cooldown"], "free_in_minutes": 6},
+    {"name": "no answer at all is forgotten after that", "user": {"cooldown": "24h", "monthly_cap": 1}, "scans": [{"minutes": 11, "scan_id": null}], "stopped_by": null},
+    {"name": "an answer without an id counts in full", "user": {"cooldown": "24h"}, "scans": [{"minutes": 11, "scan_id": null, "answered_in_minutes": -11}], "stopped_by": ["cooldown"], "last": null, "free_in_minutes": 1429},
+    {"name": "a site by its URL, scanned by id before", "kind": "site", "target": "site:example.com", "user": {"cooldown": "1h"}, "scans": [{"minutes": 300, "kind": "site", "target": "site:example.com", "scan_id": "p1"}, {"minutes": 1, "kind": "site", "target": "site:p1", "scan_id": "p1"}], "stopped_by": ["cooldown"], "last": "p1", "get": "rafter sites get p1"},
     {"name": "a request on its way takes the last one", "user": {"monthly_cap": 5}, "usage": {"fast": 4, "plus": 0}, "scans": [{"minutes": 1, "scan_id": null}], "stopped_by": ["monthly_cap"], "used": 5, "counted": "account", "last": null},
     {"name": "the account does not say: counted here", "user": {"monthly_cap": 1}, "scans": [{"minutes": 0}], "stopped_by": ["monthly_cap"], "used": 1, "counted": "this_machine"},
     {"name": "last month does not count", "user": {"monthly_cap": 1}, "scans": [{"minutes": 46080}], "stopped_by": null},

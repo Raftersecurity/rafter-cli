@@ -14,9 +14,9 @@ import fs from "fs";
 import path from "path";
 import { randomUUID } from "crypto";
 import { acquireLock, AuditLogger } from "./audit-logger.js";
-import { getRafterDir } from "./config-defaults.js";
+import { getConfigPath, getRafterDir } from "./config-defaults.js";
 import { ConfigManager } from "./config-manager.js";
-import { loadPolicy } from "./policy-loader.js";
+import { findPolicyFile, loadPolicy } from "./policy-loader.js";
 import { parseCooldown, parseMonthlyCap, ScanLimitSettings, tightenScanLimits } from "./scan-limit-values.js";
 import { escapeUnsafe, warnOnce } from "./warn-once.js";
 import { RegexScanner } from "../scanners/regex-scanner.js";
@@ -56,6 +56,8 @@ interface StartedScan {
   started_at: string;
   /** What `rafter get` or `rafter sites get` takes; null until the server gave it. */
   scan_id: string | null;
+  /** When the server took the scan. Without it, nobody knows whether it did. */
+  answered_at?: string;
   failed?: boolean;
   override?: { limits: LimitName[]; reason: string };
 }
@@ -64,16 +66,35 @@ const STATE_FILE = "remote-scans.json";
 const STATE_SHOWN = `~/.rafter/${STATE_FILE}`;
 /** Longer than the longest cooldown. */
 const KEEP_MS = 400 * 86_400_000;
-/** A request without an answer after this time is no longer on its way. */
+/**
+ * How long a request without an answer counts: long enough for one that is on
+ * its way, and no longer, because the scan may never have started.
+ */
 const IN_FLIGHT_MS = 10 * 60_000;
 const USAGE_TIMEOUT_MS = 10_000;
 const MAX_REASON_LENGTH = 500;
 
 // ── settings ────────────────────────────────────────────────────────
 
+/** A limit in the text of a settings file. `command_policy.require_approval` is a list, and is not one. */
+const NAMES_LIMIT = /cooldown|monthly_?cap|require_?approval["']?\s*:[ \t]*[^\s[]/i;
+
+/** Could a limit be set? Where none is named, the settings are not even loaded, which could print warnings. */
+function limitIsNamed(): boolean {
+  return [getConfigPath, findPolicyFile].some((find) => {
+    try {
+      const file = find();
+      return file !== null && NAMES_LIMIT.test(fs.readFileSync(file, "utf-8"));
+    } catch (e: any) {
+      return e.code !== "ENOENT";
+    }
+  });
+}
+
 /** The limits in effect: the user's config, tightened by the project's policy. */
 export function loadScanLimits(): ScanLimits {
   const settings: ScanLimitSettings = {};
+  if (!limitIsNamed()) return { cooldown: null, monthlyCap: null, requireApproval: false };
   // One source that cannot be read must not switch off the other's limits.
   for (const source of [() => new ConfigManager().load().agent?.scan, () => loadPolicy()?.scan]) {
     try {
@@ -94,32 +115,34 @@ export function anyLimit(limits: ScanLimits): boolean {
 
 // ── what is scanned ─────────────────────────────────────────────────
 
-const GITHUB_PREFIX = /^(?:git@github\.com:|(?:ssh:\/\/git@|git:\/\/|https?:\/\/(?:www\.)?)github\.com\/|\/+)/i;
+/** scheme, user and port are all optional: `git@github.com:o/r`, `https://github.com/o/r`, `github.com/o/r`. */
+const GITHUB_PREFIX = /^(?:(?:[a-z][a-z0-9+.-]*:\/\/)?(?:[^/@\s]*@)?(?:www\.)?github\.com(?::[0-9]+\/|[:/])|\/+)/i;
+const ANY_HOST = /^[a-z][a-z0-9+.-]*:\/\/[^/]+\//i;
 
 /** One name for all the ways to write a repository that the API takes as the same one. */
 export function repoTarget(repo: string, provider?: string): string {
+  const host = (provider || "github").toLowerCase();
   let s = repo.trim();
   for (let before = ""; before !== s;) {
     before = s;
-    s = s.replace(GITHUB_PREFIX, "");
+    s = s.replace(host === "github" ? GITHUB_PREFIX : ANY_HOST, "");
   }
   let parts = s.split(/[?#]/)[0].split("/").filter(Boolean);
-  const host = (provider || "github").toLowerCase();
   if (host === "github") parts = parts.slice(0, 2);
   if (parts.length > 0) parts.push(parts.pop()!.split("@")[0].replace(/\.git$/i, ""));
   return `${host}:${parts.join("/")}`.toLowerCase();
 }
 
 export function siteTarget(projectIdOrUrl: string): string {
-  try {
-    const { hostname } = new URL(projectIdOrUrl);
-    if (hostname) return `site:${hostname.replace(/^www\./, "")}`;
-  } catch { /* a project id */ }
-  return `site:${projectIdOrUrl.trim().toLowerCase()}`;
+  const s = projectIdOrUrl.trim().toLowerCase();
+  // A project id has no dot; a URL may come without its scheme.
+  if (!s.includes(".") && !s.includes("://")) return `site:${s}`;
+  const host = s.replace(/^[a-z][a-z0-9+.-]*:\/\//, "").split(/[/?#]/)[0].split("@").pop()!;
+  return `site:${host.replace(/:[0-9]*$/, "").replace(/^www\./, "").replace(/\.$/, "")}`;
 }
 
 /** The project id in an answer of the Sites API, which is what `rafter sites get` takes. */
-export function siteClaimId(data: any): string | undefined {
+function siteClaimId(data: any): string | undefined {
   return [data?.site?.id, data?.run?.project_id].find((id) => typeof id === "string");
 }
 
@@ -135,7 +158,7 @@ const SCAN_ID = /^[A-Za-z0-9_-]{1,128}$/;
 
 const isStartedScan = (s: any): s is StartedScan =>
   !!s && typeof s === "object" && [s.id, s.kind, s.target, s.started_at].every((v) => typeof v === "string")
-  && !Number.isNaN(Date.parse(s.started_at));
+  && [s.started_at, s.answered_at ?? s.started_at].every((t) => typeof t === "string" && /^\d{4}-\d\d-\d\dT/.test(t) && !Number.isNaN(Date.parse(t)));
 
 /** Read the record, let `change` work on it, and write it back when that changed it. */
 function withState<T>(change: (scans: StartedScan[], readable: boolean) => T): T {
@@ -243,10 +266,12 @@ function decide(limits: ScanLimits, req: ScanRequest, scans: StartedScan[], read
   const now = Date.now();
   const name = escapeUnsafe(req.name);
   const started = (s: StartedScan) => Date.parse(s.started_at);
-  const counted = scans.filter((s) => s.kind === req.kind && !s.failed);
+  const answered = (s: StartedScan) => s.scan_id !== null || s.answered_at !== undefined;
+  const counted = scans.filter((s) => s.kind === req.kind && !s.failed && (answered(s) || now - started(s) < IN_FLIGHT_MS));
+  // A site is named by its URL or by its project id, which its scans are read with.
+  const ids = new Set(scans.filter((s) => s.target === req.target && s.scan_id !== null).map((s) => s.scan_id));
   const ofTarget = counted
-    // A site is named by its URL or by its project id, which its scans are read with.
-    .filter((s) => s.target === req.target || (s.kind === "site" && s.scan_id !== null && siteTarget(s.scan_id) === req.target))
+    .filter((s) => s.target === req.target || (s.kind === "site" && s.scan_id !== null && (ids.has(s.scan_id) || siteTarget(s.scan_id) === req.target)))
     .sort((a, b) => started(b) - started(a));
   const reached: LimitName[] = [];
   const lines: string[] = [];
@@ -255,7 +280,8 @@ function decide(limits: ScanLimits, req: ScanRequest, scans: StartedScan[], read
   let cap: Record<string, unknown> | null = null;
 
   if (limits.cooldown && ofTarget.length > 0) {
-    const next = started(ofTarget[0]) + limits.cooldown.seconds * 1000;
+    const wait = limits.cooldown.seconds * 1000;
+    const next = started(ofTarget[0]) + (answered(ofTarget[0]) ? wait : Math.min(wait, IN_FLIGHT_MS));
     if (now < next) {
       reached.push("cooldown");
       free.push(next);
@@ -265,8 +291,8 @@ function decide(limits: ScanLimits, req: ScanRequest, scans: StartedScan[], read
   if (limits.monthlyCap !== null) {
     const resetsAt = account?.resetsAt ?? nextMonth(now);
     const used = account
-      // Scans that started since the account was asked, or are on their way to it.
-      ? account.used + counted.filter((s) => started(s) >= account.askedAt || (!s.scan_id && now - started(s) < IN_FLIGHT_MS)).length
+      // Scans the account may not have counted yet when it was asked.
+      ? account.used + counted.filter((s) => !answered(s) || Date.parse(s.answered_at ?? s.started_at) >= account.askedAt).length
       : counted.filter((s) => started(s) >= monthStart(now)).length;
     cap = { limit: limits.monthlyCap, used, counted: account ? "account" : "this_machine", resets_at: new Date(resetsAt).toISOString() };
     if (used >= limits.monthlyCap && (account || readable || limits.monthlyCap === 0)) {
@@ -288,7 +314,7 @@ function decide(limits: ScanLimits, req: ScanRequest, scans: StartedScan[], read
   const same = commit ? ofTarget.find((s) => s.commit === commit) : undefined;
   const last = same ?? ofTarget[0];
   const get = last?.scan_id ? `rafter ${req.kind === "site" ? "sites " : ""}get ${last.scan_id}` : null;
-  const read = get ? `Read its result with: ${get}` : "Its id is not known here; look for it at https://rafter.so/dashboard";
+  const read = last && !answered(last) ? "No answer came back, so it may not have started; see https://rafter.so/dashboard" : get ? `Read its result with: ${get}` : "Its id is not known here; look for it at https://rafter.so/dashboard";
   const said = [
     ...(same ? [`This commit (${same.commit!.slice(0, 7)}) was already scanned, ${shownTime(started(same))}. ${read}`] : []),
     `Scan not started. ${lines.join("\n")}`,
@@ -329,10 +355,19 @@ export class ScanClaim {
 
   /** The server took it; `scanId` is what reads its result, when the answer says so. */
   started(scanId?: string): void {
-    if (scanId && SCAN_ID.test(scanId)) this.change((scans, i) => { scans[i].scan_id = scanId; });
+    this.change((scans, i) => {
+      scans[i].answered_at = new Date().toISOString();
+      if (scanId && SCAN_ID.test(scanId)) scans[i].scan_id = scanId;
+    });
   }
 
-  /** The request failed. It still counts when the connection broke after it was sent: the scan may be running. */
+  /** The Sites API answered with `data`; a page of some proxy is no answer. */
+  siteAnswered(data: unknown): void {
+    if (data !== null && typeof data === "object") this.started(siteClaimId(data));
+    else this.requestFailed(undefined);
+  }
+
+  /** The request failed. It counts for a while when the connection broke: the scan may be running. */
   requestFailed(error: unknown): void {
     const code = (error as { code?: string; response?: unknown })?.code ?? "";
     if ((error as any)?.response === undefined && ["ECONNRESET", "ECONNABORTED", "EPIPE"].includes(code)) return;
@@ -363,7 +398,7 @@ export async function claimScan(req: ScanRequest, key: string, opts: ClaimOption
   const account = limits.monthlyCap !== null && req.kind === "code" ? await accountUsage(key) : null;
 
   const reason = opts.override === undefined ? undefined
-    : escapeUnsafe(new RegexScanner().redact(opts.override.trim())).slice(0, MAX_REASON_LENGTH);
+    : [...escapeUnsafe(new RegexScanner().redact(opts.override.trim()))].slice(0, MAX_REASON_LENGTH).join("");
   const id = randomUUID();
   const stop = withState((scans, readable) => {
     const stop = decide(limits, req, scans, readable, account, opts.approved === true, opts.how, commit);

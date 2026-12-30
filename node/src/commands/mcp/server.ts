@@ -20,7 +20,7 @@ import { writeSuppression } from "../../core/suppression-writer.js";
 import { applySuppressions } from "../../core/custom-patterns.js";
 import { collectSuppressions, uncommittedRules } from "../agent/scan.js";
 import { apiUrl, apiClient} from "../../utils/api.js";
-import { claimScan, EMPTY_OVERRIDE, isStop, ScanClaim, siteClaimId, siteTarget } from "../../core/scan-limits.js";
+import { claimScan, EMPTY_OVERRIDE, isStop, ScanClaim, siteTarget } from "../../core/scan-limits.js";
 import { describeSitesError, resolveMcpApiKey } from "../sites/errors.js";
 import { createRequire } from "module";
 
@@ -442,7 +442,7 @@ export function createServer(): Server {
         if (claim && !(claim instanceof ScanClaim)) return claim;
         try {
           const { data } = await apiClient.post(apiUrl("static/sites"), { url }, { headers: { "x-api-key": key } });
-          claim?.started(siteClaimId(data));
+          claim?.siteAnswered(data);
           return textResult(data);
         } catch (e: any) {
           claim?.requestFailed(e);
@@ -463,7 +463,7 @@ export function createServer(): Server {
         if (claim && !(claim instanceof ScanClaim)) return claim;
         try {
           const { data } = await apiClient.post(apiUrl("static/sites/scan"), body, { headers: { "x-api-key": key } });
-          claim?.started(siteClaimId(data));
+          claim?.siteAnswered(data);
           return textResult(data);
         } catch (e: any) {
           claim?.requestFailed(e);

@@ -46,17 +46,22 @@ rafter_limit_reached() {
   cap=$(printf '%s\n' "$settings" | sed -n 's/^monthly_cap=//p')
   approval=$(printf '%s\n' "$settings" | sed -n 's/^require_approval=//p')
 
+  # Every other YAML spelling of a limit is beyond this reader. Say so, rather than scan as if none were set.
+  if [ -z "$settings" ] && grep -Eq "^[^#]*(cooldown|monthly_?[cC]ap)[\"']?[[:space:]]*:|^[^#]*require_?[aA]pproval[\"']?[[:space:]]*:[[:space:]]*[\"']?([Tt]rue|[Yy]es|[Oo]n)" "$file"; then
+    echo "::warning::${file##*/} names a scan limit in a form this action does not read, so the limit does not count here. Write one key per line under 'scan:'." >&2
+  fi
+
   case "$approval" in
-    true|True|TRUE)
+    [Tt]rue|TRUE|[Yy]es|YES|[Oo]n|ON)
       echo "scan.require_approval is on in ${file##*/}: every remote scan needs a person's yes."
       return 0 ;;
   esac
   case "$cooldown" in
-    ''|off|Off|OFF|false|False|FALSE) ;;
+    ''|[Oo]ff|OFF|[Ff]alse|FALSE|[Nn]o|NO) ;;
     *) echo "::notice::scan.cooldown is not checked here: a CI runner keeps no record of earlier scans. Use the workflow's 'on:' triggers to scan less often." >&2 ;;
   esac
   case "$cap" in
-    ''|off|Off|OFF|false|False|FALSE) return 0 ;;
+    ''|[Oo]ff|OFF|[Ff]alse|FALSE|[Nn]o|NO) return 0 ;;
     *[!0-9]*) echo "::warning::scan.monthly_cap must be a whole number of scans, or \"off\"; ignoring it." >&2; return 0 ;;
   esac
   if [ "$((10#$cap))" -eq 0 ]; then

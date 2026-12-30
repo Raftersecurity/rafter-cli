@@ -4,7 +4,7 @@ import crypto from "crypto";
 import { execSync } from "child_process";
 import yaml from "js-yaml";
 import { camelAliases, unknownKeyWarnings } from "./policy-keys.js";
-import { COOLDOWN_EXPECTED, MONTHLY_CAP_EXPECTED, parseCooldown, parseMonthlyCap } from "./scan-limit-values.js";
+import { COOLDOWN_EXPECTED, limitAsWritten, MONTHLY_CAP_EXPECTED, parseCooldown, parseMonthlyCap } from "./scan-limit-values.js";
 import { readingFile, warnOnce } from "./warn-once.js";
 
 export interface PolicyCustomPattern {
@@ -129,18 +129,39 @@ export function loadPolicy(baseDir?: string): PolicyFile | null {
   const policyPath = findPolicyFile(baseDir ?? process.cwd());
   if (!policyPath) return null;
 
+  let content = "";
   try {
-    const content = fs.readFileSync(policyPath, "utf-8");
+    content = fs.readFileSync(policyPath, "utf-8");
     readingFile(policyPath, content);
     const loaded = yaml.load(content) as Record<string, any>;
     if (!isPlainObject(loaded)) return null;
     if (unknownKeysReported) unknownKeyWarnings(loaded).forEach(warnOnce);
     const parsed = normalizeKeySpelling(loaded);
+    if (isPlainObject(parsed.scan)) {
+      try {
+        parsed.scan = { ...parsed.scan, ...limitsAsWritten(content) };
+      } catch { /* a tag that only the full parser knows: its value stands */ }
+    }
     return validatePolicy(mapPolicy(parsed), parsed);
   } catch (e: any) {
     warnOnce(`Warning: Failed to parse policy file ${policyPath}: ${e.message}`);
+    // A key given twice stops this parser and not Python's. That must not switch off a scan limit.
+    try {
+      const scan = limitsAsWritten(content);
+      if (Object.keys(scan).length > 0) return validatePolicy(mapPolicy({ scan }), { scan });
+    } catch { /* not YAML at all */ }
     return null;
   }
+}
+
+/** The scan limits as the text of the file gives them; of a key given twice, the last. */
+function limitsAsWritten(content: string): Record<string, unknown> {
+  const loaded = yaml.load(content, { schema: yaml.FAILSAFE_SCHEMA, json: true });
+  const scan = isPlainObject(loaded) ? normalizeKeySpelling(loaded).scan : undefined;
+  if (!isPlainObject(scan)) return {};
+  return Object.fromEntries(["cooldown", "monthly_cap", "require_approval"]
+    .filter((key) => Object.prototype.hasOwnProperty.call(scan, key))
+    .map((key) => [key, limitAsWritten(key, scan[key])]));
 }
 
 const isPlainObject = (v: unknown): v is Record<string, any> =>

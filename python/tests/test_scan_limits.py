@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import socket
 import subprocess
 import sys
 import threading
@@ -20,6 +21,7 @@ from rafter_cli.core.scan_limits import (
     LimitStop,
     ScanRequest,
     claim_scan,
+    load_scan_limits,
     parse_cooldown,
     parse_monthly_cap,
     repo_target,
@@ -38,6 +40,7 @@ def iso(t: datetime) -> str:
 class Api:
     def __init__(self):
         self.posts, self.gets, self.usage, self.status, self.delay, self.scan = [], 0, None, 200, 0, "completed"
+        self.answered, self.drop = 0, False
         api = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -54,8 +57,12 @@ class Api:
             def do_POST(self):
                 self.rfile.read(int(self.headers.get("Content-Length", 0)))
                 api.posts.append(self.path)
+                if api.drop:
+                    self.connection.shutdown(socket.SHUT_RDWR)
+                    return
                 scan_id = f"scan-{len(api.posts)}"
                 time.sleep(api.delay)
+                api.answered += 1
                 self.send(api.status, {"scan_id": scan_id})
 
             def do_GET(self):
@@ -65,7 +72,7 @@ class Api:
                 if not api.usage:
                     return self.send(500, {})
                 reset = iso(datetime.now(timezone.utc) + timedelta(days=5))
-                self.send(200, {"quota": {**{k: {"used": v} for k, v in api.usage.items()}, "quota_reset_date": reset}})
+                self.send(200, {"quota": {"fast": {"used": api.usage["fast"] + api.answered}, "plus": {"used": api.usage["plus"]}, "quota_reset_date": reset}})
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.url = f"http://127.0.0.1:{self.server.server_port}/api/"
@@ -131,6 +138,13 @@ def test_one_repository_has_one_name_and_so_has_one_site():
     assert {site_target(s) for s in CASES["same_site"]} == {"site:example.com"}
 
 
+@pytest.mark.parametrize("text,want", CASES["policies"], ids=[t for t, _ in CASES["policies"]])
+def test_reads_the_policy(home, text, want):
+    (home / "repo/.rafter.yml").write_text(text)
+    got = load_scan_limits()
+    assert [got.cooldown, got.monthly_cap, got.require_approval] == want
+
+
 # ── the decision ────────────────────────────────────────────────────
 
 
@@ -143,7 +157,8 @@ def test_decision(api, home, s):
     if "scans" in s:
         state(home).write_text(json.dumps({"version": 1, "scans": [
             {"id": f"e{i}", "kind": "code", "target": "github:o/r", "scan_id": f"s{i}", "commit": None,
-             "started_at": iso(now - timedelta(minutes=e["minutes"])), **e}
+             "started_at": iso(now - timedelta(minutes=e["minutes"])), **e,
+             **({"answered_at": iso(now + timedelta(minutes=e["answered_in_minutes"]))} if "answered_in_minutes" in e else {})}
             for i, e in enumerate(s["scans"])
         ]}))
     before = state(home).read_text() if "scans" in s else None
@@ -188,6 +203,9 @@ def test_decision(api, home, s):
 
 
 def test_writes_and_asks_nothing_when_no_limit_is_set(api, home):
+    (home / "repo/.rafter.yml").write_text("bogus: 1\ncommand_policy:\n  require_approval: [npm publish]\n")
+    assert cli(home, *RUN, "--quiet").stderr == ""
+    api.posts.clear()
     assert cli(home, *RUN).returncode == 0
     assert (api.gets, api.posts) == (0, ["/api/static/scan"])
     assert not state(home).exists()
@@ -216,7 +234,7 @@ def test_an_override_needs_a_reason_warns_is_audited_and_is_counted(api, home):
     entry = json.loads((home / ".rafter/audit.jsonl").read_text())
     assert entry["eventType"] == "policy_override"
     assert entry["resolution"] == {"actionTaken": "overridden", "overrideReason": "Ann: release check"}
-    api.usage = {"fast": 2, "plus": 0}
+    api.usage = {"fast": 0, "plus": 0}
     assert json.loads(cli(home, "usage").stdout)["scan_limits"] == {
         "cooldown": "1h", "monthly_cap": 1, "require_approval": False, "overrides_this_month": 1,
     }
@@ -228,6 +246,37 @@ def test_of_scans_started_at_once_only_as_many_pass_as_the_limit_allows(api, hom
     running = [start(home, "run", "--repo", f"o/r{i}", "--branch", "main", "--skip-interactive", "--quiet") for i in range(5)]
     assert sorted(p.wait(60) for p in running) == [0, 0, 7, 7, 7]
     assert len(api.posts) == 2
+
+
+def test_claims_made_at_once_are_all_in_the_record(api, home):
+    configure(home, monthly_cap=1000)
+    claim = (
+        "import os; from rafter_cli.core.scan_limits import ScanRequest, claim_scan\n"
+        "for i in range(15): claim_scan(ScanRequest('site', f'site:{os.getpid()}-{i}', 'n', 'c'), 'k', how='')"
+    )
+    running = [subprocess.Popen([sys.executable, "-c", claim], cwd=home / "repo") for _ in range(5)]
+    assert [p.wait(60) for p in running] == [0] * 5
+    assert len(scans(home)) == 75
+
+
+def test_a_broken_connection_holds_back_for_ten_minutes_not_for_the_cooldown(api, home):
+    configure(home, cooldown="24h")
+    api.drop = True
+    assert cli(home, *RUN).returncode == 1
+    r = cli(home, *RUN, "--format", "json")
+    assert r.returncode == 7
+    assert "No answer came back, so it may not have started" in r.stderr
+    free = datetime.fromisoformat(json.loads(r.stdout)["next_allowed_at"].replace("Z", "+00:00"))
+    assert free - datetime.now(timezone.utc) < timedelta(minutes=10)
+
+
+def test_the_reason_is_kept_without_secrets_and_cut_between_characters(api, home):
+    configure(home, require_approval=True)
+    key = "AKIA" + "Q3EGR7XZ2MNB4TYU"
+    cli(home, *RUN, "--override-limit", f"{key} {'a' * 499}\U0001f600")
+    assert key not in state(home).read_text() + (home / ".rafter/audit.jsonl").read_text()
+    cli(home, *RUN, "--override-limit", f"{'a' * 499}\U0001f600b")
+    assert scans(home)[1]["override"]["reason"] == "a" * 499 + "\U0001f600"
 
 
 def test_a_request_that_fails_or_a_scan_that_failed_starts_no_cooldown(api, home):

@@ -1,4 +1,4 @@
-import { claimScan, CLI_OVERRIDE_HOW, EMPTY_OVERRIDE, isStop, ScanClaim, ScanRequest } from "../../core/scan-limits.js";
+import { claimScan, CLI_OVERRIDE_HOW, EMPTY_OVERRIDE, isStop, LimitStop, ScanClaim, ScanRequest } from "../../core/scan-limits.js";
 import { EXIT_SCAN_LIMIT } from "../../utils/api.js";
 import { askYesNo } from "../../utils/prompt.js";
 
@@ -30,10 +30,14 @@ export async function passScanLimits(req: ScanRequest, key: string, opts: LimitG
   if (isStop(result) && process.stdin.isTTY) {
     console.error(result.text);
     if (await askYesNo("Start this scan anyway?", false)) result = await ask("confirmed at a terminal");
-    else process.exit(EXIT_SCAN_LIMIT);
+    else return stopped(result, opts.format);
   }
   if (!isStop(result)) return result;
   console.error(result.message);
-  if (opts.format === "json") process.stdout.write(JSON.stringify(result.json, null, 2) + "\n");
+  return stopped(result, opts.format);
+}
+
+function stopped(stop: LimitStop, format?: string): never {
+  if (format === "json") process.stdout.write(JSON.stringify(stop.json, null, 2) + "\n");
   process.exit(EXIT_SCAN_LIMIT);
 }

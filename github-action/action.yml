@@ -133,7 +133,7 @@ runs:
         # The limits the CLI keeps for `rafter run`, as far as a runner can.
         LIMIT=$(rafter_limit_reached "${GITHUB_WORKSPACE:-.}")
         if [ -n "$LIMIT" ] && [ -n "$OVERRIDE_LIMIT" ]; then
-          rafter_say warning "Scan limit overridden. ${LIMIT} Reason given: ${OVERRIDE_LIMIT}"
+          rafter_say warning "Scan limit overridden. ${LIMIT} Reason given: $(printf '%s' "$OVERRIDE_LIMIT" | rafter_clean 500)"
         elif [ -n "$LIMIT" ]; then
           if [ "$SEVERITY_THRESHOLD" = "none" ]; then
             rafter_say warning "NOT SCANNED. ${LIMIT}"

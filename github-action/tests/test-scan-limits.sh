@@ -54,6 +54,17 @@ check "below the cap: scans" "0 1 scan_id=s1" "$(trigger 'scan:\n  monthly_cap: 
 check "usage not readable: scans" "0 1 scan_id=s1" "$(trigger "$CAP" "<html>" high "")"
 says "and warns" "::warning::scan.monthly_cap could not be checked"
 check "approval: skipped" "0 0 status=skipped" "$(trigger 'scan:\n  require_approval: true\n' "$FULL" none "")"
+check "yes means yes: skipped" "0 0 status=skipped" "$(trigger 'scan:\n  require_approval: yes\n' "$FULL" none "")"
+check "a form it cannot read: scans" "0 1 scan_id=s1" "$(trigger 'scan: {\n  monthly_cap: 1 }\n' "$FULL" none "")"
+says "and warns" "::warning::.rafter.yml names a scan limit in a form this action does not read"
+check "text cannot start a command: scans" "0 1 scan_id=s1" "$(trigger "$CAP" "${FULL/2027-01-17T/2027::error::x }" none "$(printf 'a\n::error::injected')")"
+check "and the log has no such line" "0" "$(grep -c '^::error' "$TMP/log" || true)"
+mv "$TMP/repo/.rafter.yml" "$TMP/kept"
+for name in .rafter.yaml .rafter/config.yml .rafter/config.yaml; do
+  mkdir -p "$TMP/repo/.rafter"; printf "$CAP" > "$TMP/repo/$name"
+  check "reads $name" yes "$(RAFTER_API_KEY=k RAFTER_URL=http://api USAGE="$FULL" PATH="$TMP/bin:$PATH" rafter_limit_reached "$TMP/repo" | grep -q 'monthly_cap is 16' && echo yes)"
+  rm "$TMP/repo/$name"
+done
 check "cooldown: scans" "0 1 scan_id=s1" "$(trigger 'scan:\n  cooldown: 7d\n' "$FULL" none "")"
 says "and says that it is not checked" "::notice::scan.cooldown is not checked here"
 exit $FAILED

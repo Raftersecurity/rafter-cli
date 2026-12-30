@@ -1,6 +1,6 @@
 import { Command } from "commander";
 import { apiUrl, resolveKey, writePayload, EXIT_GENERAL_ERROR, apiClient} from "../../utils/api.js";
-import { siteClaimId, siteTarget } from "../../core/scan-limits.js";
+import { siteTarget } from "../../core/scan-limits.js";
 import { checkOverrideReason, OVERRIDE_LIMIT_FLAG, OVERRIDE_LIMIT_HELP, passScanLimits } from "../backend/limit-gate.js";
 import { describeSitesError, rejectUnsupportedFormat } from "./errors.js";
 
@@ -27,7 +27,7 @@ export async function runSitesCreate(url: string, opts: SitesCreateOpts): Promis
       { url },
       { headers: { "x-api-key": key } }
     );
-    claim?.started(siteClaimId(data));
+    claim?.siteAnswered(data);
     return writePayload(data, opts.format, opts.quiet);
   } catch (e: any) {
     claim?.requestFailed(e);
