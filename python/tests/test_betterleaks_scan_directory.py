@@ -28,7 +28,7 @@ CONFIG_ENV_VARS = ("BETTERLEAKS_CONFIG", "GITLEAKS_CONFIG", "BETTERLEAKS_CONFIG_
 FAKE_BL = r"""#!/bin/sh
 printf '%s\n' "$@" >> "$FAKE_BL_ARGV"
 if [ -n "$FAKE_BL_OLD" ]; then
-  for a in "$@"; do case "$a" in --validation*) echo "Error: unknown flag: --validation" >&2; exit 1;; esac; done
+  for a in "$@"; do case "$a" in --validation*) echo "Error: unknown flag: --validation" >&2; exit 126;; esac; done
 fi
 prev=""; for a in "$@"; do [ "$prev" = "-c" ] && cp "$a" "$FAKE_BL_CFG"; prev="$a"; done
 [ -n "$FAKE_BL_SLEEP" ] && sleep "$FAKE_BL_SLEEP"

@@ -315,7 +315,7 @@ class BetterleaksScanner:
             # predates the flag rejects it, and cannot validate either, so it
             # runs without it.
             result = self._exec([cmd[0], cmd[1], _NO_VALIDATION, *cmd[2:]])
-            if result.returncode == 1 and _UNKNOWN_VALIDATION_FLAG in (result.stderr or b""):
+            if result.returncode != 0 and _UNKNOWN_VALIDATION_FLAG in (result.stderr or b""):
                 result = self._exec(cmd)
 
             # Exit-code semantics (mirror Node):
