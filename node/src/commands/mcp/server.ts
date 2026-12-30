@@ -21,6 +21,7 @@ import { applySuppressions } from "../../core/custom-patterns.js";
 import { collectSuppressions, uncommittedRules } from "../agent/scan.js";
 import { apiUrl, apiClient} from "../../utils/api.js";
 import { describeSitesError, resolveMcpApiKey } from "../sites/errors.js";
+import { checkArguments, InvalidArguments, parseTimestamp, type ToolSchema } from "./arguments.js";
 import { createRequire } from "module";
 
 const _require = createRequire(import.meta.url);
@@ -217,27 +218,24 @@ export function createServer(): Server {
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools }));
 
   server.setRequestHandler(CallToolRequestSchema, async (request) => {
-    const { name, arguments: args } = request.params;
-
-    // sable-ykuh — validate required inputSchema fields up front, so a missing
-    // argument comes back as a clean tool error instead of reaching the handler
-    // and crashing it with a raw TypeError (surfaced to the client as a -32603
-    // internal error). Mirrors the Python server, where FastMCP rejects the
-    // call against the tool signature before the handler runs.
+    const { name } = request.params;
     const tool = tools.find((t) => t.name === name);
     if (!tool) return errorResult(`Unknown tool: ${name}`);
-    const required = ((tool.inputSchema as { required?: readonly string[] }).required) ?? [];
-    for (const field of required) {
-      const value = args?.[field];
-      if (value === undefined || value === null) {
-        return errorResult(`Invalid arguments for "${name}": missing required field "${field}"`);
-      }
+    // An exception that leaves this handler reaches the client as a -32603
+    // internal error, so every failure is answered as a tool error.
+    try {
+      return await callTool(name, checkArguments(name, tool.inputSchema as unknown as ToolSchema, request.params.arguments));
+    } catch (err) {
+      return errorResult(err instanceof Error ? err.message : String(err));
     }
+  });
 
+  const callTool = async (name: string, args: Record<string, unknown>) => {
     switch (name) {
       case "scan_secrets": {
         const scanPath = args?.path as string;
         const engine = (args?.engine as string) || "auto";
+        if (!fs.existsSync(scanPath)) return errorResult(`Path not found: ${scanPath}`);
 
         const runPatterns = (): ScanResult[] => {
           const scanner = new RegexScanner();
@@ -335,11 +333,13 @@ export function createServer(): Server {
       }
 
       case "read_audit_log": {
+        const since = args?.since ? parseTimestamp(args.since as string) : undefined;
+        if (since === null) throw new InvalidArguments(name, '"since" must be a time, such as 2026-01-31T12:00:00Z');
         const logger = new AuditLogger();
         const entries = logger.read({
           limit: (args?.limit as number) ?? 20,
           eventType: args?.event_type as any,
-          since: args?.since ? new Date(args.since as string) : undefined,
+          since,
         });
         return textResult(entries);
       }
@@ -353,7 +353,8 @@ export function createServer(): Server {
         const value = leaf && isSecretConfigKey(leaf) && typeof raw === "string"
           ? maskSecretValue(raw)
           : redactConfigSecrets(raw);
-        return textResult(value);
+        // An unset key is null: undefined has no JSON text, and a content block needs one.
+        return textResult(value ?? null);
       }
 
       case "list_docs": {
@@ -477,7 +478,7 @@ export function createServer(): Server {
       default:
         return errorResult(`Unknown tool: ${name}`);
     }
-  });
+  };
 
   // ── Resources ───────────────────────────────────────────────────────
 
@@ -549,6 +550,19 @@ export function createServer(): Server {
         throw new Error(`Unknown resource: ${uri}`);
     }
   });
+
+  // The SDK's schema refuses "arguments": null before any handler runs. It
+  // means a call without arguments, as in the Python server.
+  const connect = server.connect.bind(server);
+  server.connect = async (transport) => {
+    await connect(transport);
+    const receive = transport.onmessage;
+    transport.onmessage = (message, extra) => {
+      const params = (message as { params?: { arguments?: unknown } }).params;
+      if (params?.arguments === null) delete params.arguments;
+      receive?.(message, extra);
+    };
+  };
 
   return server;
 }

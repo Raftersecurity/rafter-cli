@@ -37,6 +37,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- MCP server: an argument that is missing or has no clear meaning gets a tool error that names it, for every tool and with the same text in Node and Python. In Node, a wrong type, a path that does not exist or an unset config key ended in an internal error, and `"false"` was read as true. The common forms that clients send, such as `"5"` for a number, `"yes"` for a boolean or a JSON text for a list, work in both.
+- MCP `read_audit_log` reads a `since` time without a zone as UTC in both. Node read it as local time, so away from UTC it left out entries or added some.
+- MCP `suppress_finding` no longer hides every rule under the path when `rules` is an empty list, or in Node a text. Leave `rules` out to cover every rule. Both Node and Python.
+- Python MCP server: every request read before the input closes gets its answer. Requests sent through a pipe lost the last ones, with exit code 0. After 180 seconds without an answer the server reports what is left and exits 1. It keeps answering `ping` during a long scan.
 - Before rafter changes or deletes a file of yours, it keeps a copy in `~/.rafter/backups/` (the last 10 per file) and says where. Both Node and Python.
 - Changes to your files are written to a temporary file and renamed into place, keeping the file's mode and any symlink to it. Both Node and Python.
 - A file that cannot be read, is not UTF-8, holds a value of an unexpected type, is read-only, or is a symlink leading out of its project is left as it is and named. Both Node and Python.

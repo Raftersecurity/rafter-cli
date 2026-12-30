@@ -1385,6 +1385,10 @@ Start MCP server over stdio transport. Exposes 11 tools and 3 resources.
 | `sites_list` | List Rafter Sites registered for monitoring, paginated | none (optional: `limit`, `offset`, `include_archived`) |
 | `sites_get` | Get a Rafter Site's status, latest scan run, and findings summary | `id` (string) |
 
+**Arguments.** Every tool reads its arguments before it runs, with the same rules in Node and Python. It accepts the forms that clients send: `"5"`, `5.0` and `" 5 "` for an integer, `"True"`, `"yes"` and `1` for a boolean, a JSON text such as `"[\"dns\"]"` for a list, and a number for a text. An optional argument that is null, empty or the text `"null"` counts as left out (except `rules`), a call with `"arguments": null` is a call without arguments, and an argument the tool does not have is ignored. A required argument that is missing, null or empty (an empty `command` is allowed) and a value with no clear meaning get a tool error (`isError: true`) that names the argument: `Invalid arguments for "scan_secrets": "path" must be a string`. A handler that fails gets a tool error too, for example `Path not found: <path>`. Node wraps the text as `{"error": "..."}`. Python sends it as plain text, and an error from inside a tool starts with `Error executing tool <name>: `.
+
+**End of input.** When stdin closes, the server first answers every request it has read, then exits `0`. The Python server waits up to 180 seconds for the next answer; when none comes, it answers what is left with a JSON-RPC error (`-32603`), says so on stderr and exits `1`. A tool that never lets other Python code run, such as a search with a very slow pattern, can hold it longer. It runs one tool at a time: a call after a cancelled one waits up to 60 seconds for that one to end, and gets a tool error when it does not.
+
 **`scan_secrets` inputs:**
 - `path` (required) — file or directory path to scan
 - `engine` (optional) — `auto` (default), `betterleaks`, or `patterns`. As with the CLI, `auto` runs **both** engines and unions the findings (each match carries an `engines` attribution array); single-engine modes omit `engines`.
@@ -1406,7 +1410,7 @@ The block is absent when nothing was suppressed.
 **`read_audit_log` inputs:**
 - `limit` (optional, number) — max entries to return (default: 20)
 - `event_type` (optional, string) — filter by event type (e.g. `command_intercepted`, `secret_detected`)
-- `since` (optional, ISO 8601 string) — only return entries after this timestamp
+- `since` (optional, ISO 8601 string) — only return entries after this timestamp; an RFC 2822 date and milliseconds since 1970 work too. A time without a zone is UTC
 
 **`get_config` inputs:**
 - `key` (optional, string) — dot-path config key (e.g. `agent.commandPolicy`); omit for full config
@@ -1417,7 +1421,7 @@ The block is absent when nothing was suppressed.
 
 **`suppress_finding` inputs:**
 - `path` (required, string) — file path or glob to suppress findings in (e.g. `test/fixtures/**`)
-- `rules` (optional, string[]) — specific rule/pattern names to suppress (e.g. `["AWS Access Key"]`); omit to suppress all rules for the path
+- `rules` (optional, string[]) — specific rule/pattern names to suppress (e.g. `["AWS Access Key"]`); omit to suppress all rules for the path; an empty list is an error
 - `reason` (optional, string) — why this is a false positive; persisted with the rule and surfaced in `_suppressed` output. **Required to suppress a must-fix or secret-scanner finding on the hosted scanner**: a rule without one keeps hiding ordinary findings but is held at the floor for protected ones — always give one.
 
 **`suppress_finding` output schema:** `{ ok, file, action, entry, suppression_count }` where `action` is `"created"` (new `.rafter.yml` written), `"appended"` (rule added to an existing file), or `"updated"` (an existing rule with the same path+rules scope had its reason refreshed). `entry` is the persisted ignore rule `{ paths, rules?, reason? }`. The tool resolves the existing policy file via the loader's precedence; if none exists it creates a canonical `.rafter.yml` at the git root. It never appends a duplicate rule for the same path+rules scope.
