@@ -89,7 +89,7 @@ Trigger a new security scan for a repository.
 - `--github-token TEXT` — GitHub PAT for private repos (or `RAFTER_GITHUB_TOKEN` env var)
 - `--provider [gitlab|gitea|bitbucket]` — git provider for non-GitHub remotes. Default: auto-detected from the git remote host. GitHub requires nothing — leave unset. Overrides the inferred provider when set.
 - `--repo-url TEXT` — full HTTPS clone URL for non-GitHub remotes (e.g. `https://gitlab.com/owner/repo`). Default: auto-detected and normalized from the git remote. Overrides the inferred URL when set.
-- `--skip-interactive` — fire-and-forget mode (don't poll for completion)
+- `--skip-interactive` — don't wait for the scan. Stdout is the scan ID on one line, or `{"scan_id": "<id>"}` with `--format json`, also with `--quiet`; pass it to `rafter get`
 - `-y, --yes` — confirm a paid Plus scan without an interactive prompt. Only consulted when the Plus-approval gate is on (`scan.plus_requires_approval`); `RAFTER_CONFIRM=1` is an equivalent env-var form. Ignored for `--mode fast`. It does not pass a [limit on remote scans](#limits-on-remote-scans).
 - `--override-limit REASON` — start this scan although a [limit on remote scans](#limits-on-remote-scans) is reached. Only with a person's permission: the text says who allowed it and why. An empty text exits `2`
 - `--quiet` — suppress status messages on stderr

@@ -651,7 +651,7 @@ def _do_remote_scan(
         _print_error(f"Could not reach the Rafter API: {_truncate(str(e))}")
         raise typer.Exit(code=EXIT_GENERAL_ERROR)
 
-    scan_id = (_json_object(resp) or {}).get("scan_id") if resp.status_code == 200 else None
+    scan_id = (_json_object(resp) or {}).get("scan_id") if 200 <= resp.status_code < 300 else None
     if not isinstance(scan_id, str) or not scan_id:
         scan_id = None
     if claim:
@@ -663,7 +663,7 @@ def _do_remote_scan(
     elif resp.status_code == 429:
         _print_error("Quota exhausted")
         raise typer.Exit(code=EXIT_QUOTA_EXHAUSTED)
-    elif resp.status_code != 200:
+    elif not 200 <= resp.status_code < 300:
         _print_error(_describe_http_error(resp.status_code, resp.text))
         raise typer.Exit(code=EXIT_GENERAL_ERROR)
 
@@ -673,7 +673,9 @@ def _do_remote_scan(
     if not quiet:
         print(f"Scan ID: {scan_id}", file=sys.stderr)
 
+    # Without waiting, the ID is the result: `rafter get <id>` needs it, also under --quiet.
     if skip_interactive:
+        print(json.dumps({"scan_id": scan_id}) if fmt == "json" else scan_id)
         return
 
     _handle_scan_status_interactive(scan_id, headers, fmt, quiet)
