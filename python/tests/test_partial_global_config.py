@@ -43,6 +43,8 @@ def test_missing_and_bad_values_get_the_default(case, tmp_path, capsys):
 
 
 BLOCKED = '"commandPolicy":{"blockedPatterns":["mycmd"]}'
+# Python 3.11 reads no JSON nested past its recursion limit of 1,000.
+DEEP = 1200 if sys.version_info >= (3, 12) else 500
 
 
 def _cli(home, *args, input=None):
@@ -65,7 +67,7 @@ def home_file(tmp_path):
 @pytest.mark.parametrize("content", [
     ('{"agent":{%s,"note":"caf\xe9"}}' % BLOCKED).encode("latin-1"),
     ('\ufeff{"agent":{%s}}' % BLOCKED).encode(),
-    ('{"agent":{%s,"zz":%s}}' % (BLOCKED, "[" * 1200 + "]" * 1200)).encode(),
+    ('{"agent":{%s,"zz":%s}}' % (BLOCKED, "[" * DEEP + "]" * DEEP)).encode(),
     ('{"agent":{%s,"audit":{"retentionDays":1e999}}}' % BLOCKED).encode(),
     ('{"agent":{%s,"scan":{"customPatterns":[{"name":"n","regex":"x{4294967296}"}]}}}' % BLOCKED).encode(),
     ('{"agent":{%s,"scan":{"customPatterns":[{"name":"n","regex":"%s"}]}}}' % (BLOCKED, "(" * 3000 + "a" + ")" * 3000)).encode(),
