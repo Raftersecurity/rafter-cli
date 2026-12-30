@@ -27,6 +27,9 @@
     ["scan:\n  monthly_cap:\n  cooldown: ~", [null, null, false]],
     ["scan:\n  monthly_cap: 5\n  monthly_cap: 6", [null, 6, false]],
     ["scan:\n  cooldown: 24h\nscan:\n  monthly_cap: 3", [null, 3, false]],
+    ["scan:\n  require_approval:\n    true", [null, null, true]],
+    ["scan: {require_approval:\n  true}", [null, null, true]],
+    ["command_policy:\n  require_approval:\n    - npm publish\nscan:\n  require_approval: # ours\n    yes", [null, null, true]],
     ["command_policy:\n  require_approval: [npm publish]", [null, null, false]],
     ["scan: [cooldown", [null, null, false]]
   ],
@@ -48,7 +51,16 @@
     "rafter run --over\\ride-limit x",
     "rafter run --override\"-limit\" x",
     "echo $(rafter run --override-limit x)",
-    "rafter agent exec \"rafter run --override-limit x\""
+    "rafter agent exec \"rafter run --override-limit x\"",
+    "(rafter run --override-limit \"bob ok\")",
+    "((cd app); (rafter run --override-limit x))",
+    "F=--override-limit; rafter run --repo o/r $F \"bob ok\"",
+    "A='run --override-limit x'; rafter $A",
+    "echo --override-limit x | xargs rafter run",
+    "node node/dist/index.js run --override-limit x",
+    "python3 -m rafter_cli.__main__ run --override-limit x",
+    "python3 rafter_cli/__main__.py run --override-limit x",
+    "printf '%s\\n' '{\"method\":\"tools/call\",\"params\":{\"name\":\"sites_scan\",\"arguments\":{\"override_limit\":\"x\"}}}' | rafter mcp serve"
   ],
   "not_asked": [
     "rafter run",
@@ -58,7 +70,13 @@
     "echo 'rafter run --override-limit x'",
     "git commit -m 'docs: explain rafter run --override-limit'",
     "git log --grep=--override-limit",
-    "mytool run --override-limit x"
+    "mytool run --override-limit x",
+    "node dist/index.js run",
+    "git commit -m 'rafter_cli: add --override-limit to run'",
+    "python3 -m rafter_cli run",
+    "rafter run --help | grep -A2 -- --override-limit",
+    "git commit -m \"$(cat <<'EOF'\ndocs: say when to use rafter run --override-limit\nEOF\n)\"",
+    "cat <<EOF > notes.md\nrafter run --override-limit \"who and why\"\nEOF"
   ],
   "scenarios": [
     {"name": "no limits, nothing recorded", "scans": [{"minutes": 1}], "stopped_by": null},
@@ -82,6 +100,7 @@
     {"name": "no answer at all is forgotten after that", "user": {"cooldown": "24h", "monthly_cap": 1}, "scans": [{"minutes": 11, "scan_id": null}], "stopped_by": null},
     {"name": "an answer without an id counts in full", "user": {"cooldown": "24h"}, "scans": [{"minutes": 11, "scan_id": null, "answered_in_minutes": -11}], "stopped_by": ["cooldown"], "last": null, "free_in_minutes": 1429},
     {"name": "a site by its URL, scanned by id before", "kind": "site", "target": "site:example.com", "user": {"cooldown": "1h"}, "scans": [{"minutes": 300, "kind": "site", "target": "site:example.com", "scan_id": "p1"}, {"minutes": 1, "kind": "site", "target": "site:p1", "scan_id": "p1"}], "stopped_by": ["cooldown"], "last": "p1", "get": "rafter sites get p1"},
+    {"name": "a scan answered while the clock was a day ahead is counted by the account once", "user": {"monthly_cap": 4}, "usage": {"fast": 3, "plus": 0}, "scans": [{"minutes": 2880, "answered_in_minutes": 1440}], "stopped_by": null},
     {"name": "a request on its way takes the last one", "user": {"monthly_cap": 5}, "usage": {"fast": 4, "plus": 0}, "scans": [{"minutes": 1, "scan_id": null}], "stopped_by": ["monthly_cap"], "used": 5, "counted": "account", "last": null},
     {"name": "the account does not say: counted here", "user": {"monthly_cap": 1}, "scans": [{"minutes": 0}], "stopped_by": ["monthly_cap"], "used": 1, "counted": "this_machine"},
     {"name": "last month does not count", "user": {"monthly_cap": 1}, "scans": [{"minutes": 46080}], "stopped_by": null},

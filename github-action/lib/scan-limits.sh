@@ -47,7 +47,7 @@ rafter_limit_reached() {
   approval=$(printf '%s\n' "$settings" | sed -n 's/^require_approval=//p')
 
   # Every other YAML spelling of a limit is beyond this reader. Say so, rather than scan as if none were set.
-  if [ -z "$settings" ] && grep -Eq "^[^#]*(cooldown|monthly_?[cC]ap)[\"']?[[:space:]]*:|^[^#]*require_?[aA]pproval[\"']?[[:space:]]*:[[:space:]]*[\"']?([Tt]rue|[Yy]es|[Oo]n)" "$file"; then
+  if printf '%s\n' "$settings" | grep -q '=$' || { [ -z "$settings" ] && grep -Eq "^[^#]*(cooldown|monthly_?[cC]ap)[\"']?[[:space:]]*:|^[^#]*require_?[aA]pproval[\"']?[[:space:]]*:[[:space:]]*[\"']?([Tt]rue|[Yy]es|[Oo]n)" "$file"; }; then
     echo "::warning::${file##*/} names a scan limit in a form this action does not read, so the limit does not count here. Write one key per line under 'scan:'." >&2
   fi
 

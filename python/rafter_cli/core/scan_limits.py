@@ -142,8 +142,8 @@ class ScanRequest:
     mode: str | None = None
 
 
-#: A limit in the text of a settings file. ``command_policy.require_approval`` is a list, and is not one.
-_NAMES_LIMIT = re.compile(r"""cooldown|monthly_?cap|require_?approval["']?\s*:[ \t]*[^\s\[]""", re.I)
+#: A limit in the text of a settings file, except where ``require_approval`` is a list, as in ``command_policy``.
+_NAMES_LIMIT = re.compile(r"""cooldown|monthly_?cap|require_?approval(?!["']?\s*:\s*(?:\[|-\s))""", re.I)
 
 
 def _limit_is_named() -> bool:
@@ -334,6 +334,8 @@ def _with_state(change: Callable[[list, bool], Any]) -> Any:
         for s in kept:
             if _started(s) > now:
                 s["started_at"] = _iso(now)
+            if "answered_at" in s and _parse_time(s["answered_at"]) > now:
+                s["answered_at"] = s["started_at"]
 
         result = change(kept, problem is None)
         after = json.dumps({"version": 1, "scans": kept}, indent=2) + "\n"
@@ -409,8 +411,8 @@ def _account_usage(key: str) -> _AccountUsage | None:
         quota = resp.json()["quota"]
         used = [quota["fast"]["used"], quota["plus"]["used"]]
         resets_at = _parse_time(quota["quota_reset_date"])
-        if all(isinstance(n, int) and not isinstance(n, bool) and n >= 0 for n in used) and resets_at and resets_at > asked_at:
-            return _AccountUsage(sum(used), resets_at, asked_at)
+        if all(isinstance(n, (int, float)) and not isinstance(n, bool) and n >= 0 and n == int(n) for n in used) and resets_at and resets_at > asked_at:
+            return _AccountUsage(int(sum(used)), resets_at, asked_at)
     except Exception:
         pass  # counted on this machine instead
     return None

@@ -1006,13 +1006,13 @@ const PACKAGE_RUNNERS = new Set(["npx", "bunx", "pnpx", "dlx", "npm", "pnpm", "y
 const RAFTER_PACKAGE = /^(?:@rafter-security\/cli|rafter-cli|rafter)(?:@[\w.^~*-]+)?$/;
 
 /** The installed package's entry script, run as `node <path>`. */
-const RAFTER_SCRIPT = /(?:^|\/)(?:@rafter-security\/cli|rafter-cli\/node)\/dist\/index\.js$/;
+const RAFTER_SCRIPT = /(?:^|\/)(?:(?:@rafter-security\/cli|rafter-cli\/node)\/dist\/index\.js|rafter_cli\/__main__\.py)$/;
 
 /** Is word `i` rafter run as a module or script: `python -m rafter_cli`, `node …/dist/index.js`? */
 function isRafterModuleOrScript(words: Piece[], i: number): boolean {
   const text = words[i].text.toLowerCase();
-  if (RAFTER_SCRIPT.test(text) || /^-[a-z]*mrafter_cli$/.test(text)) return true;
-  return text === "rafter_cli" && i > 0 && /^-[a-z]*m$/.test(words[i - 1].text.toLowerCase());
+  if (RAFTER_SCRIPT.test(text) || /^-[a-z]*mrafter_cli(?:\.__main__)?$/.test(text)) return true;
+  return /^rafter_cli(?:\.__main__)?$/.test(text) && i > 0 && /^-[a-z]*m$/.test(words[i - 1].text.toLowerCase());
 }
 
 /** Config keys that gate the hook, and the limits on remote scans. Namespace, not a leaf — see hook-control.
@@ -1083,11 +1083,11 @@ function rafterExecRunsOperand(pieces: Piece[], execIdx: number): boolean {
  * stays prose; the sanitized pass is where an actually-executed operand has
  * already been unwrapped for us.
  */
-function statementCallsRafter(words: Piece[], test: RafterCallTest): boolean {
+function statementCallsRafter(words: Piece[], test: RafterCallTest, script?: RegExp): boolean {
   for (let j = 0; j < words.length; j++) {
     if (words[j].quoted) continue;
     let k = j;
-    let exec = execName(words[k].text);
+    let exec = execName(words[k].text.replace(/^\(+/, "")); // `(rafter …)` runs in a subshell
     k++;
 
     // `npx [-y] @rafter-security/cli …`, `pnpm dlx rafter-cli …`, `bunx rafter …`
@@ -1097,7 +1097,7 @@ function statementCallsRafter(words: Piece[], test: RafterCallTest): boolean {
       k++;
       exec = "rafter";
     }
-    if (!RAFTER_EXECS.has(exec) && !isRafterModuleOrScript(words, j)) continue;
+    if (!RAFTER_EXECS.has(exec) && !isRafterModuleOrScript(words, j) && !script?.test(words[j].text)) continue;
     if (test(words.slice(k).map((w) => w.text))) return true;
   }
   return false;
@@ -1122,16 +1122,28 @@ const disarms: RafterCallTest = (words) => {
   return false;
 };
 
-const OVERRIDE_LIMIT = "--override-limit";
+/** Does this rafter call start a scan, or serve the MCP tools that do? A word the shell fills in may. */
+const startsScan: RafterCallTest = (words) =>
+  words.some((w) => /^(?:run|scan|sites|mcp)$/i.test(w) || /[$`]/.test(w)) && !words.includes("--help");
 
-/** Does this rafter call start a scan past a limit the user set? */
-const overridesLimit: RafterCallTest = (words) =>
-  words.some((w) => w === OVERRIDE_LIMIT || w.startsWith(`${OVERRIDE_LIMIT}=`));
+/** Any build of the CLI, for a command that already names `--override-limit`. */
+const ANY_BUILD = /(?:^|\/)dist\/index\.js$/;
 
-/** Whether a person allowed that scan is theirs to say, so the command needs approval. */
+/** `python -m rafter_cli …`. Sanitizing takes the word after `-m` for a message, so this is read from the command itself. */
+const PYTHON_MODULE = /(?:python[\w.]*|\$\{?\w+\}?)["']?\s[^;&|\n]{0,200}?-[a-z]*m\s*["']?rafter_cli\b/i;
+
+/**
+ * Does the command start a scan past a limit the user set? Whether a person
+ * allowed that is theirs to say, so it needs approval.
+ *
+ * The flag may reach rafter through a variable, a pipe or xargs, so it counts
+ * wherever it stands. The rafter call is looked for where text that is only
+ * data (a commit message, a heredoc for a file) is already gone.
+ */
 function overridesScanLimit(command: string): boolean {
-  const views = [command, ...normalizedViews(command), sanitizeCommandForMatching(command)];
-  return [...new Set(views)].some((v) => v.replace(/["'\\]/g, "").includes(OVERRIDE_LIMIT) && callsRafter(v, overridesLimit));
+  const views = [command, ...normalizedViews(command)];
+  if (!views.some((v) => /--override-limit|override_limit/.test(v.replace(/["'\\]/g, "")))) return false;
+  return views.some((v) => PYTHON_MODULE.test(v)) || matchVariants(command).some((v) => callsRafter(v, startsScan, ANY_BUILD));
 }
 
 /**
@@ -1343,7 +1355,7 @@ function statementReadOnly(stmt: Piece[], argv0: number): boolean {
 }
 
 /** True if `test` holds for a rafter call in any statement or command substitution. */
-function callsRafter(command: string, test: RafterCallTest, depth = 0): boolean {
+function callsRafter(command: string, test: RafterCallTest, script?: RegExp, depth = 0): boolean {
   if (depth > MAX_SANITIZE_DEPTH) return false;
   const { pieces } = tokenize(command);
   let stmt: Piece[] = [];
@@ -1355,11 +1367,11 @@ function callsRafter(command: string, test: RafterCallTest, depth = 0): boolean 
     }
     stmt.push(p);
     for (const sub of p.substs ?? []) {
-      if (callsRafter(sub, test, depth + 1)) return true;
+      if (callsRafter(sub, test, script, depth + 1)) return true;
     }
   }
   statements.push(stmt);
-  return statements.some((words) => statementCallsRafter(words, test));
+  return statements.some((words) => statementCallsRafter(words, test, script));
 }
 
 /**

@@ -327,6 +327,7 @@ it("an agent's command cannot change the limits", () => {
   for (const key of ["scan.cooldown", "scan.monthly_cap", "scan.monthlyCap", "agent.scan.require_approval", "agent.scan.requireApproval", "scan.plus_requires_approval", "agent.scan.plusRequiresApproval", "agent.scan"]) {
     expect([key, evaluate(`rafter agent config set ${key} off`)]).toEqual([key, "critical"]);
   }
+  expect(evaluate("(rafter agent config set scan.cooldown off)")).toBe("critical");
   expect(evaluate("rafter agent config set scan.exclude_paths '[]'")).not.toBe("critical");
   expect(evaluate("rafter agent config get scan.cooldown")).toBe("low");
 });

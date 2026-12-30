@@ -1033,8 +1033,8 @@ _PACKAGE_RUNNERS = {"npx", "bunx", "pnpx", "dlx", "npm", "pnpm", "yarn", "bun"}
 _RAFTER_PACKAGE = re.compile(r"^(?:@rafter-security/cli|rafter-cli|rafter)(?:@[\w.^~*-]+)?$")
 
 # The installed package's entry script, run as `node <path>`.
-_RAFTER_SCRIPT = re.compile(r"(?:^|/)(?:@rafter-security/cli|rafter-cli/node)/dist/index\.js$")
-_DASH_M_RAFTER = re.compile(r"^-[a-z]*mrafter_cli$")
+_RAFTER_SCRIPT = re.compile(r"(?:^|/)(?:(?:@rafter-security/cli|rafter-cli/node)/dist/index\.js|rafter_cli/__main__\.py)$")
+_DASH_M_RAFTER = re.compile(r"^-[a-z]*mrafter_cli(?:\.__main__)?$")
 _DASH_M = re.compile(r"^-[a-z]*m$")
 
 # Config keys that gate the hook. A namespace, not a leaf — see hook_control.
@@ -1100,10 +1100,10 @@ def _is_rafter_module_or_script(words: list[_Piece], i: int) -> bool:
     text = words[i].text.lower()
     if _RAFTER_SCRIPT.search(text) or _DASH_M_RAFTER.match(text):
         return True
-    return text == "rafter_cli" and i > 0 and bool(_DASH_M.match(words[i - 1].text.lower()))
+    return text in ("rafter_cli", "rafter_cli.__main__") and i > 0 and bool(_DASH_M.match(words[i - 1].text.lower()))
 
 
-def _statement_calls_rafter(words: list[_Piece], test) -> bool:
+def _statement_calls_rafter(words: list[_Piece], test, script=None) -> bool:
     """True if ``test`` holds for the words after some rafter invocation in this
     statement.
 
@@ -1119,7 +1119,7 @@ def _statement_calls_rafter(words: list[_Piece], test) -> bool:
         if words[j].quoted:
             continue
         k = j
-        exec_ = _exec_name(words[k].text)
+        exec_ = _exec_name(words[k].text.lstrip("("))  # `(rafter …)` runs in a subshell
         k += 1
 
         if exec_ in _PACKAGE_RUNNERS:
@@ -1129,7 +1129,11 @@ def _statement_calls_rafter(words: list[_Piece], test) -> bool:
                 continue
             k += 1
             exec_ = "rafter"
-        if exec_ not in _RAFTER_EXECS and not _is_rafter_module_or_script(words, j):
+        if (
+            exec_ not in _RAFTER_EXECS
+            and not _is_rafter_module_or_script(words, j)
+            and not (script and script.search(words[j].text))
+        ):
             continue
         if test([w.text for w in words[k:]]):
             return True
@@ -1151,23 +1155,42 @@ def _disarms(words: list[str]) -> bool:
     return False
 
 
-_OVERRIDE_LIMIT = "--override-limit"
-
-
-def _overrides_limit(words: list[str]) -> bool:
-    """Does this rafter call start a scan past a limit the user set?"""
-    return any(w == _OVERRIDE_LIMIT or w.startswith(f"{_OVERRIDE_LIMIT}=") for w in words)
-
-
-def _overrides_scan_limit(command: str) -> bool:
-    """Whether a person allowed that scan is theirs to say, so the command needs approval."""
-    views = dict.fromkeys([command, *normalized_views(command), sanitize_command_for_matching(command)])
-    return any(
-        _OVERRIDE_LIMIT in re.sub(r"[\"'\\]", "", v) and _calls_rafter(v, _overrides_limit) for v in views
+def _starts_scan(words: list[str]) -> bool:
+    """Does this rafter call start a scan, or serve the MCP tools that do? A word
+    the shell fills in may."""
+    return "--help" not in words and any(
+        w.lower() in ("run", "scan", "sites", "mcp") or "$" in w or "`" in w for w in words
     )
 
 
-def _calls_rafter(command: str, test, depth: int = 0) -> bool:
+#: Any build of the CLI, for a command that already names ``--override-limit``.
+_ANY_BUILD = re.compile(r"(?:^|/)dist/index\.js$")
+
+
+#: ``python -m rafter_cli …``. Sanitizing takes the word after ``-m`` for a message,
+#: so this is read from the command itself.
+_PYTHON_MODULE = re.compile(
+    r"""(?:python[\w.]*|\$\{?\w+\}?)["']?\s[^;&|\n]{0,200}?-[a-z]*m\s*["']?rafter_cli\b""", re.I | re.A
+)
+
+
+def _overrides_scan_limit(command: str) -> bool:
+    """Does the command start a scan past a limit the user set? Whether a person
+    allowed that is theirs to say, so it needs approval.
+
+    The flag may reach rafter through a variable, a pipe or xargs, so it counts
+    wherever it stands. The rafter call is looked for where text that is only
+    data (a commit message, a heredoc for a file) is already gone.
+    """
+    views = [command, *normalized_views(command)]
+    if not any(re.search(r"--override-limit|override_limit", re.sub(r"[\"'\\]", "", v)) for v in views):
+        return False
+    return any(_PYTHON_MODULE.search(v) for v in views) or any(
+        _calls_rafter(v, _starts_scan, _ANY_BUILD) for v in _match_variants(command)
+    )
+
+
+def _calls_rafter(command: str, test, script=None, depth: int = 0) -> bool:
     """True if ``test`` holds for a rafter call in any statement or command substitution."""
     if depth > _MAX_SANITIZE_DEPTH:
         return False
@@ -1182,10 +1205,10 @@ def _calls_rafter(command: str, test, depth: int = 0) -> bool:
             continue
         stmt.append(p)
         for sub in (p.substs or []):
-            if _calls_rafter(sub, test, depth + 1):
+            if _calls_rafter(sub, test, script, depth + 1):
                 return True
     statements.append(stmt)
-    return any(_statement_calls_rafter(st, test) for st in statements)
+    return any(_statement_calls_rafter(st, test, script) for st in statements)
 
 
 def modifies_rafter_security_config(command: str) -> bool:

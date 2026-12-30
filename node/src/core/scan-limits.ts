@@ -76,8 +76,8 @@ const MAX_REASON_LENGTH = 500;
 
 // ── settings ────────────────────────────────────────────────────────
 
-/** A limit in the text of a settings file. `command_policy.require_approval` is a list, and is not one. */
-const NAMES_LIMIT = /cooldown|monthly_?cap|require_?approval["']?\s*:[ \t]*[^\s[]/i;
+/** A limit in the text of a settings file, except where `require_approval` is a list, as in `command_policy`. */
+const NAMES_LIMIT = /cooldown|monthly_?cap|require_?approval(?!["']?\s*:\s*(?:\[|-\s))/i;
 
 /** Could a limit be set? Where none is named, the settings are not even loaded, which could print warnings. */
 function limitIsNamed(): boolean {
@@ -194,7 +194,10 @@ function withState<T>(change: (scans: StartedScan[], readable: boolean) => T): T
     const kept = scans.filter((s) => now - Date.parse(s.started_at) < KEEP_MS);
     // The clock was ahead when these were written. Counting from now on, they
     // hold a scan back for one cooldown, not until that clock's time.
-    for (const s of kept) if (Date.parse(s.started_at) > now) s.started_at = new Date(now).toISOString();
+    for (const s of kept) {
+      if (Date.parse(s.started_at) > now) s.started_at = new Date(now).toISOString();
+      if (s.answered_at !== undefined && Date.parse(s.answered_at) > now) s.answered_at = s.started_at;
+    }
 
     const result = change(kept, problem === null);
     const after = JSON.stringify({ version: 1, scans: kept }, null, 2) + "\n";
@@ -246,7 +249,9 @@ async function accountUsage(key: string): Promise<AccountUsage | null> {
   try {
     const { data } = await apiClient.get(apiUrl("static/usage"), { headers: { "x-api-key": key }, timeout: USAGE_TIMEOUT_MS });
     const [fast, plus] = [data.quota.fast.used, data.quota.plus.used];
-    const resetsAt = Date.parse(data.quota.quota_reset_date);
+    const reset = data.quota.quota_reset_date;
+    // Without a zone it is UTC.
+    const resetsAt = Date.parse(/T.*(?:Z|[+-]\d\d:?\d\d)$/i.test(reset) ? reset : `${reset}Z`);
     if ([fast, plus].every((n) => Number.isInteger(n) && n >= 0) && resetsAt > askedAt) return { used: fast + plus, resetsAt, askedAt };
   } catch { /* counted on this machine instead */ }
   return null;

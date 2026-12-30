@@ -57,6 +57,8 @@ check "approval: skipped" "0 0 status=skipped" "$(trigger 'scan:\n  require_appr
 check "yes means yes: skipped" "0 0 status=skipped" "$(trigger 'scan:\n  require_approval: yes\n' "$FULL" none "")"
 check "a form it cannot read: scans" "0 1 scan_id=s1" "$(trigger 'scan: {\n  monthly_cap: 1 }\n' "$FULL" none "")"
 says "and warns" "::warning::.rafter.yml names a scan limit in a form this action does not read"
+check "a value on the next line: scans" "0 1 scan_id=s1" "$(trigger 'scan:\n  cooldown: off\n  require_approval:\n    true\n' "$FULL" none "")"
+says "and warns" "::warning::.rafter.yml names a scan limit in a form this action does not read"
 check "text cannot start a command: scans" "0 1 scan_id=s1" "$(trigger "$CAP" "${FULL/2027-01-17T/2027::error::x }" none "$(printf 'a\n::error::injected')")"
 check "and the log has no such line" "0" "$(grep -c '^::error' "$TMP/log" || true)"
 mv "$TMP/repo/.rafter.yml" "$TMP/kept"

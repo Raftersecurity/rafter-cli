@@ -395,5 +395,6 @@ def test_an_agents_command_cannot_change_the_limits():
     for key in ("scan.cooldown", "scan.monthly_cap", "scan.monthlyCap", "agent.scan.require_approval",
                 "agent.scan.requireApproval", "scan.plus_requires_approval", "agent.scan.plusRequiresApproval", "agent.scan"):
         assert (key, risk(f"rafter agent config set {key} off")) == (key, "critical")
+    assert risk("(rafter agent config set scan.cooldown off)") == "critical"
     assert risk("rafter agent config set scan.exclude_paths '[]'") != "critical"
     assert risk("rafter agent config get scan.cooldown") == "low"
