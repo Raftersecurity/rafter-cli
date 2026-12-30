@@ -193,7 +193,7 @@ def main():
     for unset in ("", "yes"):
         code, log = gate(partial, "high", allow=unset)
         check(f"allow-partial {unset!r}: a partial scan passes with an error annotation naming both choices",
-              code == 0 and "::error::INCOMPLETE" in log and "coming release will fail" in log
+              code == 0 and "::error::INCOMPLETE" in log and "later release will fail" in log
               and "allow-partial: false" in log and "allow-partial: true" in log, log)
     code, log = gate({"warning_code": "SCAN_PARTIAL"}, "critical", allow="false")
     check("the SCAN_PARTIAL warning code counts as partial", code == 1 and "INCOMPLETE" in log, log)

@@ -27,7 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
-- `rafter secrets` and the hooks tell betterleaks never to check a found secret with the service that issued it (`--validation=false`), whatever its version, its config or the environment says. No betterleaks version did so by default when rafter ran it; with betterleaks 2 on the `PATH`, `BETTERLEAKS_VALIDATE` or `BETTERLEAKS_ANALYZE` in the environment turned it on. Both Node and Python.
+- `rafter secrets` and the hooks tell betterleaks never to check a found secret with the service that issued it (`--validation=false`). betterleaks 1.1.2 and later can do that. It was already off in every release rafter works with; now a changed default in betterleaks cannot turn it on. Both Node and Python.
 - The git pre-push hook scans the commits being pushed, whatever is checked out, and works in a bare repository. On a push to a URL it does not scan again what a remote with that URL already has. Both Node and Python.
 - The PreToolUse hook scans what a command could commit before it runs: the files it stages itself, or every change it could commit when the hook cannot fully read the command, and also the text of the command and the file `git commit -F` names. A refusal then says how to pass. Both Node and Python.
 - The PreToolUse hook answers within 5 seconds on any input: what it could not check in time needs approval. Both Node and Python.
@@ -66,7 +66,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- **GitHub Action (`github-action/`): a partial scan no longer passes a gating job quietly.** With `severity-threshold` set, a scan that did not finish now gets an error annotation and a line in the PR comment. The check still passes in this release; **a coming release will fail it**. Choose now with the new `allow-partial` input: `false` fails incomplete scans today, `true` accepts them. The new `partial` output is `true` for such a scan. `rafter run` is unchanged.
+- **GitHub Action (`github-action/`): a partial scan no longer passes a gating job quietly.** With `severity-threshold` set, a scan that did not finish now gets an error annotation and a line in the PR comment. The check still passes in this release; **a later release will fail it**. Choose now with the new `allow-partial` input: `false` fails incomplete scans today, `true` accepts them. The new `partial` output is `true` for such a scan. `rafter run` is unchanged.
 - The docs and skills now say what a remote scan keeps: the clone is deleted when the scan ends, and the report keeps code snippets.
 
 ### Security

@@ -44,7 +44,7 @@ jobs:
 | `api-key` | Your Rafter API key (required) | — |
 | `scan-mode` | `fast` or `plus` | `fast` |
 | `severity-threshold` | Fail if findings at this level or above: `critical`, `high`, `medium`, `low`, `none`. Default `none` so first installs don't break builds — set to `high` once the baseline is triaged. See [How severities are counted](#how-severities-are-counted). | `none` |
-| `allow-partial` | What to do when `severity-threshold` is set and a scan did not finish completely. `false` fails the check, `true` accepts the scan. Unset: the check still passes, with an error annotation; a coming release will fail it. | unset |
+| `allow-partial` | What to do when `severity-threshold` is set and a scan did not finish completely. `false` fails the check, `true` accepts the scan. Unset: the check still passes, with an error annotation; a later release will fail it. | unset |
 | `comment-on-pr` | Post results as PR comment | `true` |
 | `upload-sarif` | Upload SARIF to GitHub Code Scanning | `true` |
 | `timeout-minutes` | Max wait time for scan completion | `10` |

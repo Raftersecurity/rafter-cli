@@ -19,7 +19,7 @@ inputs:
     required: false
     default: 'none'
   allow-partial:
-    description: 'What to do when severity-threshold is set and a scan did not finish completely. "false" fails the check, "true" accepts the scan. Unset: the check still passes, with an error annotation; a coming release will fail it.'
+    description: 'What to do when severity-threshold is set and a scan did not finish completely. "false" fails the check, "true" accepts the scan. Unset: the check still passes, with an error annotation; a later release will fail it.'
     required: false
     default: ''
   comment-on-pr:
@@ -613,7 +613,7 @@ runs:
           echo "**${HEADLINE}**"
           echo ""
           if rafter_partial_undecided "$SEVERITY_THRESHOLD" "$PARTIAL" "$ALLOW_PARTIAL"; then
-            echo "This check does not fail on an incomplete scan yet; a coming release will. To choose now, set \`allow-partial: false\` (fail) or \`allow-partial: true\` (accept) in your workflow."
+            echo "This check does not fail on an incomplete scan yet; a later release will. To choose now, set \`allow-partial: false\` (fail) or \`allow-partial: true\` (accept) in your workflow."
             echo ""
           fi
           echo "| Severity | Count |"
@@ -704,7 +704,7 @@ runs:
           exit 1
         fi
         if rafter_partial_undecided "$SEVERITY_THRESHOLD" "$PARTIAL" "$ALLOW_PARTIAL"; then
-          rafter_say error "INCOMPLETE SCAN: some scanners did not finish${MISSING_SCANNERS:+ (${MISSING_SCANNERS})}, so findings may be missing. This check still passes, but a coming release will fail it. Choose now under 'with:' for this action: allow-partial: false fails incomplete scans, allow-partial: true accepts them."
+          rafter_say error "INCOMPLETE SCAN: some scanners did not finish${MISSING_SCANNERS:+ (${MISSING_SCANNERS})}, so findings may be missing. This check still passes, but a later release will fail it. Choose now under 'with:' for this action: allow-partial: false fails incomplete scans, allow-partial: true accepts them."
         fi
 
         echo "All findings are below severity threshold '${SEVERITY_THRESHOLD}'"
