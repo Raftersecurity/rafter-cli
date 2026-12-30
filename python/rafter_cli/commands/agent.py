@@ -1684,6 +1684,8 @@ def _run_agent_init(
     report_unchanged_summary(session)
     report_kept_summary(session, FORCE_HINT, "rafter agent update --local" if local else "rafter agent update")
 
+    if manager.wrong_shape:
+        _left.append(str(get_config_path()))
     _init_print(quiet)
     if manager.unrecorded:
         _init_alert(quiet, fmt.warning(f"Agent security initialized WITH WARNINGS — not everything could be recorded in {get_config_path()} (see above)."))

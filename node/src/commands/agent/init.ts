@@ -1702,6 +1702,7 @@ export async function runAgentInit(opts: AgentInitOptions): Promise<void> {
   } else if (!manager.unrecorded && leftAlone.size === 0) {
     out.info(fmt.success("Agent security initialized!"));
   }
+  if (manager.wrongShape) leftAlone.add(getConfigPath());
   if (manager.unrecorded) {
     out.warn(fmt.warning(`Agent security initialized WITH WARNINGS — not everything could be recorded in ${getConfigPath()} (see above).`));
   }

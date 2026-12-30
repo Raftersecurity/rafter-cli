@@ -315,22 +315,26 @@ function withCommandLists(policy: Record<string, any>): Record<string, any> {
 /**
  * Set one value in the parsed config file and leave everything else in it as it
  * was, also what this version cannot use. An existing spelling is kept.
+ *
+ * A section on the way that holds something else is not replaced: its key is
+ * returned, and `raw` is then not to be saved.
  */
-export function setInConfigFile(raw: Record<string, any>, path: string[], value: unknown): void {
+export function setInConfigFile(raw: Record<string, any>, path: string[], value: unknown): string | null {
   const names = (i: number) => {
     const known = isComponentPath(path) && i > 1 ? null : knownName(path.slice(0, i), path[i]);
     return known ? spellings(known) : [path[i]];
   };
   let sections = [raw];
-  path.slice(0, -1).forEach((name, i) => {
+  for (const [i, name] of path.slice(0, -1).entries()) {
     const next = sections.flatMap((s) => names(i).filter((k) => has(s, k)).map((k) => s[k])).filter(isObject);
     if (next.length === 0) {
       const stored = names(i).find((k) => has(sections[0], k)) ?? name;
+      if (has(sections[0], stored) && sections[0][stored] !== null) return [...path.slice(0, i), stored].join(".");
       const isPolicy = path.slice(0, i + 1).join(".") === "agent.commandPolicy";
       next.push(sections[0][stored] = isPolicy ? withCommandLists({}) : {});
     }
     sections = next;
-  });
+  }
   const last = path.length - 1;
   const key = path.join(".");
   if (key === "agent.commandPolicy" && isObject(value)) value = withCommandLists(value);
@@ -345,4 +349,5 @@ export function setInConfigFile(raw: Record<string, any>, path: string[], value:
     for (const k of spellings("plusRequiresApproval")) delete raw.scan[k];
     if (Object.keys(raw.scan).length === 0) delete raw.scan;
   }
+  return null;
 }

@@ -55,11 +55,17 @@ class ConfigFileError(Exception):
     """The config file cannot be changed without losing what is in it."""
 
 
+class ConfigShapeError(ConfigFileError):
+    """A section of the file holds something a value cannot be set in."""
+
+
 class ConfigManager:
     def __init__(self, config_path: Path | None = None):
         self._path = config_path or get_config_path()
         #: Did ``record`` have to leave something out?
         self.unrecorded = False
+        #: Was that because a section is not what rafter can add to?
+        self.wrong_shape = False
 
     def _is_missing(self) -> bool:
         """No file, or one with nothing in it."""
@@ -148,11 +154,16 @@ class ConfigManager:
                 if isinstance(v, dict):
                     apply(v, [*path, k])
                 else:
-                    set_in_config_file(raw, [*path, k], v)
+                    self._put(raw, [*path, k], v)
 
         apply(updates, [])
         self._write(raw)
         return self.load()
+
+    def _put(self, raw: dict, path: list[str], value) -> None:
+        key = set_in_config_file(raw, path, value)
+        if key:
+            raise ConfigShapeError(f'Left {self._path} unchanged: "{key}" is not an object. Fix the file and run this again.')
 
     def get(self, key_path: str):
         """Get a config value by dot-path (e.g. 'agent.risk_level')."""
@@ -170,7 +181,7 @@ class ConfigManager:
         """Set a config value by dot-path; a list when a segment holds a dot.
         Raises ConfigFileError when the file cannot be read in full."""
         raw = self._read_for_change()
-        set_in_config_file(raw, key_path if isinstance(key_path, list) else key_path.split("."), value)
+        self._put(raw, key_path if isinstance(key_path, list) else key_path.split("."), value)
         try:
             self._write(raw)
         except (OSError, LeftAlone) as exc:
@@ -186,6 +197,7 @@ class ConfigManager:
         except ConfigFileError as exc:
             warn_once(f"Warning: {exc}")
             self.unrecorded = True
+            self.wrong_shape = self.wrong_shape or isinstance(exc, ConfigShapeError)
             return False
 
     def initialize(self) -> None:

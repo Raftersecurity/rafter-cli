@@ -350,9 +350,12 @@ def _with_command_lists(policy: dict) -> dict:
     return {**{k: v for k, v in lists.items() if not any(s in policy for s in _spellings(k))}, **policy}
 
 
-def set_in_config_file(raw: dict, path: list[str], value) -> None:
+def set_in_config_file(raw: dict, path: list[str], value) -> str | None:
     """Set one value in the parsed config file and leave everything else in it
-    as it was, also what this version cannot use. An existing spelling is kept."""
+    as it was, also what this version cannot use. An existing spelling is kept.
+
+    A section on the way that holds something else is not replaced: its key is
+    returned, and ``raw`` is then not to be saved."""
 
     def names(i: int) -> list[str]:
         known = None if _is_component_path(path) and i > 1 else _known_name(path[:i], path[i])
@@ -363,6 +366,8 @@ def set_in_config_file(raw: dict, path: list[str], value) -> None:
         found = [s[k] for s in sections for k in names(i) if isinstance(s.get(k), dict)]
         if not found:
             stored = next((k for k in names(i) if k in sections[0]), name)
+            if sections[0].get(stored) is not None:
+                return ".".join([*path[:i], stored])
             found = [_with_command_lists({}) if path[: i + 1] == ["agent", "command_policy"] else {}]
             sections[0][stored] = found[0]
         sections = found

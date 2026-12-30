@@ -45,11 +45,15 @@ export function redactConfigSecrets<T>(value: T): T {
 
 /** The config file cannot be changed without losing what is in it. */
 export class ConfigFileError extends Error {}
+/** A section of the file holds something a value cannot be set in. */
+export class ConfigShapeError extends ConfigFileError {}
 
 export class ConfigManager {
   private configPath: string;
   /** Did `record` have to leave something out? */
   unrecorded = false;
+  /** Was that because a section is not what rafter can add to? */
+  wrongShape = false;
 
   constructor(configPath?: string) {
     this.configPath = configPath || getConfigPath();
@@ -113,7 +117,7 @@ export class ConfigManager {
     const apply = (node: Record<string, any>, path: string[]) => {
       for (const [k, v] of Object.entries(node)) {
         if (this.isObject(v)) apply(v, [...path, k]);
-        else setInConfigFile(raw, [...path, k], v);
+        else this.put(raw, [...path, k], v);
       }
     };
     apply(updates, []);
@@ -144,13 +148,18 @@ export class ConfigManager {
    */
   set(keyPath: string | string[], value: any): void {
     const raw = this.readForChange();
-    setInConfigFile(raw, Array.isArray(keyPath) ? keyPath : keyPath.split("."), value);
+    this.put(raw, Array.isArray(keyPath) ? keyPath : keyPath.split("."), value);
     try {
       this.save(raw as RafterConfig);
     } catch (e: any) {
       if (!e.code) throw e;
       throw new ConfigFileError(`${this.configPath} cannot be written (${e.code}).`);
     }
+  }
+
+  private put(raw: Record<string, any>, path: string[], value: unknown): void {
+    const key = setInConfigFile(raw, path, value);
+    if (key) throw new ConfigShapeError(`Left ${this.configPath} unchanged: "${key}" is not an object. Fix the file and run this again.`);
   }
 
   /** `set`, for a caller whose own work is done whether or not the config can record it. False when it could not. */
@@ -162,6 +171,7 @@ export class ConfigManager {
       if (!(e instanceof ConfigFileError)) throw e;
       warnOnce(`Warning: ${e.message}`);
       this.unrecorded = true;
+      this.wrongShape ||= e instanceof ConfigShapeError;
       return false;
     }
   }

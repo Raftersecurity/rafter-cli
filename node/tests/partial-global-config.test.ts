@@ -141,6 +141,24 @@ describe("partial global config (sable-3mik)", () => {
     expect(fs.readFileSync(file, "utf-8")).toBe("{");
   });
 
+  it.each([
+    ['{"agent":["mine"],"mine":true}\n', "agent"],
+    ['{"agent":{"components":"mine"}}\n', "agent.components"],
+    ['{"agent":"mine"}\n', "agent"],
+  ])("a section of the wrong type is not replaced (%s)", (text, key) => {
+    fs.mkdirSync(path.join(home, ".claude"));
+    fs.writeFileSync(file, text);
+    const named = `Left ${file} unchanged: "${key}" is not an object`;
+    const set = cli(["agent", "config", "set", key === "agent" ? "agent.riskLevel" : "agent.components.a.b", "minimal"]);
+    expect([set.status, set.stderr.includes(named)], set.stderr).toEqual([2, true]);
+    // init records nothing under agent.components.
+    if (key === "agent") {
+      const init = cli(["agent", "init", "--with-claude-code", "--risk-level", "aggressive"]);
+      expect([init.status, init.stderr.includes(named)], init.stdout + init.stderr).toEqual([1, true]);
+    }
+    expect(fs.readFileSync(file, "utf-8")).toBe(text);
+  });
+
   it("the hook denies when the config cannot be read for an unexpected reason", () => {
     fs.writeFileSync(file, '{"marker":1}');
     const broken = 'const p=JSON.parse;JSON.parse=(t,...a)=>{if(String(t).startsWith(\'{"marker"\'))throw new RangeError("odd");return p(t,...a)}';
