@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { execFileSync, spawn, spawnSync } from "child_process";
+import { execFileSync, spawn } from "child_process";
 import fs from "fs";
 import http from "http";
 import os from "os";
@@ -199,17 +199,26 @@ describe("the CLI", () => {
   });
 
   // `script` gives the CLI a terminal; its options differ on macOS.
-  it.skipIf(process.platform !== "linux")("asks a person at a terminal", () => {
+  it.skipIf(process.platform !== "linux")("asks a person at a terminal", async () => {
     configure({ requireApproval: true });
-    const answer = (text: string) => spawnSync("script", ["-qec", `node ${CLI} ${RUN.join(" ")}`, "/dev/null"], {
-      cwd: path.join(home, "repo"), input: text, encoding: "utf-8", timeout: 30_000,
-      env: { ...process.env, HOME: home, RAFTER_API_URL: "http://127.0.0.1:1/api/", RAFTER_API_KEY: "k", RAFTER_DISABLE_AUTO_UPDATE: "1" },
+    const answer = (text: string) => new Promise<number | null>((resolve) => {
+      const child = spawn("script", ["-qec", `node ${CLI} ${RUN.join(" ")}`, "/dev/null"], {
+        cwd: path.join(home, "repo"),
+        env: { ...process.env, HOME: home, RAFTER_API_URL: url, RAFTER_API_KEY: "k", RAFTER_DISABLE_AUTO_UPDATE: "1" },
+      });
+      let shown = "";
+      child.stdout.on("data", (d) => {
+        if (shown.includes("[y/N]")) return;
+        shown += d;
+        if (shown.includes("Start this scan anyway? [y/N]")) child.stdin.write(`${text}\n`);
+      });
+      child.on("close", resolve);
     });
-    const no = answer("n\n");
-    expect(no.stdout).toContain("Start this scan anyway? [y/N]");
-    expect(no.status).toBe(7);
-    // Yes goes on to the request, which has nowhere to go here.
-    expect(answer("y\n").status).toBe(1);
+    expect(await answer("n")).toBe(7);
+    expect(await answer("")).toBe(7);
+    expect(api.posts).toEqual([]);
+    expect(await answer("y")).toBe(0);
+    expect(api.posts).toHaveLength(1);
   });
 });
 
