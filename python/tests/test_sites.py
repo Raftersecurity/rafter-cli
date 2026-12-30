@@ -252,7 +252,7 @@ class TestMcpSitesScan:
         assert kwargs["json"] == {"projectId": "proj-1"}
 
     def test_requires_project_id_or_url(self):
-        with pytest.raises(RuntimeError, match="Provide projectId or url"):
+        with pytest.raises(RuntimeError, match="Provide exactly one of projectId or url"):
             handle_sites_scan()
 
     def test_rejects_both_project_id_and_url(self):

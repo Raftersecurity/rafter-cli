@@ -288,7 +288,7 @@ def handle_sites_scan(
     if project_id and url:
         raise RuntimeError("Provide exactly one of projectId or url, not both")
     if not project_id and not url:
-        raise RuntimeError("Provide projectId or url")
+        raise RuntimeError("Provide exactly one of projectId or url")
 
     key = _require_mcp_api_key()
     body: dict = {"projectId": project_id} if project_id else {"url": url}
