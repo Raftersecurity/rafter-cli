@@ -20,7 +20,7 @@ vi.mock("../src/utils/prompt.js", () => ({ askYesNo: vi.fn() }));
  */
 const CASES = JSON.parse(fs.readFileSync(path.join(__dirname, "../../fixtures/scan-limits.json"), "utf-8"));
 const CLI = path.join(__dirname, "../dist/index.js");
-const api = { posts: [] as string[], gets: 0, usage: null as { fast: number; plus: number } | null, answered: 0, drop: false, status: 200, delay: 0, scan: "completed" };
+const api = { posts: [] as string[], gets: 0, usage: null as { fast: number; plus: number } | null, answered: 0, drop: false, status: 200, delay: 0, scan: "completed", onUsage: null as (() => void) | null };
 const oldCwd = process.cwd();
 let server: http.Server;
 let home: string;
@@ -57,6 +57,7 @@ beforeAll(async () => {
       send(200, { status: api.scan });
     } else {
       api.gets++;
+      api.onUsage?.();
       const { usage } = api;
       if (!usage) return send(500, {});
       send(200, { quota: { fast: { used: usage.fast + api.answered }, plus: { used: usage.plus }, quota_reset_date: new Date(Date.now() + 5 * 86_400_000).toISOString() } });
@@ -74,7 +75,7 @@ beforeEach(() => {
   process.chdir(path.join(home, "repo"));
   vi.stubEnv("HOME", home);
   vi.stubEnv("RAFTER_API_URL", url);
-  Object.assign(api, { posts: [], gets: 0, usage: null, answered: 0, drop: false, status: 200, delay: 0, scan: "completed" });
+  Object.assign(api, { posts: [], gets: 0, usage: null, answered: 0, drop: false, status: 200, delay: 0, scan: "completed", onUsage: null });
   return () => vi.unstubAllEnvs();
 });
 
@@ -105,6 +106,7 @@ describe("the decision", () => {
     })) }));
     const before = s.scans ? fs.readFileSync(state(), "utf-8") : null;
     api.usage = s.usage ?? null;
+    if (s.answered_meanwhile) api.onUsage = () => fs.writeFileSync(state(), JSON.stringify({ version: 1, scans: scans().map((e: any) => ({ ...e, scan_id: "s0", answered_at: new Date().toISOString() })) }));
 
     const result = await claimScan(
       { kind: s.kind ?? "code", target: s.target ?? "github:o/r", name: "o/r", commit: () => s.commit, command: "rafter run" },

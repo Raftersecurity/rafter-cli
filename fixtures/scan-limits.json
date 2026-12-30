@@ -95,7 +95,7 @@
     {"name": "that yes passes no other limit", "user": {"require_approval": true, "cooldown": "1h"}, "approved": true, "scans": [{"minutes": 1}], "stopped_by": ["cooldown"]},
     {"name": "cap by the account, fast and plus", "user": {"monthly_cap": 5}, "usage": {"fast": 3, "plus": 2}, "stopped_by": ["monthly_cap"], "used": 5, "counted": "account"},
     {"name": "cap by the account, one left", "user": {"monthly_cap": 5}, "usage": {"fast": 4, "plus": 0}, "scans": [{"minutes": 30}, {"minutes": 40}], "stopped_by": null},
-    {"name": "a scan answered after the account was asked", "user": {"monthly_cap": 5}, "usage": {"fast": 4, "plus": 0}, "scans": [{"minutes": 1, "answered_in_minutes": 1}], "stopped_by": ["monthly_cap"], "used": 5, "counted": "account"},
+    {"name": "a scan answered while the account is asked", "user": {"monthly_cap": 5}, "usage": {"fast": 4, "plus": 0}, "scans": [{"minutes": 1, "scan_id": null}], "answered_meanwhile": true, "stopped_by": ["monthly_cap"], "used": 5, "counted": "account"},
     {"name": "no answer yet holds back for ten minutes", "user": {"cooldown": "24h"}, "scans": [{"minutes": 4, "scan_id": null}], "stopped_by": ["cooldown"], "free_in_minutes": 6},
     {"name": "no answer at all is forgotten after that", "user": {"cooldown": "24h", "monthly_cap": 1}, "scans": [{"minutes": 11, "scan_id": null}], "stopped_by": null},
     {"name": "an answer without an id counts in full", "user": {"cooldown": "24h"}, "scans": [{"minutes": 11, "scan_id": null, "answered_in_minutes": -11}], "stopped_by": ["cooldown"], "last": null, "free_in_minutes": 1429},

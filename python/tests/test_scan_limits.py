@@ -40,7 +40,7 @@ def iso(t: datetime) -> str:
 class Api:
     def __init__(self):
         self.posts, self.gets, self.usage, self.status, self.delay, self.scan = [], 0, None, 200, 0, "completed"
-        self.answered, self.drop = 0, False
+        self.answered, self.drop, self.on_usage = 0, False, None
         api = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -69,6 +69,8 @@ class Api:
                 if "static/scan" in self.path:
                     return self.send(200, {"status": api.scan})
                 api.gets += 1
+                if api.on_usage:
+                    api.on_usage()
                 if not api.usage:
                     return self.send(500, {})
                 reset = iso(datetime.now(timezone.utc) + timedelta(days=5))
@@ -163,6 +165,10 @@ def test_decision(api, home, s):
         ]}))
     before = state(home).read_text() if "scans" in s else None
     api.usage = s.get("usage")
+    if s.get("answered_meanwhile"):
+        api.on_usage = lambda: state(home).write_text(json.dumps({"version": 1, "scans": [
+            {**e, "scan_id": "s0", "answered_at": iso(datetime.now(timezone.utc))} for e in scans(home)
+        ]}))
 
     result = claim_scan(
         ScanRequest(kind=s.get("kind", "code"), target=s.get("target", "github:o/r"), name="o/r",
