@@ -76,6 +76,9 @@ def test_directory_scan_lists_what_it_leaves_out(repo):
     assert "(not scanned, because scan.exclude_paths lists them: a.txt)" in whole.stderr
     assert "No secrets detected (2 hidden by exclusions, excluded paths not scanned)" in " ".join(whole.stdout.split())
     assert json.loads(_scan(repo[0], ".", "--json").stdout)["_not_scanned"] == ["a.txt"]
+    # Both of these read the file.
+    assert "_not_scanned" not in json.loads(_scan(repo[0], "a.txt", "--json").stdout)
+    assert "_not_scanned" not in json.loads(_scan(repo[0], ".", "--history", "--json").stdout)
     said = "scan.exclude_paths in .rafter.yml leaves out paths that were not scanned, and the file is not committed"
     assert said in _line(_scan(repo[0], ".", "--quiet"))
     repo[1]("add", ".rafter.yml")

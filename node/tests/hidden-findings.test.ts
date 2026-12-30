@@ -67,6 +67,9 @@ it("lists what a directory scan leaves out, and says nothing when nothing is hid
   expect(whole.stderr).toContain("(not scanned, because scan.exclude_paths lists them: a.txt)");
   expect(whole.stdout).toContain("No secrets detected (2 hidden by exclusions, excluded paths not scanned)");
   expect(JSON.parse(scan(".", "--json").stdout)._not_scanned).toEqual(["a.txt"]);
+  // Both of these read the file.
+  expect(JSON.parse(scan("a.txt", "--json").stdout)).not.toHaveProperty("_not_scanned");
+  expect(JSON.parse(scan(".", "--history", "--json").stdout)).not.toHaveProperty("_not_scanned");
   const said = "scan.exclude_paths in .rafter.yml leaves out paths that were not scanned, and the file is not committed";
   expect(scan(".", "--quiet").stderr).toContain(said);
   expect(JSON.parse(scan(".", "--json").stdout)._uncommitted_rules.map((r: any) => r.source)).toContain("scan.exclude_paths");
