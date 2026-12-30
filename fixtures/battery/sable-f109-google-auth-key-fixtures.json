@@ -25,6 +25,26 @@
     "expect": "Google Auth Key"
   },
   {
+    "label": "auth key right after CJK text, no space",
+    "prefix": "\u5bc6\u94a5AQ.Ab8RN6", "fill": "aZ9_", "len": 11, "suffix": "",
+    "expect": "Google Auth Key"
+  },
+  {
+    "label": "auth key right after an accented letter",
+    "prefix": "cl\u00e9AQ.Ab8RN6", "fill": "aZ9_", "len": 11, "suffix": "",
+    "expect": "Google Auth Key"
+  },
+  {
+    "label": "auth key right after a full-width digit",
+    "prefix": "\uff19AQ.Ab8RN6", "fill": "aZ9_", "len": 11, "suffix": "",
+    "expect": "Google Auth Key"
+  },
+  {
+    "label": "inside a longer ASCII token stays quiet",
+    "prefix": "xyzAQ.Ab8RN6", "fill": "aZ9_", "len": 11, "suffix": "",
+    "expect": null
+  },
+  {
     "label": "CONTROL legacy AIza key in plain text",
     "prefix": "old key AIzaSy", "fill": "Dd0-", "len": 8, "suffix": "Abc in chat",
     "expect": "Google API Key"
