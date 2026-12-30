@@ -199,7 +199,7 @@ describe.skipIf(process.platform === "win32")("secrets --range and the default b
 
   it.each([
     ["the new hook, a key added and removed", PRE_PUSH, false],
-    ["0.13.2's hook, a key still present", path.resolve(__dirname, "../../fixtures/hooks/pre-push-0.13.2.sh"), true],
+    ["0.13.1's hook, a key still present", path.resolve(__dirname, "../../fixtures/hooks/pre-push-0.13.1.sh"), true],
   ])("blocks a push to an empty remote and to a bare URL: %s", (_name, hook, keep) => {
     const { push, url } = hooked(hook, keep);
     for (const to of ["public", url]) {

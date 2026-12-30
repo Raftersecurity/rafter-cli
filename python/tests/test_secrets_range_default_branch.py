@@ -194,10 +194,10 @@ def test_a_key_the_default_branch_has_and_the_end_holds_is_reported_once(repo):
     assert [len(r["matches"]) for r in results if r["file"].endswith("own.py")] == [1]
 
 
-OLD_HOOK = PRE_PUSH.parents[3] / "fixtures" / "hooks" / "pre-push-0.13.2.sh"
+OLD_HOOK = PRE_PUSH.parents[3] / "fixtures" / "hooks" / "pre-push-0.13.1.sh"
 
 
-@pytest.mark.parametrize("hook, keep", [(PRE_PUSH, False), (OLD_HOOK, True)], ids=["new-hook", "0.13.2-hook-key-present"])
+@pytest.mark.parametrize("hook, keep", [(PRE_PUSH, False), (OLD_HOOK, True)], ids=["new-hook", "0.13.1-hook-key-present"])
 def test_a_push_to_an_empty_remote_and_a_bare_url_is_blocked(repo, hook, keep):
     if keep:
         _commit(repo, "live.py", f'k = "{KEY}"\n')

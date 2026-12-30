@@ -7,18 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.13.3] - Unreleased
+## [0.14.0] - Unreleased
+
+### Upgrading
+
+- Run `rafter agent install-hook` again, and `rafter agent install-hook --push` if you use the pre-push hook. An older hook keeps working but does not have the changes below.
+- `rafter secrets --range` finds more than before: keys added and removed again inside the range, and keys in commit and tag messages. A CI job that uses it can fail where it passed.
+- `rafter agent init` exits 1 when it left a config file as it was. It used to exit 0.
 
 ### Changed
 
-- GitHub Action (`github-action/`): the log and the PR comment say which findings `severity-threshold` does not check: those with an unknown or missing severity, and with `severity-threshold: critical` those rated `error`, which count as high. The job's result does not change. The README explains how severities are counted.
-- `rafter secrets --range` scans the lines each commit in the range adds, not the difference between its two ends, and names the commit in each finding (`commit` in JSON). New `--range-exclude` leaves out commits reachable from a revision or ref prefix. `--diff` is unchanged. Commits a remote's default branch already has are left out, apart from what differs between the two ends, and the output says how many. In a shallow clone, where the result cannot be exact, it warns and says to fetch the full history. Run `rafter agent install-hook --push` again to update the pre-push hook. Both Node and Python.
-- `rafter secrets --range`, `--history` and the PreToolUse hook's push scan also read the lines a merge commit adds by itself. Both Node and Python.
-- `rafter secrets --range`, the pre-push hook and the PreToolUse hook's push scan read commit messages and annotated tag messages. Run `rafter agent install-hook --push` again to update the pre-push hook. Both Node and Python.
-- The PreToolUse hook scans the text of a command that could commit, and the file `git commit -F` names. Both Node and Python.
-- Scans of git changes read file paths the same way whatever `diff.noprefix` or `diff.mnemonicPrefix` say, and read names with accents, quotes or tabs as they are, so exclusions match them. Both Node and Python.
-- The PreToolUse hook's time limit also covers the files a merge wrote and tag messages. Both Node and Python.
+- `rafter agent install-hook` stores how to start rafter in the git hooks, so they also work where git runs with a short `PATH`. The hooks now say why they block: a secret, a scan that did not finish, or a rafter that could not start. A stored rafter that starts and then fails blocks the commit. Both Node and Python.
+- `rafter agent install-hook` works from a linked worktree, and says so when `core.hooksPath` keeps the hook from running, or when the hook will not run the stored Node or Python because others can change the file. Both Node and Python.
+- `rafter secrets --range` scans the lines each commit in the range adds, not the difference between its two ends, and names the commit in each finding (`commit` in JSON). New `--range-exclude` leaves out commits reachable from a revision or ref prefix. `--diff` is unchanged. Commits a remote's default branch already has are left out, apart from what differs between the two ends, and the output says how many. In a shallow clone, where the result cannot be exact, it warns and says to fetch the full history. Both Node and Python.
+- `rafter secrets --range`, `--history`, the pre-push hook and the PreToolUse hook's push scan also read the lines a merge commit adds by itself, and commit and annotated tag messages. Both Node and Python.
+- `rafter secrets` says how many findings `scan.exclude_paths` hides, also in JSON under `_suppressed`, names the file each hidden finding's rule comes from, and warns when that file is not committed. `--baseline` says how many findings the baseline hides. Both Node and Python.
 - An unknown key in any section or list entry of `.rafter.yml` now gets a warning on stderr, with a suggestion when a known key is close or belongs in another section: `Unknown policy key "scan.exclude_path" — the rafter CLI ignores it. Did you mean "scan.exclude_paths"?`. Only unknown top-level and `docs` keys were reported before. Each policy warning prints once per run, and the agent hooks leave unknown keys out. Results and exit codes are the same. Both Node and Python.
+- GitHub Action (`github-action/`): the log and the PR comment say which findings `severity-threshold` does not check: those with an unknown or missing severity, and with `severity-threshold: critical` those rated `error`, which count as high. The job's result does not change. The README explains how severities are counted.
+
+### Security
+
+- The git pre-push hook scans the commits being pushed, whatever is checked out, and works in a bare repository. On a push to a URL it does not scan again what a remote with that URL already has. Both Node and Python.
+- The PreToolUse hook scans what a command could commit before it runs: the files it stages itself, or every change it could commit when the hook cannot fully read the command, and also the text of the command and the file `git commit -F` names. A refusal then says how to pass. Both Node and Python.
+- The PreToolUse hook answers within 5 seconds on any input: what it could not check in time needs approval. Both Node and Python.
+- Scans of git changes read more files and lines as text. They read file paths the same way whatever `diff.noprefix` or `diff.mnemonicPrefix` say, and names with accents, quotes or tabs as they are, so exclusions match them. Both Node and Python.
+- The agent hooks read UTF-8 input with a byte order mark, and the Python CLI reads UTF-8 whatever the system's encoding.
+- The command classifier reads more spellings of `eval`, `source` and shells. Both Node and Python.
 
 ### Fixed
 
@@ -37,37 +51,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - GitHub Action (`github-action/`): a report whose `status` is something other than `completed` is `status: unreadable` and fails the job, and the message names it. A report with no `status` is still counted.
 - GitHub Action (`github-action/`): the PR comment needs no checkout, fits GitHub's length limit and says when the report is cut. Earlier comments are deleted only after the new one is posted, on every page of a long conversation, and only when the action wrote them. The report is now the last part of the comment.
 - `rafter gates` maps Java files with long whitespace lines in seconds. Both Node and Python.
-- The command classifier reads more spellings of `eval`, `source` and shells. Both Node and Python.
 - Rating a very long command takes time in proportion to its length. Some long commands took time that grew with the square of their length, so the hook could run out of time and refuse a harmless command. Both Node and Python.
 - The PreToolUse hook reads a long command that could commit in time linear in its length. Both Node and Python.
-- `rafter agent install-hook` says when the hook will not run the stored Node or Python because others can change the file, and how to fix it. Both Node and Python.
 - A hand-written `~/.rafter/config.json` may hold any subset of the settings. In the Node CLI, one with part of `agent.commandPolicy` made the PreToolUse hook deny every command (`policy.blockedPatterns is not iterable`), and one without `agent.audit` wrote no audit log. Python stopped on a section of the wrong type. Now a missing or `null` value gets its default, and a value of the wrong type gets its default and a warning, the same in both CLIs.
 - Loading `~/.rafter/config.json` never writes it, and `rafter agent config set` changes only the value it is given: values this version does not know or cannot use stay in the file. A file that is not valid UTF-8 or JSON is refused with exit code 2, where `set` used to replace it with the defaults. Both Node and Python.
 - Python: one byte that is not UTF-8, or one custom pattern that does not compile, no longer stops the CLI from reading the rest of the config. `config get` and `config set` work for `agent.skills` and every `agent.environments` entry.
 - `rafter agent disable` exits 1 when it cannot record the component as disabled, and `rafter agent init` ends with a warning that names the config file when it cannot record what it installed. Both Node and Python.
 - `rafter agent config set agent.commandPolicy.<key>` also writes the default block and approval lists when the section is new, because earlier Node releases need them. Both Node and Python.
 - Python: with stderr closed, messages no longer go to stdout.
-
-## [0.13.2] - 2026-12-25
-
-### Changed
-
-- `rafter agent install-hook` stores how to start rafter in the git hooks, so they also work where git runs with a short `PATH`. Run it again to update an existing hook. The hooks now say why they block: a secret, a scan that did not finish, or a rafter that could not start. A stored rafter that starts and then fails blocks the commit. Both Node and Python.
-- `rafter agent install-hook` works from a linked worktree, and says so when `core.hooksPath` keeps the hook from running.
-- `rafter secrets --baseline` says how many findings the baseline hides, in the text and in JSON. Both Node and Python.
-- `rafter secrets` says how many findings `scan.exclude_paths` hides, also in JSON under `_suppressed`, names the file each hidden finding's rule comes from, and warns when that file is not committed. Both Node and Python.
-
-### Security
-
-- The git pre-push hook scans the commits being pushed, whatever is checked out, and works in a bare repository. Run `rafter agent install-hook --push` again to update it. Both Node and Python.
-- The PreToolUse hook scans what a command could commit before it runs: the files it stages itself, or every change it could commit when the hook cannot fully read the command. A refusal then says how to pass. Both Node and Python.
-- Scans of git changes read more files and lines as text. Both Node and Python.
-- The git pre-push hook, on a push to a URL, does not scan again what a remote with that URL already has. Both Node and Python.
-- The agent hooks read UTF-8 input with a byte order mark, and the Python CLI reads UTF-8 whatever the system's encoding.
-- The PreToolUse hook answers within 5 seconds on any input: what it could not check in time needs approval. Both Node and Python.
-
-### Fixed
-
 - Python: `rafter` no longer stops with an encoding error on Windows when its output goes to a file or a pipe.
 
 ## [0.13.1] - 2026-12-24
