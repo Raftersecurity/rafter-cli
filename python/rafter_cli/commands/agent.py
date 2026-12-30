@@ -43,7 +43,7 @@ from ..scanners.git_history_scan import git_repo_root, scan_git_history
 from ..scanners.regex_scanner import RegexScanner, ScanResult
 from ..scanners.secret_patterns import DEFAULT_SECRET_PATTERNS
 from ..scanners.union import union_scan_results
-from ..utils.config_file import add_aider_read, load_config, without_rafter_hooks, write_json, write_yaml
+from ..utils.config_file import add_aider_read, is_rafter_hook, load_config, without_rafter_hooks, write_json, write_yaml
 from ..utils.user_file import LeftAlone, keep_copy, note, set_quiet, write_user_file
 from ..core.config_schema import get_config_path
 from ..utils.formatter import fmt, is_agent_mode, print_stderr, print_formatted
@@ -3543,7 +3543,7 @@ def _check_claude_code() -> _CheckResult:
     # `<node> <entrypoint> hook pretool`, either path possibly quoted.
     hooks = settings.get("hooks", {}).get("PreToolUse", [])
     has_rafter = any(
-        any("hook pretool" in str(h.get("command", "")) for h in (entry.get("hooks") or []))
+        any(is_rafter_hook(h.get("command"), "pretool") for h in (entry.get("hooks") or []))
         for entry in hooks
     )
     if not has_rafter:
@@ -4507,11 +4507,11 @@ def status(
             hooks = settings.get("hooks", {})
             for hook_entry in hooks.get("PreToolUse", []):
                 for h in hook_entry.get("hooks", []):
-                    if "hook pretool" in h.get("command", ""):
+                    if is_rafter_hook(h.get("command"), "pretool"):
                         pretool_ok = True
             for hook_entry in hooks.get("PostToolUse", []):
                 for h in hook_entry.get("hooks", []):
-                    if "hook posttool" in h.get("command", ""):
+                    if is_rafter_hook(h.get("command"), "posttool"):
                         posttool_ok = True
         except Exception:
             pass

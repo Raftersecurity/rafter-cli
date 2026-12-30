@@ -6,8 +6,8 @@ import yaml from "js-yaml";
 import { LeftAlone, writeUserFile } from "./user-file.js";
 import { byHand, editYaml } from "./yaml-edit.js";
 
-/** The program in front of `hook` is rafter, or the Node CLI's entry script. */
-const RAFTER_HOOK = /(?:^|[\s/\\"'])(?:rafter(?:\.exe|\.cmd)?|dist[/\\]index\.js)["']?\s+hook\s+(pretool|posttool|session-start)(?![\w-])/g;
+/** The program in front of `hook` is rafter, its module or package, or the Node CLI's entry script. */
+const RAFTER_HOOK = /(?:^|[\s/\\"'])(?:rafter(?:\.exe|\.cmd)?|rafter_cli|@rafter-security\/cli(?:@[\w.^~-]+)?|dist[/\\]index\.js)["']?\s+hook\s+(pretool|posttool|session-start)(?![\w-])/g;
 
 /** Is `command` one rafter wrote for `hook <sub>`? `lefthook pretool` is not. */
 export function isRafterHook(command: unknown, sub: string): boolean {

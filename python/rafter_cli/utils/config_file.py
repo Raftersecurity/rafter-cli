@@ -23,9 +23,9 @@ class UnusableConfig(LeftAlone):
     """The file holds something that cannot be merged into, so it must be left alone."""
 
 
-#: The program in front of ``hook`` is rafter, or the Node CLI's entry script.
+#: The program in front of ``hook`` is rafter, its module or package, or the Node CLI's entry script.
 _RAFTER_HOOK = re.compile(
-    r"""(?:^|[\s/\\"'])(?:rafter(?:\.exe|\.cmd)?|dist[/\\]index\.js)["']?\s+hook\s+(pretool|posttool|session-start)(?![\w-])"""
+    r"""(?:^|[\s/\\"'])(?:rafter(?:\.exe|\.cmd)?|rafter_cli|@rafter-security/cli(?:@[\w.^~-]+)?|dist[/\\]index\.js)["']?\s+hook\s+(pretool|posttool|session-start)(?![\w-])"""
 )
 
 

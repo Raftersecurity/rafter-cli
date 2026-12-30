@@ -511,6 +511,14 @@ def _claude_code_mcp() -> ComponentSpec:
     )
 
 
+#: The events ``agent init`` adds hooks to.
+_CURSOR_HOOK_EVENTS = (
+    ("preToolUse", "rafter hook pretool --format cursor"),
+    ("postToolUse", "rafter hook posttool --format cursor"),
+    ("beforeShellExecution", "rafter hook pretool --format cursor"),
+)
+
+
 def _cursor_hooks() -> ComponentSpec:
     home = Path.home()
     detect_dir = home / ".cursor"
@@ -519,25 +527,22 @@ def _cursor_hooks() -> ComponentSpec:
     def is_installed() -> bool:
         if not hooks_path.exists():
             return False
-        cfg = _read_json(hooks_path)
-        for entry in cfg.get("hooks", {}).get("beforeShellExecution", []) or []:
-            if isinstance(entry, dict) and is_rafter_hook(entry.get("command"), "pretool"):
-                return True
-        return False
+        hooks = _read_json(hooks_path).get("hooks", {})
+        return any(
+            isinstance(entry, dict)
+            and (is_rafter_hook(entry.get("command"), "pretool") or is_rafter_hook(entry.get("command"), "posttool"))
+            for event, _ in _CURSOR_HOOK_EVENTS
+            for entry in hooks.get(event) or []
+        )
 
     def install() -> None:
         detect_dir.mkdir(parents=True, exist_ok=True)
         cfg = load_config(hooks_path)
         cfg.setdefault("version", 1)
-        cfg.setdefault("hooks", {})
-        h = cfg["hooks"]
-        h.setdefault("beforeShellExecution", [])
-        h["beforeShellExecution"] = without_rafter_hooks(h["beforeShellExecution"], "pretool")
-        h["beforeShellExecution"].append({
-            "command": "rafter hook pretool --format cursor",
-            "type": "command",
-            "timeout": 5000,
-        })
+        h = cfg.setdefault("hooks", {})
+        for event, command in _CURSOR_HOOK_EVENTS:
+            h[event] = without_rafter_hooks(h.get(event), "pretool", "posttool")
+            h[event].append({"command": command, "type": "command", "timeout": 5000})
         _write_json(hooks_path, cfg)
 
     def uninstall() -> None:
@@ -545,8 +550,9 @@ def _cursor_hooks() -> ComponentSpec:
             return
         cfg = load_config(hooks_path)
         h = cfg.get("hooks") or {}
-        if "beforeShellExecution" in h:
-            h["beforeShellExecution"] = without_rafter_hooks(h["beforeShellExecution"], "pretool")
+        for event, _ in _CURSOR_HOOK_EVENTS:
+            if event in h:
+                h[event] = without_rafter_hooks(h[event], "pretool", "posttool")
         _write_json(hooks_path, cfg)
 
     return ComponentSpec(

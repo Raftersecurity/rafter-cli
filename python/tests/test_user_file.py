@@ -9,7 +9,7 @@ import yaml
 
 from rafter_cli.core.suppression_writer import write_suppression
 from rafter_cli.utils import user_file
-from rafter_cli.utils.config_file import load_config
+from rafter_cli.utils.config_file import is_rafter_hook, load_config
 from rafter_cli.utils.user_file import LeftAlone, remove_user_file, write_user_file
 from rafter_cli.utils.yaml_edit import edit_yaml
 
@@ -377,6 +377,32 @@ def test_a_cursor_hook_that_only_looks_like_rafters_stays(home, args):
     f = _put(home, ".cursor/hooks.json", json.dumps({"hooks": {"preToolUse": [LOOKALIKE, MINE]}}))
     r = _agent(home, *args)
     assert json.loads(f.read_bytes())["hooks"]["preToolUse"][:2] == [LOOKALIKE, MINE], _said(r)
+
+
+def test_status_sees_the_hooks_that_init_wrote_and_no_others(home):
+    _put(home, ".claude/settings.json", json.dumps({"hooks": {"PreToolUse": [{"hooks": [LOOKALIKE]}]}}))
+    lines = lambda: [" ".join(x.split()) for x in _agent(home, "status").stdout.decode().splitlines()]
+    assert any(x.startswith("PreToolUse: not installed") for x in lines())
+    _agent(home, "init", "--with-claude-code")
+    assert {"PreToolUse: installed", "PostToolUse: installed"} <= set(lines())
+
+
+def test_disable_takes_every_cursor_hook_that_init_wrote(home):
+    f = _put(home, ".cursor/hooks.json", json.dumps({"hooks": {"postToolUse": [MINE]}}))
+    _agent(home, "init", "--with-cursor")
+    assert len(json.loads(f.read_bytes())["hooks"]) == 3
+    _agent(home, "disable", "cursor.hooks")
+    assert json.loads(f.read_bytes())["hooks"] == {"preToolUse": [], "postToolUse": [MINE], "beforeShellExecution": []}
+
+
+@pytest.mark.parametrize("command", [
+    "rafter hook pretool", "/opt/bin/rafter hook pretool", '"C:/Program Files/nodejs/node.exe" "C:/x/rafter.cmd" hook pretool',
+    "'/a b/node' '/a b/dist/index.js' hook pretool --format cursor", "/usr/bin/python3 -m rafter_cli hook pretool",
+    "npx -y @rafter-security/cli@0.13.1 hook pretool",
+])
+def test_rafters_own_hook_is_known_in_every_form(command):
+    assert is_rafter_hook(command, "pretool")
+    assert not is_rafter_hook(command, "posttool")
 
 
 LEGACY = "# Rafter security MCP server\nmcp-server-command: rafter mcp serve\n"

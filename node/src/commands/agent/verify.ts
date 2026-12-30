@@ -10,7 +10,7 @@ import os from "os";
 import yaml from "js-yaml";
 import { fmt } from "../../utils/formatter.js";
 import { installStaleness, reconcileLines, stalenessLine } from "./update.js";
-import { stripBom } from "../../utils/config-file.js";
+import { isRafterHook, stripBom } from "../../utils/config-file.js";
 
 /**
  * Run a configured PreToolUse hook command EXACTLY as Claude Code would — through
@@ -157,7 +157,7 @@ function checkClaudeCode(): CheckResult {
     for (const entry of hooks) {
       for (const h of entry.hooks || []) {
         const cmd = String(h?.command ?? "");
-        if (cmd.includes("hook pretool")) commands.push(cmd);
+        if (isRafterHook(cmd, "pretool")) commands.push(cmd);
       }
     }
     if (commands.length === 0) {
@@ -533,7 +533,7 @@ function probeClaudeCode(): CheckResult {
     for (const entry of settings?.hooks?.PreToolUse || []) {
       for (const h of entry.hooks || []) {
         const cmd = String(h?.command ?? "");
-        if (cmd.includes("hook pretool")) { configuredCmd = cmd; break; }
+        if (isRafterHook(cmd, "pretool")) { configuredCmd = cmd; break; }
       }
     }
   } catch {

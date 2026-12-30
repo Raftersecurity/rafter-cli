@@ -6,7 +6,7 @@ import os from "os";
 import path from "path";
 import yaml from "js-yaml";
 import { copiesDir, backupsRoot, keepCopy, LeftAlone, removeUserFile, setQuiet, writeUserFile } from "../src/utils/user-file.js";
-import { loadConfig } from "../src/utils/config-file.js";
+import { isRafterHook, loadConfig } from "../src/utils/config-file.js";
 import { editYaml } from "../src/utils/yaml-edit.js";
 import { writeSuppression } from "../src/core/suppression-writer.js";
 
@@ -335,6 +335,30 @@ describe("what was in a file before rafter", () => {
     const f = inHome(".cursor/hooks.json", JSON.stringify({ hooks: { preToolUse: [LOOKALIKE, MINE] } }));
     const r = run(...args);
     expect(JSON.parse(read(f)).hooks.preToolUse.slice(0, 2), all(r)).toEqual([LOOKALIKE, MINE]);
+  });
+
+  it("status sees the hooks that init wrote, and no others", () => {
+    inHome(".claude/settings.json", JSON.stringify({ hooks: { PreToolUse: [{ hooks: [LOOKALIKE] }] } }));
+    expect(run("status").stdout).toMatch(/PreToolUse:\s+not installed/);
+    run("init", "--with-claude-code");
+    expect(run("status").stdout).toMatch(/PreToolUse:\s+installed\n\s*PostToolUse:\s+installed/);
+  });
+
+  it("disable takes every Cursor hook that init wrote", () => {
+    const f = inHome(".cursor/hooks.json", JSON.stringify({ hooks: { postToolUse: [MINE] } }));
+    run("init", "--with-cursor");
+    expect(Object.keys(JSON.parse(read(f)).hooks)).toHaveLength(3);
+    run("disable", "cursor.hooks");
+    expect(JSON.parse(read(f)).hooks).toEqual({ preToolUse: [], postToolUse: [MINE], beforeShellExecution: [] });
+  });
+
+  it.each([
+    "rafter hook pretool", "/opt/bin/rafter hook pretool", '"C:/Program Files/nodejs/node.exe" "C:/x/rafter.cmd" hook pretool',
+    "'/a b/node' '/a b/dist/index.js' hook pretool --format cursor", "/usr/bin/python3 -m rafter_cli hook pretool",
+    "npx -y @rafter-security/cli@0.13.1 hook pretool",
+  ])("knows %s as its own", (command) => {
+    expect(isRafterHook(command, "pretool")).toBe(true);
+    expect(isRafterHook(command, "posttool")).toBe(false);
   });
 
   const LEGACY = "# Rafter security MCP server\nmcp-server-command: rafter mcp serve\n";
