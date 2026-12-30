@@ -27,8 +27,8 @@ from .mcp_arguments import InvalidArguments, check_arguments
 DRAIN_SECONDS = 180
 # How long a call waits for a cancelled call to end.
 CANCELLED_SECONDS = 60
-# From the last answer to the end of the process: for a cancelled call that
-# still runs, and for everything else, such as a client that does not read.
+# From the last answer to the end of the process, for a cancelled call that
+# still runs; and after giving up, for everything else.
 EXIT_SECONDS = 5
 LAST_RESORT_SECONDS = 30
 
@@ -153,12 +153,13 @@ class RafterMCP(FastMCP):
                         if limit.cancelled_caught:
                             status = 1
                             break
-                    # Whatever still holds the process then, such as a full
-                    # output pipe, does not hold it longer than this.
-                    last_resort = threading.Timer(LAST_RESORT_SECONDS, os._exit, (status,))
-                    last_resort.daemon = True
-                    last_resort.start()
                     if status:
+                        # Whatever still holds the process, such as a full output
+                        # pipe, does not hold it longer than this. Never after
+                        # success: a slow client would get a cut answer and exit 0.
+                        last_resort = threading.Timer(LAST_RESORT_SECONDS, os._exit, (status,))
+                        last_resort.daemon = True
+                        last_resort.start()
                         await give_up()
 
             async def give_up() -> None:

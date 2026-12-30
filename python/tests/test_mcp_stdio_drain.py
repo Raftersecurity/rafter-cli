@@ -27,7 +27,8 @@ def slow_scan(*args):
     scanning.clear()
     return [], [], []
 mcp_server.scan_secrets_with_suppressed = slow_scan
-mcp_server.handle_evaluate_command = lambda command: {"beside": bool(scanning)}
+mcp_server.handle_evaluate_command = lambda command: (
+    {"text": "x" * 1_000_000} if command == "big" else {"beside": bool(scanning)})
 mcp_server.serve(transport="stdio")
 """
 
@@ -120,4 +121,22 @@ def test_a_client_that_does_not_read_does_not_keep_the_server_alive(tmp_path):
         server.stdin.close()
         assert server.wait(timeout=30) == 1
     finally:
+        server.kill()
+
+
+def test_a_client_that_reads_late_still_gets_every_answer(tmp_path):
+    server = subprocess.Popen([sys.executable, "-c", SERVE, "0", "20", "4"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL, text=True, cwd=tmp_path, env=_env(tmp_path))
+    watchdog = threading.Timer(60, server.kill)
+    watchdog.start()
+    try:
+        server.stdin.write("".join(json.dumps(r) + "\n" for r in INITIALIZE + [_call(1, "evaluate_command", command="big")]))
+        server.stdin.close()
+        start = server.stdout.read(1000)  # the big answer has begun, and the pipe is full
+        time.sleep(6)  # past LAST_RESORT_SECONDS, which SERVE sets to 3
+        lines = (start + server.stdout.read()).splitlines()
+        assert [json.loads(line)["id"] for line in lines] == [0, 1]
+        assert server.wait(timeout=15) == 0
+    finally:
+        watchdog.cancel()
         server.kill()
