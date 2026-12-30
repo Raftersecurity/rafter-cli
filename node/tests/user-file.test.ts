@@ -302,6 +302,16 @@ describe("what was in a file before rafter", () => {
     expect(copies(`${skill}.bak`).map(read)).toEqual(["older\n"]);
   });
 
+  it.each(["1e400", "-1e400", "9007199254740993", "[12345678901234567890]"])("leaves JSON holding %s", (n) => {
+    const f = file("c.json", `{"mine": ${n}}\n`);
+    expect(() => loadConfig(f)).toThrow(/a number rafter cannot write back/);
+  });
+
+  it("reads numbers it can write back, and digits inside strings", () => {
+    const f = file("c.json", '{"a": 9007199254740992, "b": -1.5e3, "c": "9007199254740993 \\" 1e400", "d\\\\": 0.1}');
+    expect(Object.keys(loadConfig(f))).toHaveLength(4);
+  });
+
   it.runIf(posix)("does not remove a read-only file", () => {
     const text = '{"mcpServers":{"rafter":{"command":"rafter","args":["mcp","serve"]}}}\n';
     const f = inHome(".mcp.json", text);

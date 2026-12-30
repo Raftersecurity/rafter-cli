@@ -332,6 +332,20 @@ def test_force_keeps_the_bak_it_replaces(home):
     assert [c.read_bytes() for c in copies(bak)] == [b"older\n"]
 
 
+@pytest.mark.parametrize("number", ["1e400", "-1e400", "[NaN]", "Infinity"])
+def test_json_with_a_number_that_cannot_be_written_back_is_left(tmp_path, number):
+    f = tmp_path / "c.json"
+    f.write_text(f'{{"mine": {number}}}\n', encoding="utf-8")
+    with pytest.raises(LeftAlone, match="a number rafter cannot write back"):
+        load_config(f)
+
+
+def test_numbers_that_can_be_written_back_are_read(tmp_path):
+    f = tmp_path / "c.json"
+    f.write_text('{"a": 9007199254740993, "b": -1.5e3, "c": "1e400"}', encoding="utf-8")
+    assert load_config(f) == {"a": 9007199254740993, "b": -1500.0, "c": "1e400"}
+
+
 @posix
 def test_a_read_only_file_is_not_removed(home):
     text = '{"mcpServers":{"rafter":{"command":"rafter","args":["mcp","serve"]}}}\n'

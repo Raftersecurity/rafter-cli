@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 from typing import Any
 
@@ -33,10 +34,20 @@ def load_config(path: Path, kind: str = "JSON", *, server_list: bool = False) ->
     text = read_config_text(path).removeprefix("\ufeff")
     if not text.strip():
         return {}
+    changed: list[str] = []
+
+    def number(token: str) -> float:
+        value = float(token)
+        if not math.isfinite(value):
+            changed.append(token)
+        return value
+
     try:
-        data = json.loads(text) if kind == "JSON" else load_yaml(text)
+        data = json.loads(text, parse_float=number, parse_constant=number) if kind == "JSON" else load_yaml(text)
     except (ValueError, RecursionError, yaml.YAMLError) as e:
         raise unusable(path, f"it is not valid {kind} ({' '.join(str(e).split())})") from None
+    if changed:
+        raise unusable(path, f"it holds a number rafter cannot write back unchanged ({changed[0]})")
     if data is None:
         return {}
     if not isinstance(data, dict):

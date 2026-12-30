@@ -26,6 +26,19 @@ export class UnusableConfig extends LeftAlone {
 
 const isPlain = (v: unknown): v is Record<string, any> => !!v && typeof v === "object" && !Array.isArray(v);
 
+/** A string, or (captured) a number, so digits inside a string are passed over. */
+const JSON_TOKEN = /"[^"\\]*(?:\\.[^"\\]*)*"|(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)/g;
+
+/** The first number in the JSON `text` that writing it back would change. */
+function changedNumber(text: string): string | undefined {
+  for (const [, token] of text.matchAll(JSON_TOKEN)) {
+    if (token === undefined) continue;
+    const value = Number(token);
+    if (!Number.isFinite(value) || (/^-?\d+$/.test(token) && BigInt(token) !== BigInt(value))) return token;
+  }
+  return undefined;
+}
+
 /**
  * An absent part is filled in; one of an unexpected type is refused. In YAML a
  * key with nothing under it is an empty block to add to.
@@ -86,6 +99,8 @@ export function loadConfig(file: string, kind: "JSON" | "YAML" = "JSON", opts: {
     const reason = String((e as Error).message).replace(/\s+/g, " ");
     throw new UnusableConfig(file, `it is not valid ${kind} (${reason})`);
   }
+  const changed = kind === "JSON" ? changedNumber(text) : undefined;
+  if (changed) throw new UnusableConfig(file, `it holds a number rafter cannot write back unchanged (${changed})`);
   if (data === null || data === undefined) return {};
   if (!isPlain(data)) throw new UnusableConfig(file, `its ${kind} is not a mapping of keys to values`);
   checkShape(file, data, opts.serverList ?? false, kind);
