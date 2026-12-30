@@ -1103,8 +1103,9 @@ def _is_rafter_module_or_script(words: list[_Piece], i: int) -> bool:
     return text == "rafter_cli" and i > 0 and bool(_DASH_M.match(words[i - 1].text.lower()))
 
 
-def _statement_disarms_rafter(words: list[_Piece]) -> bool:
-    """True if this statement's argv reconfigures or removes a rafter control.
+def _statement_calls_rafter(words: list[_Piece], test) -> bool:
+    """True if ``test`` holds for the words after some rafter invocation in this
+    statement.
 
     The rafter invocation is looked for at ANY position, not just as the
     statement's own exec: a shell carrying a command string puts it in the
@@ -1130,22 +1131,44 @@ def _statement_disarms_rafter(words: list[_Piece]) -> bool:
             exec_ = "rafter"
         if exec_ not in _RAFTER_EXECS and not _is_rafter_module_or_script(words, j):
             continue
-
-        help_ = any(w.text in ("--help", "-h") for w in words[k:])
-        args = [w.text.lower() for w in words[k:] if not w.text.startswith("-")]
-        for n in range(len(args) - 1):
-            if args[n] == "config" and args[n + 1] == "set":
-                key = args[n + 2] if n + 2 < len(args) else None
-                # No key here means another command supplies it (`… | xargs rafter …`).
-                if _PROTECTED_CONFIG_KEY.search(key) if key else not help_:
-                    return True
-            if args[n] == "agent" and args[n + 1] == "disable":
-                return True
+        if test([w.text for w in words[k:]]):
+            return True
     return False
 
 
-def _disarms_rafter(command: str, depth: int = 0) -> bool:
-    """True if any statement (or command substitution) disarms rafter."""
+def _disarms(words: list[str]) -> bool:
+    """Does this rafter call reconfigure or remove a rafter security control?"""
+    help_ = any(w in ("--help", "-h") for w in words)
+    args = [w.lower() for w in words if not w.startswith("-")]
+    for n in range(len(args) - 1):
+        if args[n] == "config" and args[n + 1] == "set":
+            key = args[n + 2] if n + 2 < len(args) else None
+            # No key here means another command supplies it (`… | xargs rafter …`).
+            if _PROTECTED_CONFIG_KEY.search(key) if key else not help_:
+                return True
+        if args[n] == "agent" and args[n + 1] == "disable":
+            return True
+    return False
+
+
+_OVERRIDE_LIMIT = "--override-limit"
+
+
+def _overrides_limit(words: list[str]) -> bool:
+    """Does this rafter call start a scan past a limit the user set?"""
+    return any(w == _OVERRIDE_LIMIT or w.startswith(f"{_OVERRIDE_LIMIT}=") for w in words)
+
+
+def _overrides_scan_limit(command: str) -> bool:
+    """Whether a person allowed that scan is theirs to say, so the command needs approval."""
+    views = dict.fromkeys([command, *normalized_views(command), sanitize_command_for_matching(command)])
+    return any(
+        _OVERRIDE_LIMIT in re.sub(r"[\"'\\]", "", v) and _calls_rafter(v, _overrides_limit) for v in views
+    )
+
+
+def _calls_rafter(command: str, test, depth: int = 0) -> bool:
+    """True if ``test`` holds for a rafter call in any statement or command substitution."""
     if depth > _MAX_SANITIZE_DEPTH:
         return False
     pieces, _ = _tokenize(command)
@@ -1159,10 +1182,10 @@ def _disarms_rafter(command: str, depth: int = 0) -> bool:
             continue
         stmt.append(p)
         for sub in (p.substs or []):
-            if _disarms_rafter(sub, depth + 1):
+            if _calls_rafter(sub, test, depth + 1):
                 return True
     statements.append(stmt)
-    return any(_statement_disarms_rafter(st) for st in statements)
+    return any(_statement_calls_rafter(st, test) for st in statements)
 
 
 def modifies_rafter_security_config(command: str) -> bool:
@@ -1172,15 +1195,15 @@ def modifies_rafter_security_config(command: str) -> bool:
     OUTPUT of something else, whose own exec is `echo` and which a walk over
     the raw argv therefore reads, correctly, as a print.
     """
-    if _disarms_rafter(command):
+    if _calls_rafter(command, _disarms):
         return True
     if _writes_rafter_dir(command):
         return True
     for normalized in normalized_views(command):
-        if normalized != command and _disarms_rafter(normalized):
+        if normalized != command and _calls_rafter(normalized, _disarms):
             return True
     sanitized = sanitize_command_for_matching(command)
-    return sanitized != command and _disarms_rafter(sanitized)
+    return sanitized != command and _calls_rafter(sanitized, _disarms)
 
 
 def _writes_rafter_dir(command: str) -> bool:
@@ -2245,7 +2268,7 @@ def assess_command_risk(command: str) -> str:
     # approval. Checked AFTER critical so `echo 'rm -rf /' | sh` -- where the
     # payload IS readable and matches -- keeps its hard block rather than being
     # softened to approval.
-    if shell_program_from_stream(command) or evasion_construct_risk(command):
+    if shell_program_from_stream(command) or evasion_construct_risk(command) or _overrides_scan_limit(command):
         return "high"
     # The find-as-rm views count here too, so `find ~ -delete` rates like
     # `rm -rf ~` (sable-e7ju); they hold only critical and home roots.
@@ -2258,6 +2281,10 @@ def assess_command_risk(command: str) -> str:
     return "low"
 
 
+#: Shown to the person who is asked.
+SCAN_LIMIT_RULE = "builtin: --override-limit starts a scan past a limit you set; allow it only if you want this scan"
+
+
 def match_high_reason(command: str) -> str | None:
     """Why assess_command_risk() rated a command high, named for a person, or
     None. Mirrors its checks in order; call it only once a command rates high."""
@@ -2266,6 +2293,8 @@ def match_high_reason(command: str) -> str | None:
     evasion = evasion_construct(command)
     if evasion:
         return evasion
+    if _overrides_scan_limit(command):
+        return SCAN_LIMIT_RULE
     variants = _critical_variants(_match_variants(command))
     for p in HIGH_PATTERNS:
         if any(re.search(p, v, re.IGNORECASE) for v in variants):

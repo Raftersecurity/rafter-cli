@@ -8,6 +8,7 @@ import { AddressInfo } from "net";
 import { claimScan, isStop, repoTarget, ScanClaim, siteTarget } from "../src/core/scan-limits.js";
 import { parseCooldown, parseMonthlyCap } from "../src/core/scan-limit-values.js";
 import { passScanLimits } from "../src/commands/backend/limit-gate.js";
+import { decidePretool } from "../src/commands/hook/pretool.js";
 import { askYesNo } from "../src/utils/prompt.js";
 import { CommandInterceptor } from "../src/core/command-interceptor.js";
 
@@ -245,6 +246,40 @@ it("the MCP tools answer with the limit", async () => {
   await call("sites_scan", { projectId: "p1", override_limit: "Ann, in chat" });
   expect(api.posts).toEqual(["/api/static/sites/scan"]);
   await client.close();
+});
+
+it("an override that cannot be logged does not start the scan; one with logging switched off is logged all the same", async () => {
+  fs.mkdirSync(path.join(home, ".rafter"));
+  const config = (audit: object) => fs.writeFileSync(path.join(home, ".rafter", "config.json"), JSON.stringify({ agent: { audit, scan: { requireApproval: true } } }));
+  const log = path.join(home, ".rafter", "audit.jsonl");
+  config({ logAllActions: false });
+  expect((await start([...RUN, "--override-limit", "Ann"])).code).toBe(0);
+  expect(fs.readFileSync(log, "utf-8")).toContain('"overrideReason":"Ann"');
+  config({ logPath: path.join(home, "repo") });
+  const r = await start([...RUN, "--quiet", "--override-limit", "Ann"]);
+  expect(r.code).toBe(7);
+  expect(r.err).toContain("Scan not started. The override could not be written to the audit log (EISDIR)");
+  expect(api.posts).toHaveLength(1);
+  expect(scans()).toHaveLength(1);
+});
+
+describe("the agent hook", () => {
+  const ask = (tool_name: string, tool_input: object) =>
+    decidePretool(JSON.stringify({ session_id: "s", permission_mode: "default", tool_name, tool_input }), "claude");
+  beforeEach(() => vi.stubEnv("CLAUDE_PROJECT_DIR", home));
+
+  it.each(CASES.asked)("asks the person about: %s", (command) => {
+    expect(ask("Bash", { command })).toMatchObject({ decision: "deny", ask: true, risk: "high" });
+  });
+  it.each(CASES.not_asked)("does not ask about: %s", (command) => {
+    expect(ask("Bash", { command })?.decision ?? "allow").toBe("allow");
+  });
+  it("asks about the override of its own MCP tools only", () => {
+    const got = ask("mcp__rafter__sites_scan", { projectId: "p", override_limit: "Ann" });
+    expect(got).toMatchObject({ decision: "deny", ask: true });
+    expect(ask("mcp__rafter__sites_scan", { projectId: "p" })?.decision).toBe("allow");
+    expect(ask("mcp__other__deploy", { override_limit: "Ann" })?.decision).toBe("allow");
+  });
 });
 
 it("an agent's command cannot change the limits", () => {

@@ -303,6 +303,42 @@ def test_the_mcp_tools_answer_with_the_limit(api, home, monkeypatch):
     assert api.posts == ["/api/static/sites/scan"]
 
 
+def test_an_override_is_logged_or_the_scan_does_not_start(api, home):
+    (home / ".rafter").mkdir()
+
+    def config(**audit):
+        (home / ".rafter/config.json").write_text(json.dumps({"agent": {"audit": audit, "scan": {"require_approval": True}}}))
+
+    config(log_all_actions=False)
+    assert cli(home, *RUN, "--override-limit", "Ann").returncode == 0
+    assert '"overrideReason": "Ann"' in (home / ".rafter/audit.jsonl").read_text()
+    config(log_path=str(home / "repo"))
+    r = cli(home, *RUN, "--quiet", "--override-limit", "Ann")
+    assert r.returncode == 7
+    assert "Scan not started. The override could not be written to the audit log (EISDIR)" in r.stderr
+    assert len(api.posts) == len(scans(home)) == 1
+
+
+def hook(tool_name: str, **tool_input) -> str:
+    payload = {"session_id": "s", "permission_mode": "default", "tool_name": tool_name, "tool_input": tool_input}
+    p = subprocess.run(
+        [sys.executable, "-m", "rafter_cli", "hook", "pretool"], input=json.dumps(payload), capture_output=True, text=True, timeout=60,
+    )
+    return json.loads(p.stdout or "{}").get("hookSpecificOutput", {}).get("permissionDecision", "allow")
+
+
+def test_the_agent_hook_asks_the_person_about_an_override(home, monkeypatch):
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(home))
+    risk = {c: CommandInterceptor().evaluate(c) for c in CASES["asked"] + CASES["not_asked"]}
+    assert [c for c in CASES["asked"] if not (risk[c].requires_approval and risk[c].risk_level == "high")] == []
+    assert [c for c in CASES["not_asked"] if not risk[c].allowed] == []
+    assert hook("Bash", command=CASES["asked"][0]) == "ask"
+    assert hook("Bash", command=CASES["not_asked"][0]) == "allow"
+    assert hook("mcp__rafter__sites_scan", projectId="p", override_limit="Ann") == "ask"
+    assert hook("mcp__rafter__sites_scan", projectId="p") == "allow"
+    assert hook("mcp__other__deploy", override_limit="Ann") == "allow"
+
+
 def test_an_agents_command_cannot_change_the_limits():
     def risk(command):
         return CommandInterceptor().evaluate(command).risk_level

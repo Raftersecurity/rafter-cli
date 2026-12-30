@@ -11,6 +11,7 @@ call the API can get past it. Mirrors node/src/core/scan-limits.ts.
 """
 from __future__ import annotations
 
+import errno
 import json
 import re
 import sys
@@ -238,15 +239,14 @@ def _is_started_scan(s: Any) -> bool:
     )
 
 
+def _why(e: BaseException) -> str:
+    return errno.errorcode.get(getattr(e, "errno", None) or 0) or str(e)
+
+
 def _with_state(change: Callable[[list, bool], Any]) -> Any:
     """Read the record, let ``change`` work on it, and write it back when that changed it."""
     from ..utils.user_file import write_user_file
     from .audit_logger import acquire_lock
-
-    def why(e: BaseException) -> str:
-        import errno
-
-        return errno.errorcode.get(getattr(e, "errno", None) or 0) or str(e)
 
     release = lambda: None  # noqa: E731
     scans: list = []
@@ -258,7 +258,7 @@ def _with_state(change: Callable[[list, bool], Any]) -> Any:
         path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         release = acquire_lock(path, 200)
     except Exception as e:
-        problem = why(e)
+        problem = _why(e)
     try:
         if not problem:
             try:
@@ -273,7 +273,7 @@ def _with_state(change: Callable[[list, bool], Any]) -> Any:
             except FileNotFoundError:
                 pass
             except OSError as e:
-                problem = why(e)
+                problem = _why(e)
             except (ValueError, RecursionError):
                 problem = _BAD_JSON
         if problem:
@@ -297,7 +297,7 @@ def _with_state(change: Callable[[list, bool], Any]) -> Any:
                 write_user_file(path, after, copy=problem == _BAD_JSON, mode=0o600)
             except Exception as e:
                 if kept:
-                    warn_once(f"Warning: {_STATE_SHOWN} cannot be written ({why(e)}): this scan is not counted for later limits.")
+                    warn_once(f"Warning: {_STATE_SHOWN} cannot be written ({_why(e)}): this scan is not counted for later limits.")
         return result
     finally:
         release()
@@ -587,22 +587,27 @@ def claim_scan(
     stop = _with_state(change)
     if stop and reason is None:
         return stop
+    claim = ScanClaim(id_)
     if stop:
-        _report_override(req, stop, reason)
-    return ScanClaim(id_)
+        why = _log_override(req, stop, reason)
+        if why:
+            claim.request_failed()
+            text = (
+                f"Scan not started. The override could not be written to the audit log ({why}), "
+                "and a scan past a limit is always logged."
+            )
+            return LimitStop(stop.limits, text, text, {**stop.json, "message": text})
+    return claim
 
 
-def _report_override(req: ScanRequest, stop: LimitStop, reason: str) -> None:
+def _log_override(req: ScanRequest, stop: LimitStop, reason: str) -> str | None:
+    """Why the override could not be logged, or None. The log comes first: a scan
+    past a limit never starts unrecorded."""
+    from .audit_logger import AuditLogger
+
     names = ", ".join(f"scan.{name}" for name in stop.limits)
-    print(
-        f"Warning: scan limit overridden ({names}) for {escape_unsafe(req.name)}. Reason given: {reason}. "
-        "This is in the audit log: rafter agent audit --event policy_override",
-        file=sys.stderr,
-    )
     try:
-        from .audit_logger import AuditLogger
-
-        AuditLogger().log({
+        AuditLogger().log_required({
             "eventType": "policy_override",
             "action": {"command": req.command, "riskLevel": "high"},
             "securityCheck": {
@@ -613,4 +618,10 @@ def _report_override(req: ScanRequest, stop: LimitStop, reason: str) -> None:
             "resolution": {"actionTaken": "overridden", "overrideReason": reason},
         })
     except Exception as e:
-        print(f"rafter: could not write audit log: {e}", file=sys.stderr)
+        return _why(e)
+    print(
+        f"Warning: scan limit overridden ({names}) for {escape_unsafe(req.name)}. Reason given: {reason}. "
+        "This is in the audit log: rafter agent audit --event policy_override",
+        file=sys.stderr,
+    )
+    return None

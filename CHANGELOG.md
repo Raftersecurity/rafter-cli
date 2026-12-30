@@ -18,7 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Limits on remote scans, all off by default: `scan.cooldown` (least time between two scans of a repository, such as `24h` or `7d`), `scan.monthly_cap` (at most this many scans a month) and `scan.require_approval` (every scan needs a person's yes). Set them with `rafter agent config set scan.cooldown 24h` or in `.rafter.yml`; the stricter value counts. They cover `rafter run`, `rafter scan`, `rafter sites create`, `rafter sites scan` and the MCP site tools. A scan that a limit stops is not requested; the command exits 7 and names the limit, when the next scan is allowed and how to read the last result. See "Limits on remote scans" in `shared-docs/CLI_SPEC.md`. Both Node and Python.
-- `--override-limit "<who allowed it and why>"` starts one scan past the limits, for use with a person's permission. It prints a warning and is written to the audit log. At a terminal, rafter asks instead. When a limit is set, `rafter usage` shows how many scans passed one this month. Both Node and Python.
+- `--override-limit "<who allowed it and why>"` starts one scan past the limits, for use with a person's permission. It prints a warning, and the scan starts only once the override is in the audit log. With the rafter hook installed, an agent's command with this flag needs approval: Claude Code asks you first. At a terminal, rafter asks instead. When a limit is set, `rafter usage` shows how many scans passed one this month. Both Node and Python.
 - GitHub Action (`github-action/`): `scan.monthly_cap` and `scan.require_approval` in a checked-out `.rafter.yml` count there too, and the new `override-limit` input starts the scan anyway.
 
 ### Changed

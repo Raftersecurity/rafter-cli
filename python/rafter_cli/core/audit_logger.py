@@ -195,10 +195,15 @@ class AuditLogger:
         except Exception as exc:
             _warn_audit_failure(self._path, exc)
 
-    def _write_entry(self, entry: dict[str, Any]) -> None:
+    def log_required(self, entry: dict[str, Any]) -> None:
+        """Log an event that must not happen unrecorded, whatever ``log_all_actions``
+        says. Raises when it cannot."""
+        self._write_entry(entry, required=True)
+
+    def _write_entry(self, entry: dict[str, Any], required: bool = False) -> None:
         from .config_manager import ConfigManager
         config = ConfigManager().load()
-        if not config.agent.audit.log_all_actions:
+        if not required and not config.agent.audit.log_all_actions:
             return
 
         cwd = entry.get("cwd") or os.getcwd()

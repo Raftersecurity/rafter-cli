@@ -1071,8 +1071,8 @@ function rafterExecRunsOperand(pieces: Piece[], execIdx: number): boolean {
 }
 
 /**
- * True if this statement's argv reconfigures or removes a rafter security
- * control.
+ * True if `test` holds for the words after some rafter invocation in this
+ * statement.
  *
  * The rafter invocation is looked for at ANY position, not just as the
  * statement's own exec, because a shell that carries a command string puts it
@@ -1083,7 +1083,7 @@ function rafterExecRunsOperand(pieces: Piece[], execIdx: number): boolean {
  * stays prose; the sanitized pass is where an actually-executed operand has
  * already been unwrapped for us.
  */
-function statementDisarmsRafter(words: Piece[]): boolean {
+function statementCallsRafter(words: Piece[], test: RafterCallTest): boolean {
   for (let j = 0; j < words.length; j++) {
     if (words[j].quoted) continue;
     let k = j;
@@ -1098,21 +1098,40 @@ function statementDisarmsRafter(words: Piece[]): boolean {
       exec = "rafter";
     }
     if (!RAFTER_EXECS.has(exec) && !isRafterModuleOrScript(words, j)) continue;
-
-    const help = words.slice(k).some((w) => ["--help", "-h"].includes(w.text));
-    const args = words.slice(k).map((w) => w.text.toLowerCase()).filter((a) => !a.startsWith("-"));
-    for (let n = 0; n + 1 < args.length; n++) {
-      // `… config set <protected key>` — the key is the next non-flag operand.
-      if (args[n] === "config" && args[n + 1] === "set") {
-        const key = args[n + 2];
-        // No key here means another command supplies it (`… | xargs rafter …`).
-        if (key ? PROTECTED_CONFIG_KEY.test(key) : !help) return true;
-      }
-      // `… agent disable <component>` — uninstalls a control outright.
-      if (args[n] === "agent" && args[n + 1] === "disable") return true;
-    }
+    if (test(words.slice(k).map((w) => w.text))) return true;
   }
   return false;
+}
+
+type RafterCallTest = (words: string[]) => boolean;
+
+/** Does this rafter call reconfigure or remove a rafter security control? */
+const disarms: RafterCallTest = (words) => {
+  const help = words.some((w) => ["--help", "-h"].includes(w));
+  const args = words.map((w) => w.toLowerCase()).filter((a) => !a.startsWith("-"));
+  for (let n = 0; n + 1 < args.length; n++) {
+    // `… config set <protected key>` — the key is the next non-flag operand.
+    if (args[n] === "config" && args[n + 1] === "set") {
+      const key = args[n + 2];
+      // No key here means another command supplies it (`… | xargs rafter …`).
+      if (key ? PROTECTED_CONFIG_KEY.test(key) : !help) return true;
+    }
+    // `… agent disable <component>` — uninstalls a control outright.
+    if (args[n] === "agent" && args[n + 1] === "disable") return true;
+  }
+  return false;
+};
+
+const OVERRIDE_LIMIT = "--override-limit";
+
+/** Does this rafter call start a scan past a limit the user set? */
+const overridesLimit: RafterCallTest = (words) =>
+  words.some((w) => w === OVERRIDE_LIMIT || w.startsWith(`${OVERRIDE_LIMIT}=`));
+
+/** Whether a person allowed that scan is theirs to say, so the command needs approval. */
+function overridesScanLimit(command: string): boolean {
+  const views = [command, ...normalizedViews(command), sanitizeCommandForMatching(command)];
+  return [...new Set(views)].some((v) => v.replace(/["'\\]/g, "").includes(OVERRIDE_LIMIT) && callsRafter(v, overridesLimit));
 }
 
 /**
@@ -1124,13 +1143,13 @@ function statementDisarmsRafter(words: Piece[]): boolean {
  * executes-output distinction sable-c6an turned on.
  */
 export function modifiesRafterSecurityConfig(command: string): boolean {
-  if (disarmsRafter(command, 0)) return true;
+  if (callsRafter(command, disarms)) return true;
   if (writesRafterDir(command)) return true;
   for (const normalized of normalizedViews(command)) {
-    if (normalized !== command && disarmsRafter(normalized, 0)) return true;
+    if (normalized !== command && callsRafter(normalized, disarms)) return true;
   }
   const sanitized = sanitizeCommandForMatching(command);
-  return sanitized !== command && disarmsRafter(sanitized, 0);
+  return sanitized !== command && callsRafter(sanitized, disarms);
 }
 
 /**
@@ -1323,8 +1342,8 @@ function statementReadOnly(stmt: Piece[], argv0: number): boolean {
   }
 }
 
-/** True if any statement (or any command substitution) disarms rafter. */
-function disarmsRafter(command: string, depth = 0): boolean {
+/** True if `test` holds for a rafter call in any statement or command substitution. */
+function callsRafter(command: string, test: RafterCallTest, depth = 0): boolean {
   if (depth > MAX_SANITIZE_DEPTH) return false;
   const { pieces } = tokenize(command);
   let stmt: Piece[] = [];
@@ -1336,11 +1355,11 @@ function disarmsRafter(command: string, depth = 0): boolean {
     }
     stmt.push(p);
     for (const sub of p.substs ?? []) {
-      if (disarmsRafter(sub, depth + 1)) return true;
+      if (callsRafter(sub, test, depth + 1)) return true;
     }
   }
   statements.push(stmt);
-  return statements.some(statementDisarmsRafter);
+  return statements.some((words) => statementCallsRafter(words, test));
 }
 
 /**
@@ -2110,7 +2129,7 @@ export function assessCommandRisk(command: string): CommandRiskLevel {
   // approval. Checked AFTER critical so `echo 'rm -rf /' | sh` — where the
   // payload IS readable and matches — keeps its hard block rather than being
   // softened to approval.
-  if (shellProgramFromStream(command) || evasionConstructRisk(command)) return "high";
+  if (shellProgramFromStream(command) || evasionConstructRisk(command) || overridesScanLimit(command)) return "high";
   // The find-as-rm views count here too, so `find ~ -delete` rates like
   // `rm -rf ~` (sable-e7ju); they hold only critical and home roots.
   for (const pattern of HIGH_PATTERNS) {
@@ -2122,6 +2141,9 @@ export function assessCommandRisk(command: string): CommandRiskLevel {
   return "low";
 }
 
+/** Shown to the person who is asked. */
+export const SCAN_LIMIT_RULE = "builtin: --override-limit starts a scan past a limit you set; allow it only if you want this scan";
+
 /**
  * Why assessCommandRisk() rated a command high, named for a person, or null.
  * Mirrors its checks in order; call it only once a command rates high.
@@ -2130,6 +2152,7 @@ export function matchedHighReason(command: string): string | null {
   if (shellProgramFromStream(command)) return "builtin: shell reads its program from a pipe, file or stdin";
   const evasion = evasionConstruct(command);
   if (evasion) return evasion;
+  if (overridesScanLimit(command)) return SCAN_LIMIT_RULE;
   const variants = criticalVariants(matchVariants(command));
   for (const pattern of HIGH_PATTERNS) {
     if (variants.some((v) => pattern.test(v))) return pattern.source;

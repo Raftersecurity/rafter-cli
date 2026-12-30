@@ -3,7 +3,7 @@ import { CommandInterceptor, CommandEvaluation } from "../../core/command-interc
 import { RegexScanner, ScanResult } from "../../scanners/regex-scanner.js";
 import { AuditLogger } from "../../core/audit-logger.js";
 import os from "node:os";
-import { modifiesRafterSecurityConfig } from "../../core/risk-rules.js";
+import { modifiesRafterSecurityConfig, SCAN_LIMIT_RULE } from "../../core/risk-rules.js";
 import { ConfigManager } from "../../core/config-manager.js";
 import { getRafterDir } from "../../core/config-defaults.js";
 import { applySuppressions, Suppression } from "../../core/custom-patterns.js";
@@ -289,6 +289,7 @@ function evaluateToolCall(payload: HookInput): HookDecision {
   }
 
   if (tool_name.startsWith(MCP_TOOL_PREFIX)) {
+    if (control.commandPolicyEnabled && overridesLimitOverMcp(tool_name, tool_input)) return { ...askForScan(tool_name), tool };
     if (!control.secretScanEnabled) return { decision: "allow", tool };
     return { ...evaluateMcp(tool_name, tool_input || {}), tool };
   }
@@ -645,6 +646,27 @@ function evaluateMcp(toolName: string, toolInput: Record<string, any>): HookDeci
   collectStrings(toolInput, 0, strings);
   const target = [toolInput.file_path, toolInput.path, toolInput.filepath].find((p) => typeof p === "string");
   return scanContent(strings.join("\n"), target ?? toolName);
+}
+
+/** A scan past a limit the user set, asked for through rafter's own MCP server. */
+function overridesLimitOverMcp(toolName: string, toolInput: Record<string, any> | undefined): boolean {
+  return /__sites_(create|scan)$/.test(toolName) && toolInput?.override_limit != null
+    && new ConfigManager().loadWithPolicy().agent?.commandPolicy?.mode === "approve-dangerous";
+}
+
+function askForScan(toolName: string): HookDecision {
+  new AuditLogger().log({
+    eventType: "command_intercepted",
+    action: { tool: toolName, riskLevel: "high" },
+    securityCheck: { passed: false, reason: SCAN_LIMIT_RULE },
+    resolution: { actionTaken: "blocked" },
+  });
+  return {
+    decision: "deny",
+    approval: true,
+    reason: `\u26a0 Rafter: approval required\n  Tool: ${toolName}\n  Rule: ${SCAN_LIMIT_RULE}\n\nWhere no one can be asked here, a person can start the scan with\n\`rafter sites scan\` at a terminal and confirm.`,
+    risk: "high",
+  };
 }
 
 function collectStrings(value: unknown, depth: number, out: string[]): void {

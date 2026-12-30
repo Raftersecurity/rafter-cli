@@ -376,23 +376,34 @@ export async function claimScan(req: ScanRequest, key: string, opts: ClaimOption
     return stop;
   });
   if (stop && reason === undefined) return stop;
-  if (stop) reportOverride(req, stop, reason!);
-  return new ScanClaim(id);
+  const claim = new ScanClaim(id);
+  if (stop) {
+    const why = logOverride(req, stop, reason!);
+    if (why) {
+      claim.requestFailed(undefined);
+      return withText(stop, `Scan not started. The override could not be written to the audit log (${why}), and a scan past a limit is always logged.`);
+    }
+  }
+  return claim;
 }
 
-function reportOverride(req: ScanRequest, stop: LimitStop, reason: string): void {
+const withText = (stop: LimitStop, text: string): LimitStop => ({ ...stop, text, message: text, json: { ...stop.json, message: text } });
+
+/** Why the override could not be logged, or null. The log comes first: a scan past a limit never starts unrecorded. */
+function logOverride(req: ScanRequest, stop: LimitStop, reason: string): string | null {
   const names = stop.limits.map((l) => `scan.${l}`).join(", ");
-  console.error(`Warning: scan limit overridden (${names}) for ${escapeUnsafe(req.name)}. Reason given: ${reason}. This is in the audit log: rafter agent audit --event policy_override`);
   try {
-    new AuditLogger().log({
+    new AuditLogger().logRequired({
       eventType: "policy_override",
       action: { command: req.command, riskLevel: "high" },
       securityCheck: { passed: false, reason: `Remote scan limit overridden: ${names}`, details: { limits: stop.limits, target: req.name } },
       resolution: { actionTaken: "overridden", overrideReason: reason },
     });
   } catch (e: any) {
-    console.error(`rafter: could not write audit log: ${e.message}`);
+    return e.code ?? e.message;
   }
+  console.error(`Warning: scan limit overridden (${names}) for ${escapeUnsafe(req.name)}. Reason given: ${reason}. This is in the audit log: rafter agent audit --event policy_override`);
+  return null;
 }
 
 export const isStop = (r: ScanClaim | LimitStop | null): r is LimitStop => r !== null && !(r instanceof ScanClaim);

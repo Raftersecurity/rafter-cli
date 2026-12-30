@@ -16,7 +16,7 @@ import typer
 
 from ..utils.time_budget import OutOfTime, TimeBudget, TimeUp, at_most, can_interrupt
 from ..core.audit_logger import AuditLogger
-from ..core.risk_rules import modifies_rafter_security_config
+from ..core.risk_rules import SCAN_LIMIT_RULE, modifies_rafter_security_config
 from ..core.command_interceptor import CommandInterceptor
 from ..core.usage_counters import count_hook
 from ..scanners.regex_scanner import RegexScanner
@@ -952,6 +952,33 @@ def _evaluate_mcp(tool_name: str, tool_input: dict) -> dict:
     return _scan_content("\n".join(strings), target if target is not None else tool_name)
 
 
+def _overrides_limit_over_mcp(tool_name: str, tool_input: dict) -> bool:
+    """A scan past a limit the user set, asked for through rafter's own MCP server."""
+    from ..core.config_manager import ConfigManager
+
+    return (
+        tool_name.endswith(("__sites_create", "__sites_scan"))
+        and tool_input.get("override_limit") is not None
+        and ConfigManager().load_with_policy().agent.command_policy.mode == "approve-dangerous"
+    )
+
+
+def _ask_for_scan(tool_name: str) -> dict:
+    AuditLogger().log({
+        "eventType": "command_intercepted",
+        "action": {"tool": tool_name, "riskLevel": "high"},
+        "securityCheck": {"passed": False, "reason": SCAN_LIMIT_RULE},
+        "resolution": {"actionTaken": "blocked"},
+    })
+    return {
+        "decision": "deny",
+        "approval": True,
+        "reason": f"\u26a0 Rafter: approval required\n  Tool: {tool_name}\n  Rule: {SCAN_LIMIT_RULE}\n\n"
+        "Where no one can be asked here, a person can start the scan with\n`rafter sites scan` at a terminal and confirm.",
+        "risk": "high",
+    }
+
+
 def _collect_strings(value, depth: int, out: list[str]) -> None:
     if isinstance(value, str):
         out.append(value)
@@ -1148,6 +1175,8 @@ def _evaluate_tool_call(payload: dict, fmt: str) -> dict:
             return {"decision": "allow", "tool": tool}
         return {**_evaluate_write(_normalize_write_input(tool_name, tool_input)), "tool": tool}
     if tool_name.startswith(_MCP_TOOL_PREFIX):
+        if control.command_policy_enabled and _overrides_limit_over_mcp(tool_name, tool_input):
+            return {**_ask_for_scan(tool_name), "tool": tool}
         if not control.secret_scan_enabled:
             return {"decision": "allow", "tool": tool}
         return {**_evaluate_mcp(tool_name, tool_input), "tool": tool}
