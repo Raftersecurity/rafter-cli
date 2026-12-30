@@ -43,9 +43,8 @@ from ..scanners.git_history_scan import git_repo_root, scan_git_history
 from ..scanners.regex_scanner import RegexScanner, ScanResult
 from ..scanners.secret_patterns import DEFAULT_SECRET_PATTERNS
 from ..scanners.union import union_scan_results
-from ..utils.config_file import load_config, read_config_text, unusable, write_json, write_yaml
+from ..utils.config_file import add_aider_read, is_rafter_hook, load_config, without_rafter_hooks, write_json, write_yaml
 from ..utils.user_file import LeftAlone, keep_copy, note, set_quiet, write_user_file
-from ..utils.yaml_edit import load_yaml
 from ..core.config_schema import get_config_path
 from ..utils.formatter import fmt, is_agent_mode, print_stderr, print_formatted
 from ..utils.skill_manager import SkillManager
@@ -244,39 +243,15 @@ def _install_claude_code_hooks(root: Path, quiet: bool = False) -> None:
     pre_command = f"{rafter_bin} hook pretool"
     post_command = f"{rafter_bin} hook posttool"
 
-    # Also match old bare "rafter" commands for dedup cleanup
-    _old_pre = "rafter hook pretool"
-    _old_post = "rafter hook posttool"
-
     if "PostToolUse" not in settings["hooks"]:
         settings["hooks"]["PostToolUse"] = []
 
     # Remove any existing Rafter hooks (old or new format) to avoid duplicates
-    settings["hooks"]["PreToolUse"] = [
-        entry for entry in settings["hooks"]["PreToolUse"]
-        if not any(
-            h.get("command", "") in (pre_command, _old_pre)
-            or "hook pretool" in h.get("command", "")
-            for h in (entry.get("hooks") or [])
-        )
-    ]
-    settings["hooks"]["PostToolUse"] = [
-        entry for entry in settings["hooks"]["PostToolUse"]
-        if not any(
-            h.get("command", "") in (post_command, _old_post)
-            or "hook posttool" in h.get("command", "")
-            for h in (entry.get("hooks") or [])
-        )
-    ]
+    settings["hooks"]["PreToolUse"] = without_rafter_hooks(settings["hooks"]["PreToolUse"], "pretool")
+    settings["hooks"]["PostToolUse"] = without_rafter_hooks(settings["hooks"]["PostToolUse"], "posttool")
     # Strip legacy SessionStart entry from <=0.7.4 installs.
     if isinstance(settings["hooks"].get("SessionStart"), list):
-        settings["hooks"]["SessionStart"] = [
-            entry for entry in settings["hooks"]["SessionStart"]
-            if not any(
-                "rafter hook session-start" in h.get("command", "")
-                for h in (entry.get("hooks") or [])
-            )
-        ]
+        settings["hooks"]["SessionStart"] = without_rafter_hooks(settings["hooks"]["SessionStart"], "session-start")
         if not settings["hooks"]["SessionStart"]:
             del settings["hooks"]["SessionStart"]
 
@@ -759,11 +734,7 @@ def _install_codex_hooks(root: Path, quiet: bool = False) -> None:
     hooks = config.setdefault("hooks", {})
     rafter_bin = _hook_bin()
     for event, sub in (("PreToolUse", "pretool"), ("PostToolUse", "posttool")):
-        entries = hooks.get(event) or []
-        entries = [
-            e for e in entries
-            if not any(f"hook {sub}" in h.get("command", "") for h in (e.get("hooks") or []))
-        ]
+        entries = without_rafter_hooks(hooks.get(event), sub)
         entries.append({
             "matcher": "Bash|apply_patch",
             "hooks": [{"type": "command", "command": f"{rafter_bin} hook {sub}"}],
@@ -793,11 +764,7 @@ def _install_gemini_hooks(root: Path, quiet: bool = False) -> None:
         ("BeforeTool", "pretool", "run_shell_command|write_file|replace"),
         ("AfterTool", "posttool", ".*"),
     ):
-        entries = hooks.get(event) or []
-        entries = [
-            e for e in entries
-            if not any(f"hook {sub}" in str(h.get("command", "")) for h in (e.get("hooks") or []))
-        ]
+        entries = without_rafter_hooks(hooks.get(event), sub)
         entries.append({
             "matcher": matcher,
             "hooks": [{"type": "command", "command": f"{rafter_bin} hook {sub} --format gemini", "timeout": 5000}],
@@ -829,13 +796,7 @@ def _install_cursor_hooks(root: Path, quiet: bool = False) -> None:
     rafter_bin = _hook_bin()
     for event, args in _CURSOR_HOOK_EVENTS:
         command = f"{rafter_bin} {args}"
-        entries = config["hooks"].get(event)
-        if not isinstance(entries, list):
-            entries = []
-        entries = [
-            e for e in entries
-            if not any(m in (e or {}).get("command", "") for m in ("hook pretool", "hook posttool"))
-        ]
+        entries = without_rafter_hooks(config["hooks"].get(event), "pretool", "posttool")
         entries.append({"command": command, "type": "command", "timeout": 5000})
         config["hooks"][event] = entries
 
@@ -981,13 +942,6 @@ def _install_continue_dev_mcp(root: Path, quiet: bool = False) -> bool:
     return True
 
 
-_AIDER_LEGACY_MCP_BLOCK_RE = re.compile(
-    r"\n?#\s*Rafter security MCP server\s*\nmcp-server-command:\s*rafter\s+mcp\s+serve\s*\n?",
-)
-_AIDER_LEGACY_MCP_LINE_RE = re.compile(
-    r"^mcp-server-command:\s*rafter\s+mcp\s+serve\s*\n?",
-    flags=re.MULTILINE,
-)
 _AIDER_READ_ENTRY = "RAFTER.md"
 
 
@@ -1015,40 +969,7 @@ def _install_aider_read(root: Path, quiet: bool = False) -> bool:
     _inject_aider_note(rafter_md_path)
 
     # 2. Update .aider.conf.yml read: list.
-    raw = read_config_text(config_path) if config_path.exists() else ""
-
-    # 2a. Strip legacy mcp-server-command silent-no-op (rf-du2o migration).
-    raw = _AIDER_LEGACY_MCP_BLOCK_RE.sub("\n", raw)
-    raw = _AIDER_LEGACY_MCP_LINE_RE.sub("", raw)
-
-    parsed: dict[str, Any] = {}
-    if raw.strip():
-        try:
-            loaded = load_yaml(raw)
-            if isinstance(loaded, dict):
-                parsed = loaded
-            elif loaded is not None:
-                raise unusable(config_path, "its YAML is not a mapping of keys to values")
-            if not isinstance(parsed.get("read"), (str, list, type(None))):
-                raise unusable(config_path, '"read" is not what rafter expects there')
-        except yaml.YAMLError as e:
-            why = " ".join(str(e).split())
-            raise unusable(config_path, f"it is not valid YAML ({why}); it needs {_AIDER_READ_ENTRY} under read:") from None
-
-    # Normalize read: to a list of strings.
-    reads: list[str] = []
-    raw_read = parsed.get("read")
-    if isinstance(raw_read, list):
-        reads = [str(p) for p in raw_read]
-    elif isinstance(raw_read, str):
-        reads = [raw_read]
-
-    if _AIDER_READ_ENTRY not in reads:
-        reads.append(_AIDER_READ_ENTRY)
-    parsed["read"] = reads
-
-    # The text with the legacy lines taken out is what gets edited.
-    write_yaml(config_path, parsed, raw)
+    add_aider_read(config_path)
     _init_print(quiet, fmt.success(
         f"Installed Rafter read-only context to {rafter_md_path} + {config_path}"
     ))
@@ -1684,6 +1605,8 @@ def _run_agent_init(
     report_unchanged_summary(session)
     report_kept_summary(session, FORCE_HINT, "rafter agent update --local" if local else "rafter agent update")
 
+    if manager.wrong_shape:
+        _left.append(str(get_config_path()))
     _init_print(quiet)
     if manager.unrecorded:
         _init_alert(quiet, fmt.warning(f"Agent security initialized WITH WARNINGS — not everything could be recorded in {get_config_path()} (see above)."))
@@ -3376,6 +3299,58 @@ def _warn_if_hooks_path_elsewhere(hooks_dir: Path, hook_name: str) -> None:
     print(f"   Add this line to {where}: {command}", file=sys.stderr)
 
 
+def _place_hook(hook_path: Path, hook_name: str, paths: dict[str, str], quiet: bool) -> bool:
+    """Put rafter's hook at ``hook_path``. False when a rafter hook was there:
+    one nobody edited is brought up to date, an edited one is kept and said."""
+    template = _get_hook_template(hook_name)
+    hook_content = _render_hook(template, paths)
+
+    if not hook_path.exists():
+        _write_hook(hook_path, hook_content)
+        return True
+
+    existing = hook_path.read_bytes().decode("utf-8", errors="replace")
+    marker = f"Rafter Security Pre-{'Push' if hook_name == 'pre-push' else 'Commit'} Hook"
+    if marker not in existing:
+        import time
+        backup_path = hook_path.with_name(f"{hook_name}.backup-{int(time.time() * 1000)}")
+        hook_path.rename(backup_path)
+        if not quiet:
+            rprint(fmt.info(f"Backed up existing hook to: {backup_path.name}"))
+        try:
+            _write_hook(hook_path, hook_content)
+        except (LeftAlone, OSError):
+            backup_path.rename(hook_path)
+            raise
+        return True
+
+    unmodified = _is_unmodified_hook(existing, template, hook_name)
+    if unmodified and existing != hook_content:
+        import time
+
+        # The stored paths may have been set by hand, so they are not lost.
+        def stored(text: str) -> list[str]:
+            return [m[0] for m in _STORED_PATH.finditer(text.replace("\r\n", "\n")) if not m[0].endswith("=")]
+
+        backup = None
+        if stored(existing) and stored(existing) != stored(hook_content):
+            backup = hook_path.with_name(f"{hook_name}.backup-{int(time.time() * 1000)}")
+            backup.write_bytes(hook_path.read_bytes())
+        _write_hook(hook_path, hook_content)
+        if not quiet:
+            rprint(fmt.success(f"Updated Rafter {hook_name} hook"))
+            if backup:
+                print(f"   Its stored paths changed. The previous hook is saved as {backup.name}")
+    elif not quiet:
+        rprint(fmt.success(f"Rafter {hook_name} hook already installed"))
+        if not unmodified:
+            print(
+                "   It was changed by hand, so it was not updated. For the current version, "
+                f"delete {hook_path} and run this again."
+            )
+    return False
+
+
 def _install_local_hook(hook_name: str = "pre-commit", quiet: bool = False) -> None:
     """Install hook for the current repository."""
     try:
@@ -3390,57 +3365,12 @@ def _install_local_hook(hook_name: str = "pre-commit", quiet: bool = False) -> N
 
     hooks_dir.mkdir(parents=True, exist_ok=True)
 
-    template = _get_hook_template(hook_name)
     paths = _stored_paths()
-    hook_content = _render_hook(template, paths)
-
-    if hook_path.exists():
-        existing = hook_path.read_bytes().decode("utf-8", errors="replace")
-        marker = f"Rafter Security Pre-{'Push' if hook_name == 'pre-push' else 'Commit'} Hook"
-        if marker in existing:
-            unmodified = _is_unmodified_hook(existing, template, hook_name)
-            if unmodified and existing != hook_content:
-                import time
-
-                # The stored paths may have been set by hand, so they are not lost.
-                def stored(text: str) -> list[str]:
-                    return [m[0] for m in _STORED_PATH.finditer(text.replace("\r\n", "\n")) if not m[0].endswith("=")]
-
-                backup = None
-                if stored(existing) and stored(existing) != stored(hook_content):
-                    backup = hook_path.with_name(f"{hook_name}.backup-{int(time.time() * 1000)}")
-                    backup.write_bytes(hook_path.read_bytes())
-                _write_hook(hook_path, hook_content)
-                if not quiet:
-                    rprint(fmt.success(f"Updated Rafter {hook_name} hook"))
-                    if backup:
-                        print(f"   Its stored paths changed. The previous hook is saved as {backup.name}")
-            elif not quiet:
-                rprint(fmt.success(f"Rafter {hook_name} hook already installed"))
-                if not unmodified:
-                    print(
-                        "   It was changed by hand, so it was not updated. For the current version, "
-                        f"delete {hook_path} and run this again."
-                    )
-            _warn_if_hooks_path_elsewhere(hooks_dir, hook_name)
-            _warn_if_runtime_untrusted(hook_name, paths)
-            return
-        import time
-        backup_path = hook_path.with_name(f"{hook_name}.backup-{int(time.time() * 1000)}")
-        hook_path.rename(backup_path)
-        if not quiet:
-            rprint(fmt.info(f"Backed up existing hook to: {backup_path.name}"))
-        try:
-            _write_hook(hook_path, hook_content)
-        except (LeftAlone, OSError):
-            backup_path.rename(hook_path)
-            raise
-    else:
-        _write_hook(hook_path, hook_content)
+    placed = _place_hook(hook_path, hook_name, paths, quiet)
     _warn_if_hooks_path_elsewhere(hooks_dir, hook_name)
     _warn_if_runtime_untrusted(hook_name, paths)
 
-    if quiet:
+    if not placed or quiet:
         return
 
     rprint(fmt.success(f"Installed Rafter {hook_name} hook"))
@@ -3459,17 +3389,26 @@ def _install_local_hook(hook_name: str = "pre-commit", quiet: bool = False) -> N
 
 
 def _keep_git_setting(name: str, value: str) -> None:
-    """Before replacing a global git setting: copy the file and say the old value."""
+    """Before writing a global git setting: copy the file, and say the old value if there is one."""
     r = subprocess.run(
         ["git", "config", "--global", "--get", name], capture_output=True, text=True, encoding="utf-8", errors="replace",
     )
-    old = r.stdout.strip()
-    if r.returncode != 0 or old == value:
+    old = r.stdout.strip() if r.returncode == 0 else None
+    if old == value:
         return
+    # The file `git config --global` writes to.
     config = Path(os.environ.get("GIT_CONFIG_GLOBAL") or Path.home() / ".gitconfig")
+    xdg = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "git" / "config"
+    if not os.environ.get("GIT_CONFIG_GLOBAL") and not config.exists() and xdg.exists():
+        config = xdg
     if config.is_file():
-        keep_copy(config, config.read_bytes())
-    note(f"git's global {name} was {old}. To go back: git config --global {name} {shlex.quote(old)}")
+        if not config.stat().st_mode & 0o222:
+            raise LeftAlone(f"Left {config} unchanged: it is read-only.")
+        saved = keep_copy(config, config.read_bytes())
+        if old is None:
+            note(f"Changing {config}; the previous copy is {saved}")
+    if old is not None:
+        note(f"git's global {name} was {old}. To go back: git config --global {name} {shlex.quote(old)}")
 
 
 def _install_global_hook(hook_name: str = "pre-commit", quiet: bool = False) -> None:
@@ -3482,7 +3421,7 @@ def _install_global_hook(hook_name: str = "pre-commit", quiet: bool = False) -> 
     global_hooks_dir.mkdir(parents=True, exist_ok=True)
 
     paths = _stored_paths()
-    _write_hook(hook_path, _render_hook(_get_hook_template(hook_name), paths))
+    placed = _place_hook(hook_path, hook_name, paths, quiet)
     _warn_if_runtime_untrusted(hook_name, paths)
 
     try:
@@ -3496,6 +3435,9 @@ def _install_global_hook(hook_name: str = "pre-commit", quiet: bool = False) -> 
         raise typer.Exit(code=1)
 
     if quiet:
+        return
+    if not placed:
+        rprint(f"  Git config: core.hooksPath = {global_hooks_dir}")
         return
 
     rprint(fmt.success(f"Installed Rafter {hook_name} hook globally"))
@@ -3604,7 +3546,7 @@ def _check_claude_code() -> _CheckResult:
     # `<node> <entrypoint> hook pretool`, either path possibly quoted.
     hooks = settings.get("hooks", {}).get("PreToolUse", [])
     has_rafter = any(
-        any("hook pretool" in str(h.get("command", "")) for h in (entry.get("hooks") or []))
+        any(is_rafter_hook(h.get("command"), "pretool") for h in (entry.get("hooks") or []))
         for entry in hooks
     )
     if not has_rafter:
@@ -4568,11 +4510,11 @@ def status(
             hooks = settings.get("hooks", {})
             for hook_entry in hooks.get("PreToolUse", []):
                 for h in hook_entry.get("hooks", []):
-                    if "hook pretool" in h.get("command", ""):
+                    if is_rafter_hook(h.get("command"), "pretool"):
                         pretool_ok = True
             for hook_entry in hooks.get("PostToolUse", []):
                 for h in hook_entry.get("hooks", []):
-                    if "hook posttool" in h.get("command", ""):
+                    if is_rafter_hook(h.get("command"), "posttool"):
                         posttool_ok = True
         except Exception:
             pass

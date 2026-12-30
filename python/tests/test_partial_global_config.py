@@ -175,3 +175,22 @@ def test_the_hook_decides_and_logs_as_with_no_config(config, home_file, tmp_path
     decision = json.loads(_hook(tmp_path, "git push --force"))["hookSpecificOutput"]["permissionDecision"]
     assert decision in ("ask", "deny")
     assert "git push --force" in (tmp_path / ".rafter/audit.jsonl").read_text()
+
+
+@pytest.mark.parametrize("text, key", [
+    ('{"agent":["mine"],"mine":true}\n', "agent"),
+    ('{"agent":{"components":"mine"}}\n', "agent.components"),
+    ('{"agent":"mine"}\n', "agent"),
+])
+def test_a_section_of_the_wrong_type_is_not_replaced(text, key, home_file, tmp_path):
+    (tmp_path / ".claude").mkdir()
+    home_file.write_text(text, encoding="utf-8")
+    named = f'Left {home_file} unchanged: "{key}" is not an object'
+    target = "agent.riskLevel" if key == "agent" else "agent.components.a.b"
+    runs = [(("agent", "config", "set", target, "minimal"), 2)]
+    if key == "agent":  # init records nothing under agent.components
+        runs.append((("agent", "init", "--with-claude-code", "--risk-level", "aggressive"), 1))
+    for args, code in runs:
+        r = _cli(tmp_path, *args)
+        assert r.returncode == code and named in r.stderr.replace("\n", ""), r.stdout + r.stderr
+    assert home_file.read_text(encoding="utf-8") == text

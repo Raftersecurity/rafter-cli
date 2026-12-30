@@ -104,7 +104,7 @@ describe("agent init with a CLI path that contains a space", () => {
   it("never runs the existing hook command, which may come from a project's settings.json", () => {
     const marker = path.join(os.tmpdir(), `rafter-389-ran-${process.pid}`);
     fs.rmSync(marker, { force: true });
-    freshHome({ hooks: { PreToolUse: [{ matcher: "Bash", hooks: [{ type: "command", command: `touch ${marker} # hook pretool` }] }] } });
+    freshHome({ hooks: { PreToolUse: [{ matcher: "Bash", hooks: [{ type: "command", command: `touch ${marker} # rafter hook pretool` }] }] } });
     const r = init({ RAFTER_DISABLE_COMMAND_POLICY: "1" });
     expect(r.status, r.stderr).toBe(0);
     expect(fs.existsSync(marker)).toBe(false);

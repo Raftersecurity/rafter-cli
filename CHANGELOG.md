@@ -50,9 +50,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Python MCP server: every request read before the input closes gets its answer. Requests sent through a pipe lost the last ones, with exit code 0. After 180 seconds without an answer the server reports what is left and exits 1. It keeps answering `ping` during a long scan.
 - `rafter run --skip-interactive` prints the scan ID on stdout, as `{"scan_id": "..."}` with `--format json`, also with `--quiet`. Stdout was empty, so the documented way to fetch the result later did not work. Both Node and Python.
 - Python: `rafter run` accepts any 2xx answer to a new scan, as Node does.
-- Before rafter changes or deletes a file of yours, it keeps a copy in `~/.rafter/backups/` (the last 10 per file) and says where. Both Node and Python.
+- Before rafter changes or deletes a file of yours, it keeps a copy in `~/.rafter/backups/` (the last 10 per file, always including the newest write) and says where. This includes a `.bak` file that `--force` replaces, and your global git config before `install-hook --global` sets `core.hooksPath`. Both Node and Python.
 - Changes to your files are written to a temporary file and renamed into place, keeping the file's mode and any symlink to it. Both Node and Python.
-- A file that cannot be read, is not UTF-8, holds a value of an unexpected type, is read-only, or is a symlink leading out of its project is left as it is and named. Both Node and Python.
+- A file that cannot be read, is not UTF-8, holds a value of an unexpected type or a number that would change on rewrite, is read-only, or is a symlink leading out of its project is left as it is and named. This covers a section of `~/.rafter/config.json`, and an `.aider.conf.yml` that `agent disable aider.read` cannot parse. Both Node and Python.
+- `rafter agent init`, `disable` and uninstall take out only rafter's own hooks, and keep your other hooks in the same group. Removing the old Aider lines changes no other value. Both Node and Python.
+- `rafter agent status` in the Node CLI sees the Claude Code hooks that `init` wrote. It said "not installed", because they hold a full path.
+- Python: `rafter agent enable` and `disable` of `cursor.hooks` handle all three Cursor events that `init` adds, not only one.
+- `rafter agent install-hook --global` keeps a hook you edited, as the per-repository install does. Both Node and Python.
 - `rafter agent init` exits 1 and names what is not installed when it left a config file as it was. Both Node and Python.
 - YAML configs (`.aider.conf.yml`, `~/.hermes/config.yaml`) are edited line by line, so comments, anchors and order stay. Where that is not possible the file is left as it is and the lines to add are printed. Both Node and Python.
 - The `suppress_finding` tool keeps the comments in `.rafter.yml`, and says why when it cannot change the file. Both Node and Python.

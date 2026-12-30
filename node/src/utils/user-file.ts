@@ -118,12 +118,13 @@ function copyToBackups(file: string, content: Buffer): string {
     if ((e as NodeJS.ErrnoException).code !== "EEXIST") fs.rmSync(copy, { force: true });
     throw e;
   }
-  const ours = fs
+  // The copy just made stays even when a clock set back makes it look the oldest.
+  const others = fs
     .readdirSync(dir, { withFileTypes: true })
-    .filter((entry) => entry.isFile() && COPY_NAME.test(entry.name))
+    .filter((entry) => entry.isFile() && COPY_NAME.test(entry.name) && entry.name !== path.basename(copy))
     .map((entry) => entry.name)
     .sort();
-  for (const old of ours.slice(0, -KEEP)) {
+  for (const old of others.slice(0, -(KEEP - 1))) {
     fs.rmSync(path.join(dir, old), { force: true });
   }
   return copy;
@@ -220,8 +221,10 @@ export function removeUserFile(file: string, opts: { copy?: boolean } = {}): voi
   } catch {
     return;
   }
+  const isFile = stat.isFile() || (stat.isSymbolicLink() && fs.existsSync(file));
+  if (isFile && !(fs.statSync(file).mode & 0o222)) throw new LeftAlone(`Left ${file} in place: it is read-only.`, "EACCES");
   let saved: string | null = null;
-  if (opts.copy !== false && (stat.isFile() || (stat.isSymbolicLink() && fs.existsSync(file)))) {
+  if (opts.copy !== false && isFile) {
     saved = keepCopy(file, readOld(file, targetOf(file)) ?? Buffer.alloc(0));
   }
   try {

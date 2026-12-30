@@ -1,4 +1,5 @@
 """The one writer for files that are not rafter's alone: a copy first, then a rename."""
+import json
 import os
 import subprocess
 import sys
@@ -8,7 +9,7 @@ import yaml
 
 from rafter_cli.core.suppression_writer import write_suppression
 from rafter_cli.utils import user_file
-from rafter_cli.utils.config_file import load_config
+from rafter_cli.utils.config_file import is_rafter_hook, load_config
 from rafter_cli.utils.user_file import LeftAlone, remove_user_file, write_user_file
 from rafter_cli.utils.yaml_edit import edit_yaml
 
@@ -297,3 +298,201 @@ def test_under_sudo_the_files_keep_their_owner(home):
 def _agent(home, *args):
     env = {**os.environ, "HOME": str(home), "USERPROFILE": str(home), "RAFTER_DISABLE_AUTO_UPDATE": "1"}
     return subprocess.run([sys.executable, "-m", "rafter_cli", "agent", *args], capture_output=True, env=env, cwd=home)
+
+
+# ── what was in a file before rafter ────────────────────────────────
+
+
+def _said(r) -> str:
+    return (r.stdout + r.stderr).decode()
+
+
+def _put(home, name: str, content: str):
+    f = home / name
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_bytes(content.encode())
+    return f
+
+
+def test_the_copy_just_made_is_kept_when_older_ones_are_dated_later(tmp_path):
+    f = tmp_path / "f"
+    f.write_bytes(b"mine")
+    directory = user_file.copies_dir(os.path.realpath(f))
+    directory.mkdir(parents=True)
+    for i in range(10):
+        (directory / f"20990101T000000.{i:06d}Z-111111").write_bytes(b"later")
+    write_user_file(f, "new")
+    assert b"mine" in [c.read_bytes() for c in copies(f)] and len(copies(f)) == 10
+
+
+def test_force_keeps_the_bak_it_replaces(home):
+    skill = _put(home, ".openclaw/workspace/skills/rafter-security/SKILL.md", "current\n")
+    bak = _put(home, ".openclaw/workspace/skills/rafter-security/SKILL.md.bak", "older\n")
+    r = _agent(home, "init", "--with-openclaw", "--force")
+    assert bak.read_bytes() == b"current\n", _said(r)
+    assert [c.read_bytes() for c in copies(bak)] == [b"older\n"]
+
+
+@pytest.mark.parametrize("number", ["1e400", "-1e400", "[NaN]", "Infinity"])
+def test_json_with_a_number_that_cannot_be_written_back_is_left(tmp_path, number):
+    f = tmp_path / "c.json"
+    f.write_text(f'{{"mine": {number}}}\n', encoding="utf-8")
+    with pytest.raises(LeftAlone, match="a number rafter cannot write back"):
+        load_config(f)
+
+
+def test_numbers_that_can_be_written_back_are_read(tmp_path):
+    f = tmp_path / "c.json"
+    f.write_text('{"a": 9007199254740993, "b": -1.5e3, "c": "1e400"}', encoding="utf-8")
+    assert load_config(f) == {"a": 9007199254740993, "b": -1500.0, "c": "1e400"}
+
+
+MINE = {"type": "command", "command": "custom-check"}
+LOOKALIKE = {"type": "command", "command": "lefthook pretool"}
+
+
+@pytest.mark.parametrize(
+    "name, event, args",
+    [
+        (".claude/settings.json", "PreToolUse", ("init", "--with-claude-code")),
+        (".claude/settings.json", "PreToolUse", ("disable", "claude-code.hooks")),
+        (".codex/hooks.json", "PreToolUse", ("init", "--with-codex")),
+        (".codex/hooks.json", "PreToolUse", ("disable", "codex.hooks")),
+        (".gemini/settings.json", "BeforeTool", ("init", "--with-gemini")),
+        (".gemini/settings.json", "BeforeTool", ("disable", "gemini.hooks")),
+    ],
+)
+def test_only_its_own_hooks_are_taken_out_of_a_group(home, name, event, args):
+    rafter = {"type": "command", "command": "rafter hook pretool"}
+    groups = [{"matcher": "Bash", "hooks": [rafter, MINE]}, {"matcher": "X", "hooks": [LOOKALIKE]}, {"matcher": "Y", "hooks": []}]
+    f = _put(home, name, json.dumps({"hooks": {event: groups}}))
+    r = _agent(home, *args)
+    after = json.loads(f.read_bytes())["hooks"][event]
+    assert after[:3] == [{"matcher": "Bash", "hooks": [MINE]}, *groups[1:]], _said(r)
+    assert args[0] != "disable" or len(after) == 3
+
+
+@pytest.mark.parametrize("args", [("init", "--with-cursor"), ("disable", "cursor.hooks")])
+def test_a_cursor_hook_that_only_looks_like_rafters_stays(home, args):
+    f = _put(home, ".cursor/hooks.json", json.dumps({"hooks": {"preToolUse": [LOOKALIKE, MINE]}}))
+    r = _agent(home, *args)
+    assert json.loads(f.read_bytes())["hooks"]["preToolUse"][:2] == [LOOKALIKE, MINE], _said(r)
+
+
+def test_status_sees_the_hooks_that_init_wrote_and_no_others(home):
+    _put(home, ".claude/settings.json", json.dumps({"hooks": {"PreToolUse": [{"hooks": [LOOKALIKE]}]}}))
+    lines = lambda: [" ".join(x.split()) for x in _agent(home, "status").stdout.decode().splitlines()]
+    assert any(x.startswith("PreToolUse: not installed") for x in lines())
+    _agent(home, "init", "--with-claude-code")
+    assert {"PreToolUse: installed", "PostToolUse: installed"} <= set(lines())
+
+
+def test_disable_takes_every_cursor_hook_that_init_wrote(home):
+    f = _put(home, ".cursor/hooks.json", json.dumps({"hooks": {"postToolUse": [MINE]}}))
+    _agent(home, "init", "--with-cursor")
+    assert len(json.loads(f.read_bytes())["hooks"]) == 3
+    _agent(home, "disable", "cursor.hooks")
+    assert json.loads(f.read_bytes())["hooks"] == {"preToolUse": [], "postToolUse": [MINE], "beforeShellExecution": []}
+
+
+@pytest.mark.parametrize("command", [
+    "rafter hook pretool", "/opt/bin/rafter hook pretool", '"C:/Program Files/nodejs/node.exe" "C:/x/rafter.cmd" hook pretool',
+    "'/a b/node' '/a b/dist/index.js' hook pretool --format cursor", "/usr/bin/python3 -m rafter_cli hook pretool",
+    "npx -y @rafter-security/cli@0.13.1 hook pretool",
+])
+def test_rafters_own_hook_is_known_in_every_form(command):
+    assert is_rafter_hook(command, "pretool")
+    assert not is_rafter_hook(command, "posttool")
+
+
+LEGACY = "# Rafter security MCP server\nmcp-server-command: rafter mcp serve\n"
+
+
+def test_the_old_aider_lines_go_and_a_string_that_looks_like_them_stays(home):
+    f = _put(home, ".aider.conf.yml", "note: |-\n  # Rafter security MCP server\nmcp-server-command: rafter mcp serve\nread:\n- notes.md\n")
+    r = _agent(home, "init", "--with-aider")
+    assert yaml.safe_load(f.read_bytes()) == {"note": "# Rafter security MCP server", "read": ["notes.md", "RAFTER.md"]}, _said(r)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        f"{LEGACY}mcp-server-command: rafter mcp serve\nread:\n- notes.md\n",
+        'note: "a\nmcp-server-command: rafter mcp serve\nb"\nmcp-server-command: rafter mcp serve\n',
+    ],
+    ids=["two equal keys", "the line inside a quoted string"],
+)
+def test_an_aider_file_that_cannot_be_cleaned_up_is_left(home, text):
+    f = _put(home, ".aider.conf.yml", text)
+    r = _agent(home, "init", "--with-aider")
+    assert f.read_bytes() == text.encode() and r.returncode == 1, _said(r)
+
+
+@pytest.mark.parametrize("text", ["read: [\n", "- a\n"])
+def test_aider_read_disable_names_a_file_it_cannot_read(home, text):
+    f = _put(home, ".aider.conf.yml", text)
+    r = _agent(home, "disable", "aider.read")
+    assert r.returncode == 1 and f"Left {f} unchanged".encode() in r.stderr.replace(b"\n", b""), _said(r)
+    assert f.read_bytes() == text.encode()
+
+
+@posix
+def test_a_read_only_file_is_not_removed(home):
+    text = '{"mcpServers":{"rafter":{"command":"rafter","args":["mcp","serve"]}}}\n'
+    f = _put(home, ".mcp.json", text)
+    f.chmod(0o444)
+    r = _agent(home, "disable", "claude-code.mcp")
+    assert r.returncode == 1 and b"it is read-only" in r.stderr, _said(r)
+    assert f.read_bytes() == text.encode()
+
+
+def _git_env_is_the_test_home(monkeypatch):
+    for name in ("GIT_CONFIG_GLOBAL", "XDG_CONFIG_HOME"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+
+
+@pytest.mark.parametrize("name", [".gitconfig", ".config/git/config"])
+def test_the_git_config_is_copied_before_hooks_path_is_first_set(home, monkeypatch, name):
+    _git_env_is_the_test_home(monkeypatch)
+    old = "[user]\n\tname = Review\n"
+    f = _put(home, name, old)
+    r = _agent(home, "install-hook", "--global")
+    assert r.returncode == 0, _said(r)
+    [copy] = copies(f)
+    assert copy.read_bytes() == old.encode() and str(copy).encode() in r.stderr
+    assert b"hooksPath" in f.read_bytes()
+    _agent(home, "install-hook", "--global")
+    assert len(copies(f)) == 1
+
+
+@posix
+def test_a_read_only_git_config_is_left(home, monkeypatch):
+    _git_env_is_the_test_home(monkeypatch)
+    f = _put(home, ".gitconfig", "[user]\n\tname = Review\n")
+    f.chmod(0o444)
+    r = _agent(home, "install-hook", "--global")
+    assert r.returncode == 1 and b"it is read-only" in r.stderr, _said(r)
+    assert b"hooksPath" not in f.read_bytes()
+
+
+def test_an_edited_global_hook_is_kept_and_said(home, monkeypatch):
+    _git_env_is_the_test_home(monkeypatch)
+    assert _agent(home, "install-hook", "--global").returncode == 0
+    hook = home / ".rafter" / "git-hooks" / "pre-commit"
+    edited = hook.read_bytes() + b"# mine\n"
+    hook.write_bytes(edited)
+    r = _agent(home, "install-hook", "--global")
+    assert r.returncode == 0 and hook.read_bytes() == edited, _said(r)
+    assert b"changed by hand" in r.stdout
+
+
+@pytest.mark.parametrize("component", ["claude-code", "codex", "gemini", "cursor"])
+def test_disable_says_it_removed_the_hooks_init_wrote(home, component):
+    assert _agent(home, "enable", f"{component}.hooks", "--force").returncode == 0
+    name = {"claude-code": ".claude/settings.json", "codex": ".codex/hooks.json",
+            "gemini": ".gemini/settings.json", "cursor": ".cursor/hooks.json"}[component]
+    f = home / name
+    f.write_text(f.read_text(encoding="utf-8").replace("rafter hook", "/opt/bin/rafter hook"), encoding="utf-8")
+    r = _agent(home, "disable", f"{component}.hooks")
+    assert f"Disabled {component}.hooks".encode() in r.stdout and b"rafter hook" not in f.read_bytes(), _said(r)
