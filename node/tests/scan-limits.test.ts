@@ -55,6 +55,8 @@ beforeAll(async () => {
       setTimeout(() => { api.answered++; send(api.status, { scan_id: `scan-${api.posts.length}` }); }, api.delay);
     } else if (req.url!.includes("static/scan")) {
       send(200, { status: api.scan });
+    } else if (!req.url!.includes("static/usage")) {
+      send(404, {}); // some machines have a program that looks at every open port
     } else {
       api.gets++;
       api.onUsage?.();

@@ -68,6 +68,8 @@ class Api:
             def do_GET(self):
                 if "static/scan" in self.path:
                     return self.send(200, {"status": api.scan})
+                if "static/usage" not in self.path:
+                    return self.send(404, {})  # some machines have a program that looks at every open port
                 api.gets += 1
                 if api.on_usage:
                     api.on_usage()
