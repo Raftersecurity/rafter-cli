@@ -3,6 +3,7 @@ import json
 import os
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 import yaml
@@ -395,14 +396,29 @@ def test_disable_takes_every_cursor_hook_that_init_wrote(home):
     assert json.loads(f.read_bytes())["hooks"] == {"preToolUse": [], "postToolUse": [MINE], "beforeShellExecution": []}
 
 
-@pytest.mark.parametrize("command", [
-    "rafter hook pretool", "/opt/bin/rafter hook pretool", '"C:/Program Files/nodejs/node.exe" "C:/x/rafter.cmd" hook pretool',
-    "'/a b/node' '/a b/dist/index.js' hook pretool --format cursor", "/usr/bin/python3 -m rafter_cli hook pretool",
-    "npx -y @rafter-security/cli@0.13.1 hook pretool",
-])
-def test_rafters_own_hook_is_known_in_every_form(command):
-    assert is_rafter_hook(command, "pretool")
-    assert not is_rafter_hook(command, "posttool")
+HOOKS = json.loads((Path(__file__).resolve().parents[2] / "fixtures" / "hook-commands.json").read_text(encoding="utf-8"))
+
+
+def test_rafters_hook_commands_are_known_from_the_users():
+    assert [c for c in HOOKS["rafters"] if not is_rafter_hook(c, "pretool")] == []
+    assert [c for c in HOOKS["rafters"] if is_rafter_hook(c, "posttool")] == []
+    assert [c for c in HOOKS["others"] if is_rafter_hook(c, "pretool")] == []
+
+
+@pytest.mark.parametrize("args", [("init", "--with-claude-code"), ("disable", "claude-code.hooks")])
+def test_the_users_hooks_that_wrap_or_name_rafters_stay(home, args):
+    groups = [{"matcher": "Bash", "hooks": [{"type": "command", "command": c} for c in HOOKS["others"]]}]
+    f = _put(home, ".claude/settings.json", json.dumps({"hooks": {"PreToolUse": groups}}))
+    r = _agent(home, *args)
+    assert json.loads(f.read_bytes())["hooks"]["PreToolUse"][0] == groups[0], _said(r)
+
+
+def test_disable_leaves_the_bytes_of_a_file_that_holds_no_rafter_hook(home):
+    text = '{\n\t"hooks": {"PreToolUse": [], "PostToolUse": []},\n\t"model": "x"}'
+    f = _put(home, ".claude/settings.json", text)
+    _agent(home, "disable", "claude-code.hooks")
+    assert f.read_bytes().decode() == text
+    assert copies(f) == []
 
 
 LEGACY = "# Rafter security MCP server\nmcp-server-command: rafter mcp serve\n"

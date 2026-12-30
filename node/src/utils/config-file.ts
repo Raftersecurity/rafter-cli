@@ -6,12 +6,50 @@ import yaml from "js-yaml";
 import { LeftAlone, writeUserFile } from "./user-file.js";
 import { byHand, editYaml } from "./yaml-edit.js";
 
-/** The program in front of `hook` is rafter, its module or package, or the Node CLI's entry script. */
-const RAFTER_HOOK = /(?:^|[\s/\\"'])(?:rafter(?:\.exe|\.cmd)?|rafter_cli|@rafter-security\/cli(?:@[\w.^~-]+)?|dist[/\\]index\.js)["']?\s+hook\s+(pretool|posttool|session-start)(?![\w-])/g;
+const HOOK_CALL = /^\s*(.+?)\s+hook\s+(pretool|posttool|session-start)(?:\s+--format[ =]\w+)?\s*$/;
+/** A word of a command: quoted, plain, or (last) a character that makes it more than one plain call. */
+const WORD = /'(?:[^']|'\\'')*'|"[^"$`]*"|[^\s'"|;&<>()$`#]+|\S/g;
 
-/** Is `command` one rafter wrote for `hook <sub>`? `lefthook pretool` is not. */
+/**
+ * The programs and arguments of a plain command, each without its directory
+ * and quotes. Older installs wrote a full path with a space in it unquoted, so
+ * a plain word after such a path belongs to it.
+ */
+function commandWords(command: string): string[] {
+  const words: string[] = [];
+  let inPath = false;
+  for (const word of command.match(WORD) ?? []) {
+    const plain = !/^['"]/.test(word);
+    const root = plain && /^(?:\/|[A-Za-z]:[\\/])/.test(word);
+    if (inPath && plain && !root && !word.startsWith("-")) words[words.length - 1] += ` ${word}`;
+    else words.push(plain ? word : word.slice(1, -1).replace(/'\\''/g, "'"));
+    inPath = plain && (root || inPath) && !word.startsWith("-");
+  }
+  return words;
+}
+
+/**
+ * Is `command` rafter's `hook <sub>` and nothing else? A command of the user's
+ * that only wraps, chains or names it is not, and must stay.
+ */
 export function isRafterHook(command: unknown, sub: string): boolean {
-  return Array.from(String(command ?? "").matchAll(RAFTER_HOOK)).some((m) => m[1] === sub);
+  const call = HOOK_CALL.exec(String(command ?? ""));
+  if (!call || call[2] !== sub) return false;
+  const words = commandWords(call[1]);
+  const names = words.map((w) => w.replace(/^.*[\\/]/, "")).join(" ");
+  if (/^(?:(?:node|nodejs|bun)(?:\.exe)? )?rafter(?:\.exe|\.cmd)?$/.test(names)) return true;
+  if (/^python[\d.]*(?:\.exe)? -m rafter_cli$/.test(names)) return true;
+  if (/^npx (?:(?:-y|--yes) )?@rafter-security\/cli(?:@\S+)?$/.test(words.join(" "))) return true;
+  // The Node CLI's entry script, in an installed package or a checkout.
+  return /^(?:node|nodejs|bun)(?:\.exe)? index\.js$/.test(names) &&
+    /(?:@rafter-security[\\/]cli|[\\/]node)[\\/]dist[\\/]index\.js$/.test(words[1]);
+}
+
+/** Does `command` call rafter's `hook <sub>`, by itself or inside something of the user's? */
+export function callsRafterHook(command: unknown, sub: string): boolean {
+  const text = String(command ?? "");
+  return isRafterHook(text, sub) ||
+    new RegExp(`(?:^|[\\s/\\\\"'])(?:rafter(?:\\.exe|\\.cmd)?|rafter_cli|dist[/\\\\]index\\.js)["']?\\s+hook\\s+${sub}(?![\\w-])`).test(text);
 }
 
 /**
@@ -197,6 +235,10 @@ export function writeYaml(file: string, data: Record<string, any>, old?: string)
 export function writeJson(file: string, data: unknown): boolean {
   const old = fs.existsSync(file) ? fs.readFileSync(file) : Buffer.alloc(0);
   let text = JSON.stringify(data, null, 2);
+  // The same data in another layout is left as the user has it.
+  try {
+    if (JSON.stringify(JSON.parse(stripBom(old.toString("utf-8"))), null, 2) === text) return false;
+  } catch { /* new, empty or not JSON */ }
   if (old.includes("\r\n")) text = text.replace(/\n/g, "\r\n");
   if (old.subarray(0, 3).equals(Buffer.from([0xef, 0xbb, 0xbf]))) text = `\uFEFF${text}`;
   return writeUserFile(file, text);

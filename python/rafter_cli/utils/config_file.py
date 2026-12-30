@@ -23,15 +23,54 @@ class UnusableConfig(LeftAlone):
     """The file holds something that cannot be merged into, so it must be left alone."""
 
 
-#: The program in front of ``hook`` is rafter, its module or package, or the Node CLI's entry script.
-_RAFTER_HOOK = re.compile(
-    r"""(?:^|[\s/\\"'])(?:rafter(?:\.exe|\.cmd)?|rafter_cli|@rafter-security/cli(?:@[\w.^~-]+)?|dist[/\\]index\.js)["']?\s+hook\s+(pretool|posttool|session-start)(?![\w-])"""
-)
+_HOOK_CALL = re.compile(r"^\s*(.+?)\s+hook\s+(pretool|posttool|session-start)(?:\s+--format[ =]\w+)?\s*\Z", re.ASCII)
+#: A word of a command: quoted, plain, or (last) a character that makes it more than one plain call.
+_WORD = re.compile(r"""'(?:[^']|'\\'')*'|"[^"$`]*"|[^\s'"|;&<>()$`#]+|\S""")
+
+
+def _command_words(command: str) -> list[str]:
+    """The programs and arguments of a plain command, without quotes. Older
+    installs wrote a full path with a space in it unquoted, so a plain word
+    after such a path belongs to it."""
+    words: list[str] = []
+    in_path = False
+    for word in _WORD.findall(command):
+        plain = word[0] not in "'\""
+        root = plain and re.match(r"/|[A-Za-z]:[\\/]", word) is not None
+        if in_path and plain and not root and not word.startswith("-"):
+            words[-1] += f" {word}"
+        else:
+            words.append(word if plain else word[1:-1].replace("'\\''", "'"))
+        in_path = plain and (root or in_path) and not word.startswith("-")
+    return words
 
 
 def is_rafter_hook(command: Any, sub: str) -> bool:
-    """Is ``command`` one rafter wrote for ``hook <sub>``? ``lefthook pretool`` is not."""
-    return any(m[1] == sub for m in _RAFTER_HOOK.finditer(str(command or "")))
+    """Is ``command`` rafter's ``hook <sub>`` and nothing else? A command of the
+    user's that only wraps, chains or names it is not, and must stay."""
+    call = _HOOK_CALL.match(str(command or ""))
+    if not call or call[2] != sub:
+        return False
+    words = _command_words(call[1])
+    names = " ".join(re.sub(r"^.*[\\/]", "", w) for w in words)
+    if re.fullmatch(r"(?:(?:node|nodejs|bun)(?:\.exe)? )?rafter(?:\.exe|\.cmd)?", names):
+        return True
+    if re.fullmatch(r"python[0-9.]*(?:\.exe)? -m rafter_cli", names):
+        return True
+    if re.fullmatch(r"npx (?:(?:-y|--yes) )?@rafter-security/cli(?:@\S+)?", " ".join(words)):
+        return True
+    # The Node CLI's entry script, in an installed package or a checkout.
+    return bool(
+        re.fullmatch(r"(?:node|nodejs|bun)(?:\.exe)? index\.js", names)
+        and re.search(r"(?:@rafter-security[\\/]cli|[\\/]node)[\\/]dist[\\/]index\.js\Z", words[1])
+    )
+
+
+def calls_rafter_hook(command: Any, sub: str) -> bool:
+    """Does ``command`` call rafter's ``hook <sub>``, by itself or inside something of the user's?"""
+    text = str(command or "")
+    return is_rafter_hook(text, sub) or bool(re.search(
+        r"""(?:^|[\s/\\"'])(?:rafter(?:\.exe|\.cmd)?|rafter_cli|dist[/\\]index\.js)["']?\s+hook\s+""" + sub + r"(?![\w-])", text))
 
 
 def without_rafter_hooks(entries: Any, *subs: str) -> list:
@@ -199,6 +238,12 @@ def write_json(path: Path, data: Any, *, final_newline: bool = True) -> bool:
     """Write ``data`` as JSON, keeping the file's byte order mark and line endings."""
     old = path.read_bytes() if path.exists() else b""
     text = json.dumps(data, indent=2, ensure_ascii=False)
+    # The same data in another layout is left as the user has it.
+    try:
+        if json.dumps(json.loads(old.decode("utf-8-sig")), indent=2, ensure_ascii=False) == text:
+            return False
+    except ValueError:  # new, empty or not JSON
+        pass
     try:
         text.encode("utf-8")
     except UnicodeEncodeError:  # half of a surrogate pair, written as an escape

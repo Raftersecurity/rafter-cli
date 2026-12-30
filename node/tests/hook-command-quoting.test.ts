@@ -108,7 +108,10 @@ describe("agent init with a CLI path that contains a space", () => {
     const r = init({ RAFTER_DISABLE_COMMAND_POLICY: "1" });
     expect(r.status, r.stderr).toBe(0);
     expect(fs.existsSync(marker)).toBe(false);
-    expect(preCommand()).toContain(spaced);
+    // It only names rafter's hook, so it stays, beside rafter's own.
+    const settings = fs.readFileSync(path.join(home, ".claude", "settings.json"), "utf-8");
+    expect(settings).toContain(`touch ${marker}`);
+    expect(settings).toContain(spaced);
     fs.rmSync(home, { recursive: true, force: true });
   }, 90_000);
 });

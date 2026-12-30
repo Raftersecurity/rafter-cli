@@ -352,13 +352,27 @@ describe("what was in a file before rafter", () => {
     expect(JSON.parse(read(f)).hooks).toEqual({ preToolUse: [], postToolUse: [MINE], beforeShellExecution: [] });
   });
 
-  it.each([
-    "rafter hook pretool", "/opt/bin/rafter hook pretool", '"C:/Program Files/nodejs/node.exe" "C:/x/rafter.cmd" hook pretool',
-    "'/a b/node' '/a b/dist/index.js' hook pretool --format cursor", "/usr/bin/python3 -m rafter_cli hook pretool",
-    "npx -y @rafter-security/cli@0.13.1 hook pretool",
-  ])("knows %s as its own", (command) => {
-    expect(isRafterHook(command, "pretool")).toBe(true);
-    expect(isRafterHook(command, "posttool")).toBe(false);
+  const HOOKS = JSON.parse(read(path.resolve(__dirname, "../../fixtures/hook-commands.json")));
+
+  it("knows its own hook commands from the user's", () => {
+    expect(HOOKS.rafters.filter((c: string) => !isRafterHook(c, "pretool"))).toEqual([]);
+    expect(HOOKS.rafters.filter((c: string) => isRafterHook(c, "posttool"))).toEqual([]);
+    expect(HOOKS.others.filter((c: string) => isRafterHook(c, "pretool"))).toEqual([]);
+  });
+
+  it.each([["init", "--with-claude-code"], ["disable", "claude-code.hooks"]])("keeps the user's hooks that wrap or name rafter's (%s)", (...args) => {
+    const groups = [{ matcher: "Bash", hooks: HOOKS.others.map((command: string) => ({ type: "command", command })) }];
+    const f = inHome(".claude/settings.json", JSON.stringify({ hooks: { PreToolUse: groups } }));
+    const r = run(...args);
+    expect(JSON.parse(read(f)).hooks.PreToolUse[0], all(r)).toEqual(groups[0]);
+  });
+
+  it("disable leaves the bytes of a file that holds no rafter hook", () => {
+    const text = '{\n\t"hooks": {"PreToolUse": [], "PostToolUse": []},\n\t"model": "x"}';
+    const f = inHome(".claude/settings.json", text);
+    run("disable", "claude-code.hooks");
+    expect(read(f)).toBe(text);
+    expect(copies(f)).toEqual([]);
   });
 
   const LEGACY = "# Rafter security MCP server\nmcp-server-command: rafter mcp serve\n";
