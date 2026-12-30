@@ -2323,7 +2323,8 @@ result reuse. Credentials came from the operator's environment, not argv.
 The first object is the actual **HTTP submission response**, not a CLI stdout
 object. The normal run wrote `Scan ID:` and progress to stderr, then emitted
 the completed report on stdout. `--skip-interactive` returns without that final
-JSON; adding `--quiet` also hides the ID. Saving the response/ID before polling
+JSON and prints `{"scan_id": "<scan-id>"}` on stdout instead, also with `--quiet`.
+Before 0.14.0 it printed nothing on stdout. Saving the response/ID before polling
 allows later retrieval without a second submission.
 
 ```json

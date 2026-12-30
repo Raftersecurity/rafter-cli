@@ -67,5 +67,5 @@ it("reads a line as it is, and only the readable stretches of a binary one", () 
 it("finds a bearer token at any distance the pattern allows, on a very long line", () => {
   const token = "abcdefghij" + "0123456789klmnop";
   fs.writeFileSync(path.join(repo, "f.txt"), `${"x ".repeat(32_730)}Authorization: Bearer${" ".repeat(60)}${token} ${"y ".repeat(5000)}\n`);
-  expect(hook("git add -A && git commit -m x")).toContain('"deny"');
+  expect(hook("git add -A && git commit -m x")).toContain("Bearer Token");
 });

@@ -256,6 +256,8 @@ def scan_local(
         if os.path.isdir(p):
             if not quiet:
                 print(f"Scanning directory: {p} ({_engine_label(eng)})", file=sys.stderr)
+            if not history:
+                report.walked = True
             all_results.extend(_scan_directory(p, eng, scan_cfg, history=history, respect_gitignore=gitignore, report=report))
         else:
             if not quiet:

@@ -313,6 +313,7 @@ export function createScanCommand(): Command {
           if (!opts.quiet) {
             console.error(`Scanning directory: ${p} (${engineLabel(engine)})`);
           }
+          if (!opts.history) report.walked = true;
           allResults.push(...(await scanDirectory(p, engine, scanCfg, opts.history, opts.gitignore, report)));
         } else {
           if (!opts.quiet) {
@@ -417,9 +418,9 @@ function hiddenBySource(suppressed: SuppressedFinding[], suppressions: Suppressi
 }
 
 /** The `scan.exclude_paths` file when it is not committed and what it hides could not be counted. */
-function uncountedExclusion(report: EngineReport | undefined, context: string | undefined, hidden: Array<{ source: string }>) {
+function uncountedExclusion(report: EngineReport | undefined, hidden: Array<{ source: string }>) {
   const file = report?.exclusions?.pathsFile;
-  if (!file || context || report.used !== "patterns" || hidden.some((h) => h.source === EXCLUDE_PATHS)) return null;
+  if (!file || !report.walked || report.used !== "patterns" || hidden.some((h) => h.source === EXCLUDE_PATHS)) return null;
   const state = ruleFileState(file);
   return state && { source: EXCLUDE_PATHS, file, state };
 }
@@ -554,8 +555,8 @@ function outputScanResults(
 
   // The patterns engine does not open excluded directories, so a directory scan
   // with it alone cannot tell whether an uncommitted entry hides something.
-  const notScanned = !context && report?.used === "patterns" ? report.exclusions?.paths ?? [] : [];
-  const uncounted = uncountedExclusion(report, context, hidden);
+  const notScanned = report?.walked && report.used === "patterns" ? report.exclusions?.paths ?? [] : [];
+  const uncounted = uncountedExclusion(report, hidden);
   if (uncounted) {
     console.error(fmt.warning(`${EXCLUDE_PATHS} in ${path.basename(uncounted.file)} leaves out paths that were not scanned, and the file is ${uncounted.state}`));
   }
@@ -983,6 +984,8 @@ export function engineLabel(engine: ResolvedEngine): string {
 export interface EngineReport {
   /** What `scan.exclude_paths` holds and hid, and the files the rules came from. */
   exclusions?: Exclusions;
+  /** A directory was walked; with the patterns engine alone, excluded paths were not opened. */
+  walked?: boolean;
   /** The `--engine` value as requested: "auto" | "betterleaks" | "patterns". */
   requested: string;
   /** The engine whose findings are in this result. */

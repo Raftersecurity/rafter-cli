@@ -77,4 +77,4 @@ def test_only_the_readable_stretches_of_a_binary_line_are_read():
 def test_bearer_token_across_two_parts_of_a_very_long_line(repo):
     token = "abcdefghij" + "0123456789klmnop"
     (repo / "f.txt").write_text(f"{'x ' * 32_730}Authorization: Bearer{' ' * 60}{token} {'y ' * 5000}\n")
-    assert '"deny"' in _hook(repo, "git add -A && git commit -m x")
+    assert "Bearer Token" in _hook(repo, "git add -A && git commit -m x")

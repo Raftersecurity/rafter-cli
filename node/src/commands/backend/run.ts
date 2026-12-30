@@ -108,6 +108,11 @@ function requireScanId(data: any): string {
   return data.scan_id;
 }
 
+/** Without waiting, the ID is the result: `rafter get <id>` needs it, also under --quiet. */
+function printScanId(scanId: string, format?: string): void {
+  process.stdout.write((format === "json" ? JSON.stringify({ scan_id: scanId }) : scanId) + "\n");
+}
+
 /**
  * Shared handler for the remote backend scan (used by both `rafter run` and `rafter scan` / `rafter scan remote`).
  */
@@ -211,7 +216,7 @@ export async function runRemoteScan(opts: RunOpts): Promise<void> {
     try {
       const scanId = await submit();
       spinner.succeed(`Scan ID: ${scanId}`);
-      if (opts.skipInteractive) return;
+      if (opts.skipInteractive) return printScanId(scanId, opts.format);
       const exitCode = await handleScanStatus(scanId, { "x-api-key": key }, opts.format ?? "md", opts.quiet);
       process.exit(exitCode);
     } catch (e: any) {
@@ -230,7 +235,7 @@ export async function runRemoteScan(opts: RunOpts): Promise<void> {
   } else {
     try {
       const scanId = await submit();
-      if (opts.skipInteractive) return;
+      if (opts.skipInteractive) return printScanId(scanId, opts.format);
       const exitCode = await handleScanStatus(scanId, { "x-api-key": key }, opts.format ?? "md", opts.quiet);
       process.exit(exitCode);
     } catch (e: any) {

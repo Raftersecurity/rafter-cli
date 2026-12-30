@@ -1824,6 +1824,8 @@ class EngineReport:
     exclude_paths: list[str] = field(default_factory=list)
     exclude_paths_file: str | None = None  # None when the global config sets them
     ignore_file: str | None = None
+    # A directory was walked; with the patterns engine alone, excluded paths were not opened.
+    walked: bool = False
     # A shallow clone: the commits of the range whose changes were not scanned.
     history_cut_off: list[str] | None = None
     # Commits of the range left out as already on a remote's default branch.
@@ -1865,12 +1867,12 @@ def _hidden_by_source(suppressed: list, suppressions: list, report: EngineReport
     return out
 
 
-def _uncounted_exclusion(report: EngineReport | None, context: str | None, hidden: list[dict]) -> dict | None:
+def _uncounted_exclusion(report: EngineReport | None, hidden: list[dict]) -> dict | None:
     """The ``scan.exclude_paths`` file when it is not committed and what it hides could not be counted."""
     from ..core.rule_files import rule_file_state
 
     file = report.exclude_paths_file if report else None
-    if not file or context or report.used != "patterns" or any(h["source"] == _EXCLUDE_PATHS for h in hidden):
+    if not file or not report.walked or report.used != "patterns" or any(h["source"] == _EXCLUDE_PATHS for h in hidden):
         return None
     state = rule_file_state(file)
     return {"source": _EXCLUDE_PATHS, "file": file, "state": state} if state else None
@@ -2404,8 +2406,8 @@ def _output_scan_results(
             print_stderr(fmt.warning(f"{where} hides {h['count']} finding(s), and the file is {h['state']}"))
     # The patterns engine does not open excluded directories, so a directory scan
     # with it alone cannot tell whether an uncommitted entry hides something.
-    not_scanned = report.exclude_paths if report and report.used == "patterns" and not context else []
-    uncounted = _uncounted_exclusion(report, context, hidden)
+    not_scanned = report.exclude_paths if report and report.walked and report.used == "patterns" else []
+    uncounted = _uncounted_exclusion(report, hidden)
     if uncounted:
         print_stderr(fmt.warning(
             f"{_EXCLUDE_PATHS} in {os.path.basename(uncounted['file'])} leaves out paths that were not scanned, "
@@ -2878,6 +2880,7 @@ def scan(
     if os.path.isdir(resolved_path):
         if not quiet:
             print(f"Scanning directory: {resolved_path} ({_engine_label(eng)})", file=sys.stderr)
+        report.walked = not history
         results = _scan_directory(resolved_path, eng, scan_cfg, history=history, respect_gitignore=gitignore, report=report)
     else:
         if not quiet:
