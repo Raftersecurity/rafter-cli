@@ -191,7 +191,7 @@ describe("confirmPlusScan", () => {
     state.globalFlag = true;
     state.promptAnswer = true;
     (process.stdin as any).isTTY = true;
-    await expect(confirmPlusScan({ mode: "plus" })).resolves.toBeUndefined();
+    await expect(confirmPlusScan({ mode: "plus" })).resolves.toBe(true);
     expect(exitSpy).not.toHaveBeenCalled();
   });
 
