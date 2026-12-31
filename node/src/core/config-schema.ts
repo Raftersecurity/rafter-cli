@@ -150,6 +150,10 @@ export interface RafterConfig {
        * own tree.
        */
       ignoreBaseDir?: string;
+      /** The policy file `ignore` came from. Runtime field, like `ignoreBaseDir`. */
+      ignoreFile?: string;
+      /** The policy file `excludePaths` came from; unset when it is the global config. Runtime field. */
+      excludePathsFile?: string;
       /**
        * sable-o4k — auto-update a stale rafter-managed betterleaks binary at
        * scan time. Default true. Set false (YAML: `scan.auto_update_betterleaks`)
@@ -169,6 +173,13 @@ export interface RafterConfig {
        * YAML key: `scan.plus_requires_approval`.
        */
       plusRequiresApproval?: boolean;
+      /**
+       * Limits on remote scans (core/scan-limits.ts), all off by default. A
+       * project `.rafter.yml` can tighten them, never loosen them.
+       */
+      cooldown?: string | false;
+      monthlyCap?: number | "off" | false;
+      requireApproval?: boolean;
     };
     /**
      * Fine-grained per-component install state. Keys are component IDs like

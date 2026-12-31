@@ -65,12 +65,13 @@ PY
 
 # What the runner does: substitute the expression's VALUE into the script text.
 expand() {
-  python3 - "$1" "$2" <<'PY'
+  python3 - "$1" "$2" "$(dirname "$ACTION")" <<'PY'
 import sys, re
 script, branch = open(sys.argv[1]).read(), sys.argv[2]
 script = re.sub(r"\$\{\{\s*github\.head_ref\s*\|\|\s*github\.ref_name\s*\}\}",
                 lambda _: branch, script)
 script = re.sub(r"\$\{\{\s*github\.repository\s*\}\}", "owner/repo", script)
+script = script.replace("${{ github.action_path }}", sys.argv[3])
 # Any OTHER ${{ }} left in the script would also be runner-expanded; leaving
 # them makes bash choke, which would mask the result rather than test it.
 script = re.sub(r"\$\{\{.*?\}\}", "", script)

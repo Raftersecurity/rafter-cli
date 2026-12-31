@@ -13,6 +13,9 @@ import { execTmpDir } from "./exec-tmp.js";
 // every file under its targets containing AKIA.
 const FAKE_BL = `#!/bin/sh
 printf '%s\\n' "$@" >> "$FAKE_BL_ARGV"
+if [ -n "$FAKE_BL_OLD" ]; then
+  for a in "$@"; do case "$a" in --validation*) echo "Error: unknown flag: --validation" >&2; exit 126;; esac; done
+fi
 prev=""; for a in "$@"; do [ "$prev" = "-c" ] && cp "$a" "$FAKE_BL_CFG"; prev="$a"; done
 [ -n "$FAKE_BL_SLEEP" ] && sleep "$FAKE_BL_SLEEP"
 report=""
@@ -73,6 +76,7 @@ describe("BetterleaksScanner.scanDirectory and .gitignore", () => {
     delete process.env.FAKE_BL_ARGV;
     delete process.env.FAKE_BL_CFG;
     delete process.env.FAKE_BL_SLEEP;
+    delete process.env.FAKE_BL_OLD;
     vi.unstubAllEnvs();
     fs.rmSync(tmp, { recursive: true, force: true });
     fs.rmSync(binDir, { recursive: true, force: true });
@@ -95,6 +99,24 @@ describe("BetterleaksScanner.scanDirectory and .gitignore", () => {
     expect(toml).toMatch(/^useDefault = true$/m);
     const files = [".env", path.join("build", "out.js"), "tracked.js", "untracked.js"];
     expect(files.filter(skippedBy(toml))).toEqual([".env", path.join("build", "out.js")]);
+  });
+
+  // betterleaks can send each finding to its issuer's API, and a scanned
+  // repo's config can say where; rafter must never let it.
+  it("turns betterleaks validation off on every call", async () => {
+    await scanner.scanDirectory(repo);
+    await scanner.scanFile(path.join(repo, "tracked.js"));
+    const argv = fs.readFileSync(argvLog, "utf-8").trim().split("\n");
+    const calls = argv.filter((a) => a === "--report-path").length;
+    expect(calls).toBe(2);
+    expect(argv.filter((a) => a === "--validation=false")).toHaveLength(calls);
+  });
+
+  it("still scans with a betterleaks that predates the validation flag", async () => {
+    const current = reported(await scanner.scanDirectory(repo));
+    process.env.FAKE_BL_OLD = "1";
+    expect(reported(await scanner.scanDirectory(repo))).toEqual(current);
+    expect((await scanner.scanFile(path.join(repo, "tracked.js"))).matches).toHaveLength(1);
   });
 
   it("scans gitignored files with respectGitignore: false", async () => {

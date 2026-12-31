@@ -8,6 +8,7 @@ from pathlib import Path
 import typer
 from rich import print as rprint
 
+from ..utils.user_file import LeftAlone, write_user_file
 from ..core.config_manager import ConfigManager
 from ..utils.formatter import fmt
 
@@ -91,8 +92,11 @@ def export_policy(
 
     if output:
         p = Path(output)
-        p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(content)
+        try:
+            write_user_file(p, content)
+        except LeftAlone as e:
+            print(str(e), file=sys.stderr)
+            raise typer.Exit(code=1)
         rprint(fmt.success(f"Exported {format} policy to {output}"))
     else:
         sys.stdout.write(content)

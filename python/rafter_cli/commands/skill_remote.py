@@ -262,7 +262,7 @@ class DefaultRemoteOps:
         r = subprocess.run(
             ["git", "ls-remote", url, "HEAD"],
             capture_output=True,
-            text=True,
+            text=True, encoding="utf-8", errors="replace",
             timeout=30,
         )
         if r.returncode != 0:
@@ -278,7 +278,7 @@ class DefaultRemoteOps:
         r = subprocess.run(
             ["git", "clone", "--depth", "1", "--quiet", url, str(dest_dir)],
             capture_output=True,
-            text=True,
+            text=True, encoding="utf-8", errors="replace",
             timeout=120,
         )
         if r.returncode != 0:
@@ -286,7 +286,7 @@ class DefaultRemoteOps:
         head_r = subprocess.run(
             ["git", "rev-parse", "HEAD"],
             capture_output=True,
-            text=True,
+            text=True, encoding="utf-8", errors="replace",
             cwd=str(dest_dir),
         )
         head = (head_r.stdout or "").strip().lower()
@@ -294,7 +294,7 @@ class DefaultRemoteOps:
             fetch_r = subprocess.run(
                 ["git", "fetch", "--depth", "1", "origin", sha],
                 capture_output=True,
-                text=True,
+                text=True, encoding="utf-8", errors="replace",
                 cwd=str(dest_dir),
                 timeout=120,
             )
@@ -302,7 +302,7 @@ class DefaultRemoteOps:
                 subprocess.run(
                     ["git", "checkout", "--quiet", sha],
                     capture_output=True,
-                    text=True,
+                    text=True, encoding="utf-8", errors="replace",
                     cwd=str(dest_dir),
                 )
 

@@ -7,6 +7,7 @@ import json
 import os
 import platform
 import re
+import shlex
 import shutil
 import stat
 import subprocess
@@ -14,12 +15,13 @@ import sys
 import time
 
 import yaml
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 import typer
+from rich import get_console
 from rich import print as rprint
 
 from .. import __version__
@@ -27,7 +29,9 @@ from ..core.audit_logger import AuditLogger
 from ..core.command_interceptor import CommandInterceptor
 from ..core.usage_counters import count_scan
 from ..core.config_keys import canonical_config_key, canonical_config_value, config_set_error, is_string_config_key
+from ..core.config_schema import get_config_path
 from ..core.config_manager import (
+    ConfigFileError,
     ConfigManager,
     is_secret_config_key,
     mask_secret_value,
@@ -39,7 +43,10 @@ from ..scanners.git_history_scan import git_repo_root, scan_git_history
 from ..scanners.regex_scanner import RegexScanner, ScanResult
 from ..scanners.secret_patterns import DEFAULT_SECRET_PATTERNS
 from ..scanners.union import union_scan_results
-from ..utils.formatter import fmt, is_agent_mode, print_stderr
+from ..utils.config_file import add_aider_read, calls_rafter_hook, load_config, without_rafter_hooks, write_json, write_yaml
+from ..utils.user_file import LeftAlone, keep_copy, note, set_quiet, write_user_file
+from ..core.config_schema import get_config_path
+from ..utils.formatter import fmt, is_agent_mode, print_stderr, print_formatted
 from ..utils.skill_manager import SkillManager
 from ..utils.binary_manager import BinaryManager, BETTERLEAKS_VERSION
 from .skill import KNOWN_SKILL_NAMES
@@ -114,13 +121,14 @@ def config_set(
 
     error = config_set_error(stored_key, parsed)
     if error is None:
-        manager.set(stored_key, parsed)
-        # Some keys are read only by the Node CLI, and loading drops them here.
-        if not isinstance(parsed, (dict, list)) and manager.get(stored_key) != parsed:
-            error = f"{key} is not stored by the Python CLI"
+        try:
+            manager.set(stored_key, parsed)
+        except ConfigFileError as exc:
+            error = str(exc)
     if error is not None:
         rprint(fmt.error(error), file=sys.stderr)
         raise typer.Exit(code=2)
+    manager.load()  # warns about what else in the file is not used
 
     leaf = key.split(".")[-1]
     echo = (
@@ -148,10 +156,8 @@ def _init_alert(quiet: bool, *objects: Any) -> None:
     Never suppressed. Under --quiet it goes to stderr so stdout stays empty;
     otherwise it keeps its existing stdout destination.
     """
-    if quiet:
-        rprint(*objects, file=sys.stderr)
-    else:
-        rprint(*objects)
+    for message in objects:
+        print_formatted(message, file=sys.stderr if quiet else sys.stdout)
 
 
 def _resolve_rafter_path() -> str:
@@ -225,12 +231,7 @@ def _install_claude_code_hooks(root: Path, quiet: bool = False) -> None:
     claude_dir.mkdir(parents=True, exist_ok=True)
 
     # Read existing settings or start fresh
-    settings: dict[str, Any] = {}
-    if settings_path.exists():
-        try:
-            settings = json.loads(settings_path.read_text())
-        except (json.JSONDecodeError, ValueError):
-            _init_alert(quiet, fmt.warning("Existing settings.json was unreadable, creating new one"))
+    settings = load_config(settings_path)
 
     # Merge hooks — don't overwrite existing non-Rafter hooks
     if "hooks" not in settings:
@@ -242,39 +243,15 @@ def _install_claude_code_hooks(root: Path, quiet: bool = False) -> None:
     pre_command = f"{rafter_bin} hook pretool"
     post_command = f"{rafter_bin} hook posttool"
 
-    # Also match old bare "rafter" commands for dedup cleanup
-    _old_pre = "rafter hook pretool"
-    _old_post = "rafter hook posttool"
-
     if "PostToolUse" not in settings["hooks"]:
         settings["hooks"]["PostToolUse"] = []
 
     # Remove any existing Rafter hooks (old or new format) to avoid duplicates
-    settings["hooks"]["PreToolUse"] = [
-        entry for entry in settings["hooks"]["PreToolUse"]
-        if not any(
-            h.get("command", "") in (pre_command, _old_pre)
-            or "hook pretool" in h.get("command", "")
-            for h in (entry.get("hooks") or [])
-        )
-    ]
-    settings["hooks"]["PostToolUse"] = [
-        entry for entry in settings["hooks"]["PostToolUse"]
-        if not any(
-            h.get("command", "") in (post_command, _old_post)
-            or "hook posttool" in h.get("command", "")
-            for h in (entry.get("hooks") or [])
-        )
-    ]
+    settings["hooks"]["PreToolUse"] = without_rafter_hooks(settings["hooks"]["PreToolUse"], "pretool")
+    settings["hooks"]["PostToolUse"] = without_rafter_hooks(settings["hooks"]["PostToolUse"], "posttool")
     # Strip legacy SessionStart entry from <=0.7.4 installs.
     if isinstance(settings["hooks"].get("SessionStart"), list):
-        settings["hooks"]["SessionStart"] = [
-            entry for entry in settings["hooks"]["SessionStart"]
-            if not any(
-                "rafter hook session-start" in h.get("command", "")
-                for h in (entry.get("hooks") or [])
-            )
-        ]
+        settings["hooks"]["SessionStart"] = without_rafter_hooks(settings["hooks"]["SessionStart"], "session-start")
         if not settings["hooks"]["SessionStart"]:
             del settings["hooks"]["SessionStart"]
 
@@ -293,7 +270,7 @@ def _install_claude_code_hooks(root: Path, quiet: bool = False) -> None:
         {"matcher": "Bash|Write|Edit|MultiEdit", "hooks": [post_hook]},
     ])
 
-    settings_path.write_text(json.dumps(settings, indent=2) + "\n")
+    write_json(settings_path, settings)
     _init_print(quiet, fmt.success(f"Installed PreToolUse hooks to {settings_path}"))
     _init_print(quiet, fmt.success(f"Installed PostToolUse hooks to {settings_path}"))
     if rafter_bin != "rafter":
@@ -572,6 +549,7 @@ def _install_global_instructions(
             _init_print(quiet, fmt.success(f"Installed Rafter instructions to {file_path}"))
         except Exception as e:
             _init_alert(quiet, fmt.warning(f"Failed to write Claude Code instructions: {e}"))
+            _note_left(e)
 
     if codex or windsurf:
         try:
@@ -586,6 +564,7 @@ def _install_global_instructions(
             _init_print(quiet, fmt.success(f"Installed Rafter instructions for {readers} to {file_path}"))
         except Exception as e:
             _init_alert(quiet, fmt.warning(f"Failed to write AGENTS.md: {e}"))
+            _note_left(e)
 
     if gemini:
         try:
@@ -594,6 +573,7 @@ def _install_global_instructions(
             _init_print(quiet, fmt.success(f"Installed Rafter instructions to {file_path}"))
         except Exception as e:
             _init_alert(quiet, fmt.warning(f"Failed to write Gemini instructions: {e}"))
+            _note_left(e)
 
     # Cursor uses per-skill rules at <root>/.cursor/rules/<skill>.mdc plus
     # the rafter sub-agent at <root>/.cursor/agents/rafter.md. Both are
@@ -703,18 +683,13 @@ def _install_claude_code_mcp(root: Path, quiet: bool = False) -> bool:
     """
     mcp_path = root / ".mcp.json"
 
-    config: dict[str, Any] = {}
-    if mcp_path.exists():
-        try:
-            config = json.loads(mcp_path.read_text())
-        except (json.JSONDecodeError, ValueError):
-            _init_alert(quiet, fmt.warning("Existing .mcp.json was unreadable, creating new one"))
+    config = load_config(mcp_path)
 
     if "mcpServers" not in config:
         config["mcpServers"] = {}
     config["mcpServers"]["rafter"] = {**_RAFTER_MCP_ENTRY}
 
-    mcp_path.write_text(json.dumps(config, indent=2) + "\n")
+    write_json(mcp_path, config)
     _init_print(quiet, fmt.success(f"Installed Rafter MCP server to {mcp_path}"))
     return True
 
@@ -726,18 +701,13 @@ def _install_gemini_mcp(root: Path, quiet: bool = False) -> bool:
 
     gemini_dir.mkdir(parents=True, exist_ok=True)
 
-    settings: dict[str, Any] = {}
-    if settings_path.exists():
-        try:
-            settings = json.loads(settings_path.read_text())
-        except (json.JSONDecodeError, ValueError):
-            _init_alert(quiet, fmt.warning("Existing Gemini settings.json was unreadable, creating new one"))
+    settings = load_config(settings_path)
 
     if "mcpServers" not in settings:
         settings["mcpServers"] = {}
     settings["mcpServers"]["rafter"] = {**_RAFTER_MCP_ENTRY}
 
-    settings_path.write_text(json.dumps(settings, indent=2) + "\n")
+    write_json(settings_path, settings)
     _init_print(quiet, fmt.success(f"Installed Rafter MCP server to {settings_path}"))
     return True
 
@@ -759,28 +729,19 @@ def _install_codex_hooks(root: Path, quiet: bool = False) -> None:
     codex_dir.mkdir(parents=True, exist_ok=True)
     hooks_path = codex_dir / "hooks.json"
 
-    config: dict[str, Any] = {}
-    if hooks_path.exists():
-        try:
-            config = json.loads(hooks_path.read_text())
-        except (json.JSONDecodeError, ValueError):
-            _init_alert(quiet, fmt.warning("Existing Codex hooks.json was unreadable, creating new one"))
+    config = load_config(hooks_path)
 
     hooks = config.setdefault("hooks", {})
     rafter_bin = _hook_bin()
     for event, sub in (("PreToolUse", "pretool"), ("PostToolUse", "posttool")):
-        entries = hooks.get(event) or []
-        entries = [
-            e for e in entries
-            if not any(f"hook {sub}" in h.get("command", "") for h in (e.get("hooks") or []))
-        ]
+        entries = without_rafter_hooks(hooks.get(event), sub)
         entries.append({
             "matcher": "Bash|apply_patch",
             "hooks": [{"type": "command", "command": f"{rafter_bin} hook {sub}"}],
         })
         hooks[event] = entries
 
-    hooks_path.write_text(json.dumps(config, indent=2))
+    write_json(hooks_path, config, final_newline=False)
     _init_print(quiet, fmt.success(f"Installed PreToolUse hooks to {hooks_path}"))
     _init_print(quiet, fmt.success(f"Installed PostToolUse hooks to {hooks_path}"))
 
@@ -795,12 +756,7 @@ def _install_gemini_hooks(root: Path, quiet: bool = False) -> None:
     gemini_dir.mkdir(parents=True, exist_ok=True)
     settings_path = gemini_dir / "settings.json"
 
-    settings: dict[str, Any] = {}
-    if settings_path.exists():
-        try:
-            settings = json.loads(settings_path.read_text())
-        except (json.JSONDecodeError, ValueError):
-            _init_alert(quiet, fmt.warning("Existing Gemini settings.json was unreadable, creating new one"))
+    settings = load_config(settings_path)
 
     hooks = settings.setdefault("hooks", {})
     rafter_bin = _hook_bin()
@@ -808,18 +764,14 @@ def _install_gemini_hooks(root: Path, quiet: bool = False) -> None:
         ("BeforeTool", "pretool", "run_shell_command|write_file|replace"),
         ("AfterTool", "posttool", ".*"),
     ):
-        entries = hooks.get(event) or []
-        entries = [
-            e for e in entries
-            if not any(f"hook {sub}" in str(h.get("command", "")) for h in (e.get("hooks") or []))
-        ]
+        entries = without_rafter_hooks(hooks.get(event), sub)
         entries.append({
             "matcher": matcher,
             "hooks": [{"type": "command", "command": f"{rafter_bin} hook {sub} --format gemini", "timeout": 5000}],
         })
         hooks[event] = entries
 
-    settings_path.write_text(json.dumps(settings, indent=2))
+    write_json(settings_path, settings, final_newline=False)
     _init_print(quiet, fmt.success(f"Installed hooks to {settings_path}"))
 
 
@@ -834,12 +786,7 @@ def _install_cursor_hooks(root: Path, quiet: bool = False) -> None:
     cursor_dir.mkdir(parents=True, exist_ok=True)
     hooks_path = cursor_dir / "hooks.json"
 
-    config: dict[str, Any] = {}
-    if hooks_path.exists():
-        try:
-            config = json.loads(hooks_path.read_text())
-        except (json.JSONDecodeError, ValueError):
-            _init_alert(quiet, fmt.warning("Existing Cursor hooks.json was unreadable, creating new one"))
+    config = load_config(hooks_path)
 
     config.setdefault("version", 1)
     config.setdefault("hooks", {})
@@ -849,17 +796,11 @@ def _install_cursor_hooks(root: Path, quiet: bool = False) -> None:
     rafter_bin = _hook_bin()
     for event, args in _CURSOR_HOOK_EVENTS:
         command = f"{rafter_bin} {args}"
-        entries = config["hooks"].get(event)
-        if not isinstance(entries, list):
-            entries = []
-        entries = [
-            e for e in entries
-            if not any(m in (e or {}).get("command", "") for m in ("hook pretool", "hook posttool"))
-        ]
+        entries = without_rafter_hooks(config["hooks"].get(event), "pretool", "posttool")
         entries.append({"command": command, "type": "command", "timeout": 5000})
         config["hooks"][event] = entries
 
-    hooks_path.write_text(json.dumps(config, indent=2) + "\n")
+    write_json(hooks_path, config)
     _init_print(quiet, fmt.success(f"Installed hooks to {hooks_path}"))
 
 
@@ -910,18 +851,13 @@ def _install_cursor_mcp(root: Path, quiet: bool = False) -> bool:
 
     cursor_dir.mkdir(parents=True, exist_ok=True)
 
-    config: dict[str, Any] = {}
-    if mcp_path.exists():
-        try:
-            config = json.loads(mcp_path.read_text())
-        except (json.JSONDecodeError, ValueError):
-            _init_alert(quiet, fmt.warning("Existing Cursor mcp.json was unreadable, creating new one"))
+    config = load_config(mcp_path)
 
     if "mcpServers" not in config:
         config["mcpServers"] = {}
     config["mcpServers"]["rafter"] = {**_RAFTER_MCP_ENTRY}
 
-    mcp_path.write_text(json.dumps(config, indent=2) + "\n")
+    write_json(mcp_path, config)
     _init_print(quiet, fmt.success(f"Installed Rafter MCP server to {mcp_path}"))
     return True
 
@@ -933,18 +869,13 @@ def _install_windsurf_mcp(root: Path, quiet: bool = False) -> bool:
 
     windsurf_dir.mkdir(parents=True, exist_ok=True)
 
-    config: dict[str, Any] = {}
-    if mcp_path.exists():
-        try:
-            config = json.loads(mcp_path.read_text())
-        except (json.JSONDecodeError, ValueError):
-            _init_alert(quiet, fmt.warning("Existing Windsurf mcp_config.json was unreadable, creating new one"))
+    config = load_config(mcp_path)
 
     if "mcpServers" not in config:
         config["mcpServers"] = {}
     config["mcpServers"]["rafter"] = {**_RAFTER_MCP_ENTRY}
 
-    mcp_path.write_text(json.dumps(config, indent=2) + "\n")
+    write_json(mcp_path, config)
     _init_print(quiet, fmt.success(f"Installed Rafter MCP server to {mcp_path}"))
     return True
 
@@ -990,12 +921,7 @@ def _install_continue_dev_mcp(root: Path, quiet: bool = False) -> bool:
 
     continue_dir.mkdir(parents=True, exist_ok=True)
 
-    config: dict[str, Any] = {}
-    if config_path.exists():
-        try:
-            config = json.loads(config_path.read_text())
-        except (json.JSONDecodeError, ValueError):
-            _init_alert(quiet, fmt.warning("Existing Continue.dev config.json was unreadable, creating new one"))
+    config = load_config(config_path, server_list=True)
 
     if "mcpServers" not in config:
         config["mcpServers"] = []
@@ -1011,18 +937,11 @@ def _install_continue_dev_mcp(root: Path, quiet: bool = False) -> bool:
     else:
         config["mcpServers"]["rafter"] = {**_RAFTER_MCP_ENTRY}
 
-    config_path.write_text(json.dumps(config, indent=2) + "\n")
+    write_json(config_path, config)
     _init_print(quiet, fmt.success(f"Installed Rafter MCP server to {config_path}"))
     return True
 
 
-_AIDER_LEGACY_MCP_BLOCK_RE = re.compile(
-    r"\n?#\s*Rafter security MCP server\s*\nmcp-server-command:\s*rafter\s+mcp\s+serve\s*\n?",
-)
-_AIDER_LEGACY_MCP_LINE_RE = re.compile(
-    r"^mcp-server-command:\s*rafter\s+mcp\s+serve\s*\n?",
-    flags=re.MULTILINE,
-)
 _AIDER_READ_ENTRY = "RAFTER.md"
 
 
@@ -1050,41 +969,7 @@ def _install_aider_read(root: Path, quiet: bool = False) -> bool:
     _inject_aider_note(rafter_md_path)
 
     # 2. Update .aider.conf.yml read: list.
-    raw = config_path.read_text() if config_path.exists() else ""
-
-    # 2a. Strip legacy mcp-server-command silent-no-op (rf-du2o migration).
-    raw = _AIDER_LEGACY_MCP_BLOCK_RE.sub("\n", raw)
-    raw = _AIDER_LEGACY_MCP_LINE_RE.sub("", raw)
-
-    parsed: dict[str, Any] = {}
-    if raw.strip():
-        try:
-            loaded = yaml.safe_load(raw)
-            if isinstance(loaded, dict):
-                parsed = loaded
-        except yaml.YAMLError:
-            # Unparseable YAML — append a read: section without rewriting.
-            if _AIDER_READ_ENTRY not in raw:
-                sep = "" if not raw or raw.endswith("\n") else "\n"
-                config_path.write_text(f"{raw}{sep}read:\n  - {_AIDER_READ_ENTRY}\n")
-            else:
-                config_path.write_text(raw)
-            _init_print(quiet, fmt.success(f"Installed Rafter read-only context to {config_path}"))
-            return True
-
-    # Normalize read: to a list of strings.
-    reads: list[str] = []
-    raw_read = parsed.get("read")
-    if isinstance(raw_read, list):
-        reads = [str(p) for p in raw_read]
-    elif isinstance(raw_read, str):
-        reads = [raw_read]
-
-    if _AIDER_READ_ENTRY not in reads:
-        reads.append(_AIDER_READ_ENTRY)
-    parsed["read"] = reads
-
-    config_path.write_text(yaml.safe_dump(parsed, sort_keys=False))
+    add_aider_read(config_path)
     _init_print(quiet, fmt.success(
         f"Installed Rafter read-only context to {rafter_md_path} + {config_path}"
     ))
@@ -1109,14 +994,7 @@ def _install_hermes_mcp(root: Path, quiet: bool = False) -> bool:
 
     hermes_dir.mkdir(parents=True, exist_ok=True)
 
-    config: dict[str, Any] = {}
-    if config_path.exists():
-        try:
-            loaded = yaml.safe_load(config_path.read_text())
-            if isinstance(loaded, dict):
-                config = loaded
-        except yaml.YAMLError:
-            _init_alert(quiet, fmt.warning("Existing Hermes config.yaml was not valid YAML, creating new one"))
+    config = load_config(config_path, "YAML")
 
     mcp_servers = config.get("mcp_servers")
     if not isinstance(mcp_servers, dict):
@@ -1124,7 +1002,7 @@ def _install_hermes_mcp(root: Path, quiet: bool = False) -> bool:
         config["mcp_servers"] = mcp_servers
     mcp_servers["rafter"] = {**_RAFTER_MCP_ENTRY}
 
-    config_path.write_text(yaml.safe_dump(config, sort_keys=False))
+    write_yaml(config_path, config)
     _init_print(quiet, fmt.success(f"Installed Rafter MCP server to {config_path}"))
     return True
 
@@ -1146,14 +1024,7 @@ def _install_opencode_mcp(root: Path, quiet: bool = False) -> bool:
 
     opencode_dir.mkdir(parents=True, exist_ok=True)
 
-    config: dict[str, Any] = {}
-    if config_path.exists():
-        try:
-            loaded = json.loads(config_path.read_text())
-            if isinstance(loaded, dict):
-                config = loaded
-        except (json.JSONDecodeError, ValueError):
-            _init_alert(quiet, fmt.warning("Existing OpenCode opencode.json was unreadable, creating new one"))
+    config = load_config(config_path)
 
     if "$schema" not in config:
         config["$schema"] = "https://opencode.ai/config.json"
@@ -1163,9 +1034,31 @@ def _install_opencode_mcp(root: Path, quiet: bool = False) -> bool:
         config["mcp"] = mcp
     mcp["rafter"] = {**_RAFTER_OPENCODE_MCP_ENTRY}
 
-    config_path.write_text(json.dumps(config, indent=2) + "\n")
+    write_json(config_path, config)
     _init_print(quiet, fmt.success(f"Installed Rafter MCP server to {config_path}"))
     return True
+
+
+#: The files this `agent init` run left alone, so what they hold is not installed.
+_left: list[str] = []
+
+
+def _note_left(e: BaseException) -> None:
+    named = re.match(r"Left (.+?) (?:unchanged|in place)", str(e)) if isinstance(e, LeftAlone) else None
+    if named and named[1] not in _left:
+        _left.append(named[1])
+
+
+def _config_step(quiet: bool, install, root: Path) -> bool:
+    """Run one step that adds to another tool's config file. A file that cannot
+    be read is left alone and reported; the other steps still run."""
+    try:
+        install(root, quiet=quiet)
+        return True
+    except LeftAlone as e:
+        _init_alert(quiet, fmt.error(str(e)))
+        _note_left(e)
+        return False
 
 
 @agent_app.command()
@@ -1297,6 +1190,8 @@ def _run_agent_init(
     marker blocks, hooks and MCP entries through one code path. `mode="update"`
     changes the header; `risk_level=None` leaves the configured level alone.
     """
+    set_quiet(quiet)
+    _left.clear()
     _init_print(quiet, fmt.header("Rafter Agent Update" if mode == "update" else "Rafter Agent Security Setup"))
     _init_print(quiet, fmt.divider())
     _init_print(quiet)
@@ -1459,7 +1354,7 @@ def _run_agent_init(
             print(f"Valid options: {', '.join(valid)}", file=sys.stderr)
             raise typer.Exit(code=1)
 
-        manager.set("agent.risk_level", risk_level)
+        manager.record("agent.risk_level", risk_level)
         _init_print(quiet, fmt.success(f"Set risk level: {risk_level}"))
 
     # Betterleaks check (opt-in via --with-betterleaks or --all)
@@ -1530,9 +1425,10 @@ def _run_agent_init(
             cleanup_legacy_openclaw(session)
             openclaw_ok = bool(artifacts)
             if openclaw_ok:
-                manager.set("agent.environments.openclaw.enabled", True)
+                manager.record("agent.environments.openclaw.enabled", True)
         except OSError as e:
             _init_alert(quiet, fmt.error(f"Failed to install Rafter Security skill to {openclaw_skill_path(root)}: {e}"))
+            _note_left(e)
 
     def _local_unsupported(label: str) -> None:
         _init_alert(quiet, fmt.warning(
@@ -1547,67 +1443,70 @@ def _run_agent_init(
         try:
             _install_claude_code_skills(root, quiet=quiet, session=session)
             _install_claude_code_subagents(root, quiet=quiet, session=session)
-            _install_claude_code_hooks(root, quiet=quiet)
+            hooks_ok = _config_step(quiet, _install_claude_code_hooks, root)
             if scope == "project":
                 components = manager.get("agent.components") or {}
                 if components.get("claude-code.mcp", {}).get("enabled") is False:
                     _init_print(quiet, fmt.info("Skipped .mcp.json (claude-code.mcp disabled; re-enable with 'rafter agent enable claude-code.mcp')"))
-                else:
-                    _install_claude_code_mcp(root, quiet=quiet)
+                elif _config_step(quiet, _install_claude_code_mcp, root):
                     from datetime import datetime, timezone
-                    components["claude-code.mcp"] = {
+                    manager.record(["agent", "components", "claude-code.mcp"], {
                         "enabled": True,
                         "updatedAt": datetime.now(timezone.utc).isoformat(),
-                    }
-                    manager.set("agent.components", components)
-            if scope == "user":
-                manager.set("agent.environments.claude_code.enabled", True)
-            claude_code_ok = True
+                    })
+            if hooks_ok and scope == "user":
+                manager.record("agent.environments.claude_code.enabled", True)
+            claude_code_ok = hooks_ok
         except Exception as e:
             _init_alert(quiet, fmt.error(f"Failed to install Claude Code integration: {e}"))
+            _note_left(e)
 
     # Install Codex CLI skills + hooks if opted in
     codex_ok = False
     if (has_codex or (local and want_codex)) and want_codex:
         try:
             ok, error = _install_codex_skills(root, quiet=quiet, session=session)
-            _install_codex_hooks(root, quiet=quiet)
-            codex_ok = ok
-            if ok and scope == "user":
-                manager.set("agent.environments.codex.enabled", True)
+            hooks_ok = _config_step(quiet, _install_codex_hooks, root)
+            codex_ok = ok and hooks_ok
+            if codex_ok and scope == "user":
+                manager.record("agent.environments.codex.enabled", True)
             elif not ok:
                 _init_alert(quiet, fmt.error(f"Failed to install Codex CLI skills: {error}"))
         except Exception as e:
             _init_alert(quiet, fmt.error(f"Failed to install Codex CLI integration: {e}"))
+            _note_left(e)
 
     # Install Gemini CLI MCP + skills if opted in
     gemini_ok = False
     if (has_gemini or (local and want_gemini)) and want_gemini:
         try:
-            gemini_ok = _install_gemini_mcp(root, quiet=quiet)
+            gemini_ok = _config_step(quiet, _install_gemini_mcp, root)
             skills_ok, skills_error = _install_gemini_skills(root, quiet=quiet, session=session)
             if not skills_ok:
                 _init_alert(quiet, fmt.error(f"Failed to install Gemini CLI skills: {skills_error}"))
             else:
                 _register_gemini_skills(root / ".agents" / "skills", quiet=quiet)
-            _install_gemini_hooks(root, quiet=quiet)
+            if gemini_ok:
+                gemini_ok = _config_step(quiet, _install_gemini_hooks, root)
             if gemini_ok and scope == "user":
-                manager.set("agent.environments.gemini.enabled", True)
+                manager.record("agent.environments.gemini.enabled", True)
         except Exception as e:
             _init_alert(quiet, fmt.error(f"Failed to install Gemini CLI integration: {e}"))
+            _note_left(e)
 
     # Install Cursor MCP + hooks + per-skill rules + sub-agent if opted in
     cursor_ok = False
     if (has_cursor or (local and want_cursor)) and want_cursor:
         try:
-            cursor_ok = _install_cursor_mcp(root, quiet=quiet)
-            _install_cursor_hooks(root, quiet=quiet)
+            mcp_ok = _config_step(quiet, _install_cursor_mcp, root)
+            cursor_ok = _config_step(quiet, _install_cursor_hooks, root) and mcp_ok
             _install_cursor_rules(root, quiet=quiet, session=session)
             _install_cursor_subagents(root, quiet=quiet, session=session)
             if cursor_ok and scope == "user":
-                manager.set("agent.environments.cursor.enabled", True)
+                manager.record("agent.environments.cursor.enabled", True)
         except Exception as e:
             _init_alert(quiet, fmt.error(f"Failed to install Cursor integration: {e}"))
+            _note_left(e)
 
     # Install Windsurf integration if opted in (rf-0vr3).
     # - User scope: MCP entry under ~/.codeium/windsurf/ + per-skill workspace
@@ -1620,15 +1519,16 @@ def _run_agent_init(
     if want_windsurf and (has_windsurf or local):
         try:
             if has_windsurf:
-                windsurf_ok = _install_windsurf_mcp(root, quiet=quiet)
+                windsurf_ok = _config_step(quiet, _install_windsurf_mcp, root)
                 if windsurf_ok:
-                    manager.set("agent.environments.windsurf.enabled", True)
+                    manager.record("agent.environments.windsurf.enabled", True)
             _install_windsurf_rules(root, quiet=quiet, session=session)
             if not has_windsurf:
                 # Project-scope success: rules + AGENTS.md (written below).
                 windsurf_ok = True
         except Exception as e:
             _init_alert(quiet, fmt.error(f"Failed to install Windsurf integration: {e}"))
+            _note_left(e)
 
     # Install Continue.dev integration if opted in (rf-acz0).
     # - User scope: per-skill rules (.continue/rules/) + MCP entry under
@@ -1638,14 +1538,15 @@ def _run_agent_init(
     if want_continue and (has_continue_dev or local):
         try:
             if has_continue_dev:
-                continue_ok = _install_continue_dev_mcp(root, quiet=quiet)
+                continue_ok = _config_step(quiet, _install_continue_dev_mcp, root)
                 if continue_ok:
-                    manager.set("agent.environments.continue_dev.enabled", True)
+                    manager.record("agent.environments.continue_dev.enabled", True)
             _install_continue_dev_rules(root, quiet=quiet, session=session)
             if not has_continue_dev:
                 continue_ok = True
         except Exception as e:
             _init_alert(quiet, fmt.error(f"Failed to install Continue.dev integration: {e}"))
+            _note_left(e)
 
     # Install Aider integration if opted in (rf-du2o).
     # Aider has no MCP and no hook surface — its only intercept is the
@@ -1654,11 +1555,12 @@ def _run_agent_init(
     aider_ok = False
     if want_aider and (has_aider or local):
         try:
-            aider_ok = _install_aider_read(root, quiet=quiet)
+            aider_ok = _config_step(quiet, _install_aider_read, root)
             if aider_ok and has_aider:
-                manager.set("agent.environments.aider.enabled", True)
+                manager.record("agent.environments.aider.enabled", True)
         except Exception as e:
             _init_alert(quiet, fmt.error(f"Failed to install Aider integration: {e}"))
+            _note_left(e)
 
     # Install Hermes integration if opted in (sable-gyw).
     # User scope only — Hermes reads ~/.hermes/config.yaml. MCP-only v0;
@@ -1666,11 +1568,12 @@ def _run_agent_init(
     hermes_ok = False
     if want_hermes and has_hermes:
         try:
-            hermes_ok = _install_hermes_mcp(root, quiet=quiet)
+            hermes_ok = _config_step(quiet, _install_hermes_mcp, root)
             if hermes_ok:
-                manager.set("agent.environments.hermes.enabled", True)
+                manager.record("agent.environments.hermes.enabled", True)
         except Exception as e:
             _init_alert(quiet, fmt.error(f"Failed to install Hermes integration: {e}"))
+            _note_left(e)
 
     # Install OpenCode integration if opted in (sable-l8e5).
     # User scope only — OpenCode reads a global config at
@@ -1679,11 +1582,12 @@ def _run_agent_init(
     opencode_ok = False
     if want_opencode and has_opencode:
         try:
-            opencode_ok = _install_opencode_mcp(root, quiet=quiet)
+            opencode_ok = _config_step(quiet, _install_opencode_mcp, root)
             if opencode_ok:
-                manager.set("agent.environments.opencode.enabled", True)
+                manager.record("agent.environments.opencode.enabled", True)
         except Exception as e:
             _init_alert(quiet, fmt.error(f"Failed to install OpenCode integration: {e}"))
+            _note_left(e)
 
     # Install global instruction files for platforms that support them
     _install_global_instructions(
@@ -1701,8 +1605,13 @@ def _run_agent_init(
     report_unchanged_summary(session)
     report_kept_summary(session, FORCE_HINT, "rafter agent update --local" if local else "rafter agent update")
 
+    if manager.wrong_shape:
+        _left.append(str(get_config_path()))
     _init_print(quiet)
-    _init_print(quiet, fmt.success("Agent security initialized!"))
+    if manager.unrecorded:
+        _init_alert(quiet, fmt.warning(f"Agent security initialized WITH WARNINGS — not everything could be recorded in {get_config_path()} (see above)."))
+    elif not _left:
+        _init_print(quiet, fmt.success("Agent security initialized!"))
     _init_print(quiet)
 
     any_integration = openclaw_ok or claude_code_ok or codex_ok or gemini_ok or cursor_ok or windsurf_ok or continue_ok or aider_ok or hermes_ok or opencode_ok
@@ -1765,6 +1674,9 @@ def _run_agent_init(
     _init_print(quiet, "  - Run: rafter secrets . (test secret scanning)")
     _init_print(quiet, "  - Configure: rafter agent config show")
     _init_print(quiet)
+    if _left:
+        _init_alert(quiet, fmt.warning(f"Not installed, because these files were left as they are: {', '.join(_left)}"))
+        raise typer.Exit(code=1)
 
 
 # ── scan ─────────────────────────────────────────────────────────────
@@ -1830,6 +1742,63 @@ class EngineReport:
     used: str               # the engine whose findings are in this result
     degraded: bool          # betterleaks was wanted but did not contribute
     reason: str | None = None
+    # What scan.exclude_paths holds and hid, and the files the rules came from.
+    excluded: list = field(default_factory=list)
+    exclude_paths: list[str] = field(default_factory=list)
+    exclude_paths_file: str | None = None  # None when the global config sets them
+    ignore_file: str | None = None
+    # A directory was walked; with the patterns engine alone, excluded paths were not opened.
+    walked: bool = False
+    # A shallow clone: the commits of the range whose changes were not scanned.
+    history_cut_off: list[str] | None = None
+    # Commits of the range left out as already on a remote's default branch.
+    on_default_branch: dict | None = None
+
+    def with_exclusions(self, scan_cfg) -> "EngineReport":
+        if scan_cfg is not None:
+            self.exclude_paths = list(scan_cfg.exclude_paths or [])
+            self.exclude_paths_file = scan_cfg.exclude_paths_file
+            self.ignore_file = scan_cfg.ignore_file
+        return self
+
+
+_EXCLUDE_PATHS = "scan.exclude_paths"
+_BASELINE = "baseline"
+
+
+def _hidden_by_source(suppressed: list, suppressions: list, report: EngineReport | None) -> list[dict]:
+    """For every source that hid something: how many findings, its file, and that file's state in git."""
+    from ..core.rule_files import rule_file_state
+
+    counts: dict[str, int] = {}
+    for s in suppressed:
+        counts[s.source] = counts.get(s.source, 0) + 1
+    out = []
+    for source, count in counts.items():
+        if source == _BASELINE:
+            # Never committed, so nobody else can see what it hides.
+            out.append({"source": source, "count": count, "file": str(_BASELINE_PATH), "state": "outside the repository"})
+            continue
+        if source == _EXCLUDE_PATHS:
+            file = report.exclude_paths_file if report else None
+        elif source == ".rafterignore":
+            base = next((s.base_dir for s in suppressions if s.source == source), None)
+            file = os.path.join(base, source) if base else None
+        else:
+            file = report.ignore_file if report else None
+        out.append({"source": source, "count": count, "file": file, "state": rule_file_state(file) if file else None})
+    return out
+
+
+def _uncounted_exclusion(report: EngineReport | None, hidden: list[dict]) -> dict | None:
+    """The ``scan.exclude_paths`` file when it is not committed and what it hides could not be counted."""
+    from ..core.rule_files import rule_file_state
+
+    file = report.exclude_paths_file if report else None
+    if not file or not report.walked or report.used != "patterns" or any(h["source"] == _EXCLUDE_PATHS for h in hidden):
+        return None
+    state = rule_file_state(file)
+    return {"source": _EXCLUDE_PATHS, "file": file, "state": state} if state else None
 
 
 def _build_engine_report(requested: str, resolved: str, select_reason: str | None = None) -> EngineReport:
@@ -2010,20 +1979,19 @@ def _run_git_added_line_scan(
     driver would replace the patch the scan reads (and run a command), so
     neither runs.
     """
-    from ..utils.git_diff import parse_unified_diff_added_lines
+    from ..utils.git_diff import DIFF_PREFIXES, decode_patch, parse_unified_diff_added_lines
     from ..scanners.git_diff_scan import scan_added_diff_lines
 
-    report = _diff_mode_report(engine_pref)
+    report = _diff_mode_report(engine_pref).with_exclusions(scan_cfg)
 
     try:
-        patch = subprocess.run(
-            ["git", "-c", "core.fsmonitor=false", "diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv",
+        patch = decode_patch(subprocess.run(
+            ["git", "-c", "core.fsmonitor=false", "-c", "core.quotePath=false", "diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--text", *DIFF_PREFIXES,
              *diff_args],
             capture_output=True,
-            text=True,
             check=True,
             cwd=git_cwd,
-        ).stdout
+        ).stdout, "replace")
     except subprocess.CalledProcessError:
         print(not_repo_message, file=sys.stderr)
         raise typer.Exit(code=2)
@@ -2042,13 +2010,14 @@ def _run_git_added_line_scan(
         raise typer.Exit(code=0)
 
     try:
-        repo_root = subprocess.run(
-            ["git", "rev-parse", "--show-toplevel"],
-            capture_output=True,
-            text=True,
-            check=True,
-            cwd=git_cwd,
-        ).stdout.strip()
+        def rev_parse(arg: str) -> str:
+            return subprocess.run(
+                ["git", "rev-parse", arg], capture_output=True, text=True, encoding=sys.getfilesystemencoding(), errors="surrogateescape", check=True, cwd=git_cwd,
+            ).stdout.strip()
+
+        # A bare repository has commits to scan but no top level.
+        bare = rev_parse("--is-bare-repository") == "true"
+        repo_root = str(git_cwd or os.getcwd()) if bare else rev_parse("--show-toplevel")
     except subprocess.CalledProcessError:
         print(not_repo_message, file=sys.stderr)
         raise typer.Exit(code=2)
@@ -2062,10 +2031,110 @@ def _run_git_added_line_scan(
 
     all_results = scan_added_diff_lines(added, repo_root, custom_patterns)
     exclude = scan_cfg.exclude_paths if scan_cfg else None
-    all_results = _apply_exclude_paths(all_results, exclude, repo_root)
-    filtered = _apply_baseline(all_results, baseline_entries)
+    all_results = _apply_exclude_paths(all_results, exclude, repo_root, report.excluded)
+    filtered = _apply_baseline(all_results, baseline_entries, report.excluded)
     _output_scan_results(
         filtered, json_output, quiet, context_label, format=format, suppressions=suppressions, report=report, out=out
+    )
+
+
+_FETCH_ALL = "Fetch the full history (actions/checkout: fetch-depth: 0) to scan every commit."
+
+
+def _shallow_hint(git_cwd: str | None) -> str:
+    """Why a ref may not resolve here, when the clone is shallow."""
+    try:
+        r = subprocess.run(["git", "rev-parse", "--is-shallow-repository"], capture_output=True, text=True, encoding="utf-8", errors="replace", cwd=git_cwd)
+    except OSError:
+        return ""
+    return f". This is a shallow clone. {_FETCH_ALL}" if r.stdout.strip() == "true" else ""
+
+
+def _run_git_range_scan(
+    range_: str,
+    excludes: list[str] | None,
+    git_cwd: str | None,
+    custom_patterns,
+    scan_cfg,
+    baseline_entries: list,
+    suppressions,
+    *,
+    json_output: bool,
+    quiet: bool,
+    format: str,
+    engine_pref: str = "auto",
+    out: str | None = None,
+) -> None:
+    """Scan what the commits of a range carry: the lines each one adds, their
+    messages, and the message of an annotated tag at the end. Patterns engine;
+    git line scope is incompatible with betterleaks' whole-file ``dir`` scan.
+    """
+    from ..scanners.git_range_scan import BadRange, CutOffRange, NewRefRange, parse_range, scan_git_range
+
+    # git would parse a leading "-" as one of its own options, not a revision range.
+    for value in [range_, *(excludes or [])]:
+        if value.startswith("-"):
+            print(f'Error: invalid range "{value}" (a git range cannot start with "-")', file=sys.stderr)
+            raise typer.Exit(code=2)
+    report = _diff_mode_report(engine_pref).with_exclusions(scan_cfg)
+    context = f"commits in {range_}"
+    try:
+        def rev_parse(arg: str) -> str:
+            return subprocess.run(
+                ["git", "rev-parse", arg], capture_output=True, text=True, encoding=sys.getfilesystemencoding(), errors="surrogateescape", check=True, cwd=git_cwd,
+            ).stdout.strip()
+
+        # A bare repository has commits to scan but no top level.
+        bare = rev_parse("--is-bare-repository") == "true"
+        repo_root = str(git_cwd or os.getcwd()) if bare else rev_parse("--show-toplevel")
+        found = scan_git_range(repo_root, git_cwd, parse_range(git_cwd, range_, excludes), custom_patterns)
+    except NewRefRange:
+        print(
+            "Error: the start of the range is all zeros, which is what a new branch or tag has before it. "
+            "Use --range origin/<default>..HEAD, with your default branch for <default>.",
+            file=sys.stderr,
+        )
+        raise typer.Exit(code=2)
+    except CutOffRange as exc:
+        print(f"Error: shallow clone: {exc}. {_FETCH_ALL}", file=sys.stderr)
+        raise typer.Exit(code=2)
+    except (BadRange, subprocess.CalledProcessError):
+        print("Error: Not in a git repository or invalid ref" + _shallow_hint(git_cwd), file=sys.stderr)
+        raise typer.Exit(code=2)
+    except (OSError, RuntimeError) as exc:
+        print(f"Error: secret scan could not run ({exc}); no scan was performed", file=sys.stderr)
+        raise typer.Exit(code=2)
+
+    if found.on_default:
+        count, refs = found.on_default
+        report.on_default_branch = {"commits": count, "refs": refs}
+        if not quiet:
+            print(f"{count} commit(s) already on {', '.join(refs)} left out", file=sys.stderr)
+    if not quiet:
+        if found.commits == 0 and found.added_lines == 0:
+            rprint(fmt.success(f"No commits in {range_}"), file=sys.stderr)
+        else:
+            print(
+                f"Scanning {found.added_lines} added line(s) and {found.commits} commit message(s) ({context})...",
+                file=sys.stderr,
+            )
+    if found.cut_off:
+        # Under --quiet too: without this a result here reads as exact.
+        not_scanned, compared_ends = found.cut_off
+        report.history_cut_off = not_scanned
+        left_out = ""
+        if not_scanned:
+            ends = ", only what differs between the two ends" if compared_ends else ""
+            left_out = f"The changes of {len(not_scanned)} commit(s) were not scanned one by one{ends}. "
+        print_stderr(fmt.warning(
+            f"Shallow clone: history is cut off, so this scan of {range_} is not exact. {left_out}"
+            f"Commits older than the range may count as part of it. {_FETCH_ALL}"
+        ), soft_wrap=True)
+    exclude = scan_cfg.exclude_paths if scan_cfg else None
+    files = _apply_exclude_paths(found.files, exclude, repo_root, report.excluded)
+    results = _apply_baseline([*files, *found.messages], baseline_entries, report.excluded)
+    _output_scan_results(
+        results, json_output, quiet, context, format=format, suppressions=suppressions, report=report, out=out
     )
 
 
@@ -2105,6 +2174,7 @@ def _apply_exclude_paths(
     results: list[ScanResult],
     exclude_paths: list[str] | None,
     scan_root: str,
+    hidden: list | None = None,
 ) -> list[ScanResult]:
     """Strip findings whose path matches any ``scan.exclude_paths`` entry.
 
@@ -2113,7 +2183,12 @@ def _apply_exclude_paths(
     rationale — both engines previously bypassed the policy on the
     happy-path, and the existing walker-level filter only matched
     directory NAMES, missing every multi-segment path users wrote.
+
+    What it hides is added to ``hidden``, so an empty result never looks clean
+    without saying why (sable-z5vd).
     """
+    from ..core.custom_patterns import SuppressedFinding
+
     if not exclude_paths:
         return results
     root = os.path.abspath(scan_root).replace("\\", "/")
@@ -2128,6 +2203,11 @@ def _apply_exclude_paths(
             rel = abs_p
         if not any(_path_matches_exclude_pattern(rel, pat) for pat in exclude_paths):
             kept.append(r)
+        elif hidden is not None:
+            hidden.extend(
+                SuppressedFinding(r.file, m.line, m.column, m.pattern.name, m.pattern.severity, None, _EXCLUDE_PATHS)
+                for m in r.matches
+            )
     return kept
 
 
@@ -2196,7 +2276,7 @@ def _scan_directory(
     else:
         results = run_patterns()
     # sable-yz0 — post-filter chokepoint. See _apply_exclude_paths docstring.
-    return _apply_exclude_paths(results, exclude, dir_path)
+    return _apply_exclude_paths(results, exclude, dir_path, report.excluded if report else None)
 
 
 def _write_json_output(text: str, out_path: str | None, quiet: bool) -> bool:
@@ -2238,6 +2318,24 @@ def _output_scan_results(
         print_stderr(fmt.warning(f"Could not read {len(read_errors)} file(s); results may be incomplete."))
 
     kept_results, suppressed = apply_suppressions(scan_results, suppressions)
+    suppressed = [*suppressed, *(report.excluded if report else [])]
+    hidden = _hidden_by_source(suppressed, suppressions, report)
+    # On stderr in every format, and under --quiet too: the git hooks use it, and
+    # a rule nobody else can see is hiding something.
+    for h in hidden:
+        if h["state"]:
+            name = os.path.basename(h["file"])
+            where = name if h["source"] == name else f"{h['source']} in {name}"
+            print_stderr(fmt.warning(f"{where} hides {h['count']} finding(s), and the file is {h['state']}"))
+    # The patterns engine does not open excluded directories, so a directory scan
+    # with it alone cannot tell whether an uncommitted entry hides something.
+    not_scanned = report.exclude_paths if report and report.walked and report.used == "patterns" else []
+    uncounted = _uncounted_exclusion(report, hidden)
+    if uncounted:
+        print_stderr(fmt.warning(
+            f"{_EXCLUDE_PATHS} in {os.path.basename(uncounted['file'])} leaves out paths that were not scanned, "
+            f"and the file is {uncounted['state']}"
+        ))
 
     # Exit code: findings dominate (1); otherwise an unreadable file is a scan
     # that could not complete cleanly (2); a clean, complete scan is 0.
@@ -2267,7 +2365,8 @@ def _output_scan_results(
                 {"pattern": {"name": m.pattern.name, "severity": m.pattern.severity, "description": m.pattern.description or ""},
                  "line": m.line, "column": m.column, "redacted": m.redacted,
                  # sable-j85 — present only for auto-mode (both-engine) scans.
-                 **({"engines": m.engines} if m.engines else {})}
+                 **({"engines": m.engines} if m.engines else {}),
+                 **({"commit": m.commit} if m.commit else {})}
                 for m in r.matches
             ]}
             for r in kept_results
@@ -2294,6 +2393,19 @@ def _output_scan_results(
         if suppressed:
             from dataclasses import asdict
             payload["_suppressed"] = [asdict(s) for s in suppressed]
+        uncommitted = [{k: h[k] for k in ("source", "file", "state")} for h in hidden if h["state"]]
+        if uncounted:
+            uncommitted.append(uncounted)
+        if uncommitted:
+            payload["_uncommitted_rules"] = uncommitted
+        if report is not None and report.exclude_paths:
+            payload["_exclude_paths"] = report.exclude_paths
+        if not_scanned:
+            payload["_not_scanned"] = not_scanned
+        if report is not None and report.history_cut_off is not None:
+            payload["_history_cut_off"] = report.history_cut_off
+        if report is not None and report.on_default_branch is not None:
+            payload["_on_default_branch"] = report.on_default_branch
         # Files that could not be read (sable-ilbx) — a reader can tell an empty
         # `results` from an incomplete scan.
         if read_errors:
@@ -2305,8 +2417,25 @@ def _output_scan_results(
             raise typer.Exit(code=scan_exit_code)
         return
 
-    if suppressed and not quiet:
-        print(f"({len(suppressed)} finding(s) hidden by .rafter.yml)", file=sys.stderr)
+    # Under --quiet too: a result with something hidden is not a plain all-clear.
+    for h in hidden:
+        where = h["source"]
+        if where == _EXCLUDE_PATHS:
+            where += f" in {os.path.basename(h['file']) if h['file'] else 'the global config'}"
+        print(f"({h['count']} finding(s) hidden by {where})", file=sys.stderr)
+    if not_scanned:
+        shown = ", ".join(not_scanned[:5])
+        more = f" and {len(not_scanned) - 5} more" if len(not_scanned) > 5 else ""
+        print(f"(not scanned, because {_EXCLUDE_PATHS} lists them: {shown}{more})", file=sys.stderr)
+    caveats = [f"{len(suppressed)} hidden by exclusions"] if suppressed else []
+    if not_scanned:
+        caveats.append("excluded paths not scanned")
+    if report and report.history_cut_off is not None:
+        caveats.append("shallow clone: history cut off")
+    if report and report.on_default_branch:
+        left = report.on_default_branch
+        caveats.append(f"{left['commits']} commit(s) on {', '.join(left['refs'])} left out")
+    caveat = f" ({', '.join(caveats)})" if caveats else ""
 
     if not kept_results:
         if read_errors:
@@ -2317,14 +2446,16 @@ def _output_scan_results(
                     rprint(f"  {re['file']} ({re['error']})")
                 rprint()
         elif not quiet:
-            msg = f"No secrets detected in {context}" if context else "No secrets detected"
-            rprint(f"\n{fmt.success(msg)}")
+            msg = f"No secrets detected{f' in {context}' if context else ''}{caveat}"
+            # One line, as in Node, also when stdout is no terminal and Rich would wrap.
+            get_console().print(f"\n{fmt.success(msg)}", soft_wrap=True)
             rprint("This covers secrets only — it is not a code security review.\n")
         if exit_on_findings:
             raise typer.Exit(code=scan_exit_code)
         return
 
-    rprint(f"\n{fmt.warning(f'Found secrets in {len(kept_results)} file(s):')}\n")
+    places = "place(s)" if any(r.not_a_file for r in kept_results) else "file(s)"
+    rprint(f"\n{fmt.warning(f'Found secrets in {len(kept_results)} {places}:')}\n")
 
     total = 0
     for r in kept_results:
@@ -2332,13 +2463,15 @@ def _output_scan_results(
         for m in r.matches:
             total += 1
             loc = f"Line {m.line}" if m.line else "Unknown location"
+            if m.commit and not r.not_a_file:
+                loc += f" (added by commit {m.commit[:12]})"
             rprint(f"  {fmt.severity(m.pattern.severity)} {m.pattern.name}")
             rprint(f"     Location: {loc}")
             rprint(f"     Pattern: {m.pattern.description or m.pattern.regex}")
             rprint(f"     Redacted: {m.redacted}")
             rprint()
 
-    rprint(f"\n{fmt.warning(f'Total: {total} secret(s) detected in {len(kept_results)} file(s)')}\n")
+    rprint(f"\n{fmt.warning(f'Total: {total} secret(s) detected in {len(kept_results)} {places}')}\n")
 
     if read_errors and not quiet:
         rprint(f"{fmt.warning(f'{len(read_errors)} file(s) could not be read:')}")
@@ -2512,14 +2645,19 @@ def _output_sarif(
                 }
             level = "error" if m.pattern.severity in ("critical", "high") else "warning"
             location: dict[str, Any] = {
-                "artifactLocation": {"uri": r.file.replace("\\", "/"), "uriBaseId": "%SRCROOT%"},
+                # Code scanning needs a URI, so a message gets one made from its name.
+                "artifactLocation": {
+                    "uri": re.sub(r"[^\w.-]+", "-", r.file, flags=re.ASCII) if r.not_a_file else r.file.replace("\\", "/"),
+                    "uriBaseId": "%SRCROOT%",
+                },
             }
             if m.line:
                 location["region"] = {"startLine": m.line, "startColumn": m.column or 1}
             sarif_results.append({
                 "ruleId": rule_id,
                 "level": level,
-                "message": {"text": f"{m.pattern.name} detected"},
+                "message": {"text": f"{m.pattern.name} detected" + (
+                    f" in {r.file}" if r.not_a_file else f" (added by commit {m.commit[:12]})" if m.commit else "")},
                 "locations": [{"physicalLocation": location}],
             })
     sarif = {
@@ -2552,7 +2690,8 @@ def scan(
     format: str = typer.Option("text", "--format", help="Output format: text, json, sarif"),
     staged: bool = typer.Option(False, "--staged", help="Scan only git staged files"),
     diff: str = typer.Option(None, "--diff", help="Scan files changed since a git ref"),
-    range_: str = typer.Option(None, "--range", help="Scan only files changed in a git commit range, e.g. main..HEAD"),
+    range_: str = typer.Option(None, "--range", help="Scan what the commits of a git range add, and their messages, e.g. main..HEAD"),
+    range_exclude: list[str] = typer.Option(None, "--range-exclude", help="With --range: leave out commits reachable from a revision or refs/ prefix (repeatable)"),
     engine: str = typer.Option("auto", "--engine", help="betterleaks or patterns"),
     baseline: bool = typer.Option(False, "--baseline", help="Filter findings present in the saved baseline"),
     watch: bool = typer.Option(False, "--watch", help="Watch for file changes and re-scan on change"),
@@ -2587,6 +2726,10 @@ def scan(
     resolved_scan_path = os.path.abspath(path)
     git_cwd = resolved_scan_path if os.path.isdir(resolved_scan_path) else None
 
+    if range_exclude and not range_:
+        print("Error: --range-exclude needs --range", file=sys.stderr)
+        raise typer.Exit(code=2)
+
     # --diff
     if diff:
         _reject_option_like_ref(diff)
@@ -2606,19 +2749,16 @@ def scan(
         )
         return
 
-    # --range (a commit range a..b; reuses the diff plumbing so a user can scope
-    # the scan to the changed files on a huge repo)
+    # --range (what the commits of a range a..b carry)
     if range_:
-        _reject_option_like_ref(range_)
-        _run_git_added_line_scan(
-            ["--diff-filter=ACMRT", range_],
+        _run_git_range_scan(
+            range_,
+            range_exclude,
             git_cwd,
             custom_patterns,
             scan_cfg,
             baseline_entries,
             suppressions,
-            f"files changed in {range_}",
-            f"No files changed in {range_}",
             json_output=json_output,
             quiet=quiet,
             format=format,
@@ -2658,11 +2798,12 @@ def scan(
 
     scan_start = time.monotonic()
     eng, select_reason = _select_engine(engine, quiet, auto_update_enabled)
-    report = _build_engine_report(engine, eng, select_reason)
+    report = _build_engine_report(engine, eng, select_reason).with_exclusions(scan_cfg)
 
     if os.path.isdir(resolved_path):
         if not quiet:
             print(f"Scanning directory: {resolved_path} ({_engine_label(eng)})", file=sys.stderr)
+        report.walked = not history
         results = _scan_directory(resolved_path, eng, scan_cfg, history=history, respect_gitignore=gitignore, report=report)
     else:
         if not quiet:
@@ -2670,7 +2811,7 @@ def scan(
         results = _scan_file(resolved_path, eng, custom_patterns, report=report)
 
     count_scan(report, time.monotonic() - scan_start)
-    filtered = _apply_baseline(results, baseline_entries)
+    filtered = _apply_baseline(results, baseline_entries, report.excluded)
     _output_scan_results(filtered, json_output, quiet, format=format, suppressions=suppressions, report=report)
 
 
@@ -2935,29 +3076,28 @@ def exec_cmd(
     if not skip_scan and command.strip().startswith(("git commit", "git push")):
         try:
             rev = subprocess.run(
-                ["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True,
+                ["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True, encoding=sys.getfilesystemencoding(), errors="surrogateescape",
             )
         except FileNotFoundError:
             rev = None
         # Outside a git repo there is nothing staged to scan.
         if rev is not None and rev.returncode == 0:
-            from ..utils.git_diff import parse_unified_diff_added_lines
+            from ..utils.git_diff import DIFF_PREFIXES, decode_patch, parse_unified_diff_added_lines
             from ..scanners.git_diff_scan import scan_added_diff_lines
 
-            # surrogateescape: a non-UTF-8 diff is still scanned, not a crash.
             diff = subprocess.run(
-                ["git", "-c", "core.fsmonitor=false", "diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv",
+                ["git", "-c", "core.fsmonitor=false", "-c", "core.quotePath=false", "diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--text", *DIFF_PREFIXES,
                  "--cached", "--diff-filter=ACMRT"],
-                capture_output=True, text=True, encoding="utf-8", errors="surrogateescape",
+                capture_output=True,
             )
             if diff.returncode != 0:
                 # A scan that could not run is a scan error (exit 2), never a pass.
-                detail = diff.stderr.strip() or f"git diff exited {diff.returncode}"
+                detail = decode_patch(diff.stderr, "replace").strip() or f"git diff exited {diff.returncode}"
                 print(f"Error: secret scan could not run ({detail}); command blocked", file=sys.stderr)
                 interceptor.log_evaluation(evaluation, "blocked")
                 raise typer.Exit(code=2)
             if diff.stdout.strip():
-                added = parse_unified_diff_added_lines(diff.stdout)
+                added = parse_unified_diff_added_lines(decode_patch(diff.stdout))
                 results = scan_added_diff_lines(added, rev.stdout.strip())
                 total = sum(len(r.matches) for r in results)
                 if results:
@@ -3029,47 +3169,208 @@ def install_hook(
 ):
     """Install git hook to scan for secrets."""
     hook_name = "pre-push" if push else "pre-commit"
-    if global_:
-        _install_global_hook(hook_name, quiet=quiet)
-    else:
-        _install_local_hook(hook_name, quiet=quiet)
-
-
-def _install_local_hook(hook_name: str = "pre-commit", quiet: bool = False) -> None:
-    """Install hook for the current repository."""
+    set_quiet(quiet)
     try:
-        git_dir = subprocess.run(
-            ["git", "rev-parse", "--git-dir"],
-            capture_output=True, text=True, check=True,
-        ).stdout.strip()
-    except subprocess.CalledProcessError:
-        rprint(fmt.error("Not in a git repository"), file=sys.stderr)
-        print("   Run this command from inside a git repository", file=sys.stderr)
+        if global_:
+            _install_global_hook(hook_name, quiet=quiet)
+        else:
+            _install_local_hook(hook_name, quiet=quiet)
+    except LeftAlone as e:
+        print_formatted(fmt.error(str(e)), file=sys.stderr)
         raise typer.Exit(code=1)
 
-    hooks_dir = Path(git_dir).resolve() / "hooks"
-    hook_path = hooks_dir / hook_name
 
-    hooks_dir.mkdir(parents=True, exist_ok=True)
+def _shell_quote(p: str, plat: str | None = None) -> str:
+    """Single-quoted for the hook's bash, with forward slashes on Windows (Git Bash reads ``C:/...``)."""
+    # A line of the hook cannot hold a newline; without the path, the hook uses PATH.
+    if not p or re.search(r"[\r\n]", p):
+        return ""
+    value = p.replace("\\", "/") if (plat or sys.platform) == "win32" else p
+    return "'" + value.replace("'", "'\\''") + "'"
 
-    if hook_path.exists():
-        existing = hook_path.read_text(encoding="utf-8")
-        marker = f"Rafter Security Pre-{'Push' if hook_name == 'pre-push' else 'Commit'} Hook"
-        if marker in existing:
-            if not quiet:
-                rprint(fmt.success(f"Rafter {hook_name} hook already installed"))
-            return
+
+def _stored_paths() -> dict[str, str]:
+    """How the hook starts this rafter without PATH.
+
+    git runs hooks from editors, GUIs and cron with a short PATH. The console
+    script is run with this interpreter, never ``-m rafter_cli``: that would
+    import from the repository being committed to. On Windows the script is an
+    .exe and runs by itself.
+    """
+    import sysconfig
+
+    name = "rafter.exe" if sys.platform == "win32" else "rafter"
+    candidates = [Path(sys.executable).parent / name, Path(sysconfig.get_path("scripts")) / name]
+    if Path(sys.argv[0]).name == name:
+        candidates.insert(0, Path(os.path.abspath(sys.argv[0])))
+    entry = next((str(c) for c in candidates if c.is_file()), "")
+    if not entry:
+        return {"RAFTER_RUNTIME": "", "RAFTER_RUNTIME_2": "", "RAFTER_ENTRY": ""}
+    if sys.platform == "win32":
+        return {"RAFTER_RUNTIME": entry, "RAFTER_RUNTIME_2": "", "RAFTER_ENTRY": ""}
+    return {"RAFTER_RUNTIME": sys.executable, "RAFTER_RUNTIME_2": "", "RAFTER_ENTRY": entry}
+
+
+_STORED_PATH = re.compile(r"^(RAFTER_RUNTIME|RAFTER_RUNTIME_2|RAFTER_ENTRY)=.*$", re.MULTILINE)
+
+
+def _untrusted_stored_paths(
+    paths: dict[str, str], plat: str | None = None, uid: int | None = None,
+) -> list[tuple[str, str]]:
+    """The stored paths the installed hook will refuse to run, and why. A hook
+    runs a stored file only when you or root own it and nobody else can change
+    it (trusted() in the hook templates), so it needs one usable runtime and the
+    entry. A missing file is left to the hook, which reports it when it runs."""
+    if (plat or sys.platform) == "win32" or not hasattr(os, "getuid"):
+        return []
+    me = os.getuid() if uid is None else uid
+
+    def why(file: str) -> str | None:
+        try:
+            link, target = os.lstat(file), os.stat(file)
+        except OSError:
+            return None
+        if link.st_uid not in (0, me) or target.st_uid not in (0, me):
+            return "it is not yours or root's"
+        return "others can change it" if target.st_mode & 0o002 else None
+
+    runtimes = [(f, why(f)) for f in (paths["RAFTER_RUNTIME"], paths["RAFTER_RUNTIME_2"]) if f]
+    refused = runtimes if all(r for _, r in runtimes) else []
+    entry = why(paths["RAFTER_ENTRY"]) if paths["RAFTER_ENTRY"] else None
+    out = [(f, r) for f, r in refused if r]
+    return out + ([(paths["RAFTER_ENTRY"], entry)] if entry else [])
+
+
+def _warn_if_runtime_untrusted(hook_name: str, paths: dict[str, str]) -> None:
+    """Say now, not at the first unscanned commit, when the hook will not run the stored rafter."""
+    for file, reason in _untrusted_stored_paths(paths):
+        rprint(
+            fmt.warning(
+                f"When rafter is not on PATH, the {hook_name} hook will not run {file}, "
+                f"because {reason}, and lets the change through unscanned"
+            ),
+            file=sys.stderr,
+        )
+        fix = f"chmod o-w {_shell_quote(file)}" if reason == "others can change it" else "install rafter with a Python that you or root own"
+        print(f"   Fix: {fix}", file=sys.stderr)
+
+
+def _render_hook(template: str, paths: dict[str, str], plat: str | None = None) -> str:
+    return _STORED_PATH.sub(lambda m: f"{m[1]}={_shell_quote(paths[m[1]], plat)}", template)
+
+
+def _write_hook(hook_path: Path, content: str) -> None:
+    # Bytes, so Windows does not write CRLF: bash cannot run "#!/bin/bash\r".
+    write_user_file(hook_path, content)
+    hook_path.chmod(hook_path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+
+
+def _is_unmodified_hook(existing: str, template: str, hook_name: str) -> bool:
+    """Is this one of our hooks with nothing changed but the stored paths?"""
+    from .install_files import is_shipped
+
+    blank = _STORED_PATH.sub(r"\1=", existing.replace("\r\n", "\n"))
+    return blank == template or is_shipped(f"{hook_name}-hook.sh", blank.encode("utf-8"))
+
+
+def _git_path(*args: str) -> Path:
+    out = subprocess.run(["git", "rev-parse", *args], capture_output=True, text=True, encoding=sys.getfilesystemencoding(), errors="surrogateescape", check=True).stdout
+    return Path(os.path.abspath(out.strip()))
+
+
+def _warn_if_hooks_path_elsewhere(hooks_dir: Path, hook_name: str) -> None:
+    """core.hooksPath (husky sets it, and ``install-hook --global``) makes git ignore .git/hooks."""
+    try:
+        active = _git_path("--git-path", "hooks")
+    except subprocess.CalledProcessError:
+        return
+    if active.resolve() == hooks_dir.resolve():
+        return
+    if active.resolve() == (Path.home() / ".rafter" / "git-hooks").resolve() and (active / hook_name).exists():
+        return
+    where = f".husky/{hook_name}" if ".husky" in active.parts else active / hook_name
+    # Runs the hook just installed, so it works without rafter on PATH, and does
+    # nothing for people who share the file but have not installed the hook.
+    command = f'h="$(git rev-parse --git-common-dir)/hooks/{hook_name}"; [ ! -x "$h" ] || "$h" "$@"'
+    print_formatted(
+        fmt.warning(f"git runs this repository's hooks from {active} (core.hooksPath), so this hook will not run"),
+        file=sys.stderr,
+    )
+    print(f"   Add this line to {where}: {command}", file=sys.stderr)
+
+
+def _place_hook(hook_path: Path, hook_name: str, paths: dict[str, str], quiet: bool) -> bool:
+    """Put rafter's hook at ``hook_path``. False when a rafter hook was there:
+    one nobody edited is brought up to date, an edited one is kept and said."""
+    template = _get_hook_template(hook_name)
+    hook_content = _render_hook(template, paths)
+
+    if not hook_path.exists():
+        _write_hook(hook_path, hook_content)
+        return True
+
+    existing = hook_path.read_bytes().decode("utf-8", errors="replace")
+    marker = f"Rafter Security Pre-{'Push' if hook_name == 'pre-push' else 'Commit'} Hook"
+    if marker not in existing:
         import time
         backup_path = hook_path.with_name(f"{hook_name}.backup-{int(time.time() * 1000)}")
         hook_path.rename(backup_path)
         if not quiet:
             rprint(fmt.info(f"Backed up existing hook to: {backup_path.name}"))
+        try:
+            _write_hook(hook_path, hook_content)
+        except (LeftAlone, OSError):
+            backup_path.rename(hook_path)
+            raise
+        return True
 
-    hook_content = _get_hook_template(hook_name)
-    hook_path.write_text(hook_content, encoding="utf-8")
-    hook_path.chmod(hook_path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    unmodified = _is_unmodified_hook(existing, template, hook_name)
+    if unmodified and existing != hook_content:
+        import time
 
-    if quiet:
+        # The stored paths may have been set by hand, so they are not lost.
+        def stored(text: str) -> list[str]:
+            return [m[0] for m in _STORED_PATH.finditer(text.replace("\r\n", "\n")) if not m[0].endswith("=")]
+
+        backup = None
+        if stored(existing) and stored(existing) != stored(hook_content):
+            backup = hook_path.with_name(f"{hook_name}.backup-{int(time.time() * 1000)}")
+            backup.write_bytes(hook_path.read_bytes())
+        _write_hook(hook_path, hook_content)
+        if not quiet:
+            rprint(fmt.success(f"Updated Rafter {hook_name} hook"))
+            if backup:
+                print(f"   Its stored paths changed. The previous hook is saved as {backup.name}")
+    elif not quiet:
+        rprint(fmt.success(f"Rafter {hook_name} hook already installed"))
+        if not unmodified:
+            print(
+                "   It was changed by hand, so it was not updated. For the current version, "
+                f"delete {hook_path} and run this again."
+            )
+    return False
+
+
+def _install_local_hook(hook_name: str = "pre-commit", quiet: bool = False) -> None:
+    """Install hook for the current repository."""
+    try:
+        # Linked worktrees share the main repository's hooks.
+        hooks_dir = _git_path("--git-common-dir") / "hooks"
+    except subprocess.CalledProcessError:
+        rprint(fmt.error("Not in a git repository"), file=sys.stderr)
+        print("   Run this command from inside a git repository", file=sys.stderr)
+        raise typer.Exit(code=1)
+
+    hook_path = hooks_dir / hook_name
+
+    hooks_dir.mkdir(parents=True, exist_ok=True)
+
+    paths = _stored_paths()
+    placed = _place_hook(hook_path, hook_name, paths, quiet)
+    _warn_if_hooks_path_elsewhere(hooks_dir, hook_name)
+    _warn_if_runtime_untrusted(hook_name, paths)
+
+    if not placed or quiet:
         return
 
     rprint(fmt.success(f"Installed Rafter {hook_name} hook"))
@@ -3087,17 +3388,41 @@ def _install_local_hook(hook_name: str = "pre-commit", quiet: bool = False) -> N
     rprint()
 
 
+def _keep_git_setting(name: str, value: str) -> None:
+    """Before writing a global git setting: copy the file, and say the old value if there is one."""
+    r = subprocess.run(
+        ["git", "config", "--global", "--get", name], capture_output=True, text=True, encoding="utf-8", errors="replace",
+    )
+    old = r.stdout.strip() if r.returncode == 0 else None
+    if old == value:
+        return
+    # The file `git config --global` writes to.
+    config = Path(os.environ.get("GIT_CONFIG_GLOBAL") or Path.home() / ".gitconfig")
+    xdg = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "git" / "config"
+    if not os.environ.get("GIT_CONFIG_GLOBAL") and not config.exists() and xdg.exists():
+        config = xdg
+    if config.is_file():
+        if not config.stat().st_mode & 0o222:
+            raise LeftAlone(f"Left {config} unchanged: it is read-only.")
+        saved = keep_copy(config, config.read_bytes())
+        if old is None:
+            note(f"Changing {config}; the previous copy is {saved}")
+    if old is not None:
+        note(f"git's global {name} was {old}. To go back: git config --global {name} {shlex.quote(old)}")
+
+
 def _install_global_hook(hook_name: str = "pre-commit", quiet: bool = False) -> None:
     """Install hook globally for all repositories."""
     home = Path.home()
     global_hooks_dir = home / ".rafter" / "git-hooks"
     hook_path = global_hooks_dir / hook_name
 
+    _keep_git_setting("core.hooksPath", str(global_hooks_dir))  # first: it may refuse
     global_hooks_dir.mkdir(parents=True, exist_ok=True)
 
-    hook_content = _get_hook_template(hook_name)
-    hook_path.write_text(hook_content, encoding="utf-8")
-    hook_path.chmod(hook_path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    paths = _stored_paths()
+    placed = _place_hook(hook_path, hook_name, paths, quiet)
+    _warn_if_runtime_untrusted(hook_name, paths)
 
     try:
         subprocess.run(
@@ -3110,6 +3435,9 @@ def _install_global_hook(hook_name: str = "pre-commit", quiet: bool = False) -> 
         raise typer.Exit(code=1)
 
     if quiet:
+        return
+    if not placed:
+        rprint(f"  Git config: core.hooksPath = {global_hooks_dir}")
         return
 
     rprint(fmt.success(f"Installed Rafter {hook_name} hook globally"))
@@ -3190,7 +3518,7 @@ def _check_config() -> _CheckResult:
         return _CheckResult(name, False, f"Not found: {config_path}")
 
     try:
-        json.loads(config_path.read_text())
+        json.loads(config_path.read_text(encoding="utf-8-sig", errors="replace"))
         return _CheckResult(name, True, str(config_path))
     except (json.JSONDecodeError, OSError) as e:
         return _CheckResult(name, False, f"Invalid: {config_path} — {e}")
@@ -3210,7 +3538,7 @@ def _check_claude_code() -> _CheckResult:
         return _CheckResult(name, False, f"Settings file not found: {settings_path}", optional=True)
 
     try:
-        settings = json.loads(settings_path.read_text())
+        settings = json.loads(settings_path.read_text(encoding="utf-8-sig", errors="replace"))
     except (json.JSONDecodeError, OSError) as e:
         return _CheckResult(name, False, f"Cannot read settings: {e}", optional=True)
 
@@ -3218,7 +3546,7 @@ def _check_claude_code() -> _CheckResult:
     # `<node> <entrypoint> hook pretool`, either path possibly quoted.
     hooks = settings.get("hooks", {}).get("PreToolUse", [])
     has_rafter = any(
-        any("hook pretool" in str(h.get("command", "")) for h in (entry.get("hooks") or []))
+        any(calls_rafter_hook(h.get("command"), "pretool") for h in (entry.get("hooks") or []))
         for entry in hooks
     )
     if not has_rafter:
@@ -3294,7 +3622,7 @@ def _check_gemini() -> _CheckResult:
         return _CheckResult(name, False, f"Settings file not found: {settings_path} — run 'rafter agent init --with-gemini'", optional=True)
 
     try:
-        settings = json.loads(settings_path.read_text())
+        settings = json.loads(settings_path.read_text(encoding="utf-8-sig", errors="replace"))
     except (json.JSONDecodeError, OSError) as e:
         return _CheckResult(name, False, f"Cannot read settings: {e}", optional=True)
 
@@ -3317,7 +3645,7 @@ def _check_cursor() -> _CheckResult:
         return _CheckResult(name, False, f"MCP config not found: {mcp_path} — run 'rafter agent init --with-cursor'", optional=True)
 
     try:
-        cfg = json.loads(mcp_path.read_text())
+        cfg = json.loads(mcp_path.read_text(encoding="utf-8-sig", errors="replace"))
     except (json.JSONDecodeError, OSError) as e:
         return _CheckResult(name, False, f"Cannot read config: {e}", optional=True)
 
@@ -3340,7 +3668,7 @@ def _check_windsurf() -> _CheckResult:
         return _CheckResult(name, False, f"MCP config not found: {mcp_path} — run 'rafter agent init --with-windsurf'", optional=True)
 
     try:
-        cfg = json.loads(mcp_path.read_text())
+        cfg = json.loads(mcp_path.read_text(encoding="utf-8-sig", errors="replace"))
     except (json.JSONDecodeError, OSError) as e:
         return _CheckResult(name, False, f"Cannot read config: {e}", optional=True)
 
@@ -3363,7 +3691,7 @@ def _check_continue_dev() -> _CheckResult:
         return _CheckResult(name, False, f"MCP config not found: {config_path} — run 'rafter agent init --with-continue'", optional=True)
 
     try:
-        cfg = json.loads(config_path.read_text())
+        cfg = json.loads(config_path.read_text(encoding="utf-8-sig", errors="replace"))
     except (json.JSONDecodeError, OSError) as e:
         return _CheckResult(name, False, f"Cannot read config: {e}", optional=True)
 
@@ -3395,7 +3723,7 @@ def _check_aider() -> _CheckResult:
         return _CheckResult(name, False, "Not detected — run 'rafter agent init --with-aider' to enable", optional=True, not_detected=True)
 
     try:
-        raw = conf.read_text()
+        raw = conf.read_text(encoding="utf-8-sig", errors="replace")
     except OSError as e:
         return _CheckResult(name, False, f"Cannot read config: {e}", optional=True)
 
@@ -3440,7 +3768,7 @@ def _check_hermes() -> _CheckResult:
         return _CheckResult(name, False, f"Config not found: {config_path} — run 'rafter agent init --with-hermes'", optional=True)
 
     try:
-        loaded = yaml.safe_load(config_path.read_text()) or {}
+        loaded = yaml.safe_load(config_path.read_text(encoding="utf-8-sig", errors="replace")) or {}
     except (OSError, yaml.YAMLError) as e:
         return _CheckResult(name, False, f"Cannot read config: {e}", optional=True)
 
@@ -3468,7 +3796,7 @@ def _check_opencode() -> _CheckResult:
         return _CheckResult(name, False, f"Config not found: {config_path} — run 'rafter agent init --with-opencode'", optional=True)
 
     try:
-        loaded = json.loads(config_path.read_text()) or {}
+        loaded = json.loads(config_path.read_text(encoding="utf-8-sig", errors="replace")) or {}
     except (OSError, json.JSONDecodeError, ValueError) as e:
         return _CheckResult(name, False, f"Cannot read config: {e}", optional=True)
 
@@ -3513,7 +3841,7 @@ def _probe_claude_code() -> _CheckResult:
             [sys.executable, "-m", "rafter_cli", "hook", "pretool"],
             input=payload,
             capture_output=True,
-            text=True,
+            text=True, encoding="utf-8", errors="replace",
             timeout=10,
         )
     except (subprocess.TimeoutExpired, OSError) as e:
@@ -3522,7 +3850,7 @@ def _probe_claude_code() -> _CheckResult:
     if not audit_path.exists():
         return _CheckResult(name, False, f"Hook ran but {audit_path} was not created (exit={result.returncode})")
 
-    new_content = audit_path.read_text()[size_before:]
+    new_content = audit_path.read_bytes()[size_before:].decode("utf-8", "replace")
     hit = False
     for line in new_content.splitlines():
         if not line.strip():
@@ -3854,14 +4182,14 @@ def audit_skill(
     if resolved.is_dir():
         skill_md = resolved / "SKILL.md"
         if skill_md.is_file():
-            skill_content = skill_md.read_text(encoding="utf-8")
+            skill_content = skill_md.read_text(encoding="utf-8", errors="replace")
         else:
             # No SKILL.md to quick-scan; the deep engine can still scan the
             # directory's contents. Quick scan simply finds nothing.
             skill_content = ""
         skill_name = resolved.name
     else:
-        skill_content = resolved.read_text(encoding="utf-8")
+        skill_content = resolved.read_text(encoding="utf-8", errors="replace")
         skill_name = resolved.name
 
     # Run deterministic analysis
@@ -4159,7 +4487,7 @@ def status(
     bl_local = bm.get_betterleaks_path()
     if shutil.which("betterleaks"):
         try:
-            ver = subprocess.run(["betterleaks", "version"], capture_output=True, text=True, timeout=5)
+            ver = subprocess.run(["betterleaks", "version"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5)
             print(f"Betterleaks:  {ver.stdout.strip()} (PATH)")
         except Exception:
             print("Betterleaks:  on PATH (version check failed)")
@@ -4178,15 +4506,15 @@ def status(
     pretool_ok = posttool_ok = False
     if settings_path.exists():
         try:
-            settings = json.loads(settings_path.read_text())
+            settings = json.loads(settings_path.read_text(encoding="utf-8-sig", errors="replace"))
             hooks = settings.get("hooks", {})
             for hook_entry in hooks.get("PreToolUse", []):
                 for h in hook_entry.get("hooks", []):
-                    if "hook pretool" in h.get("command", ""):
+                    if calls_rafter_hook(h.get("command"), "pretool"):
                         pretool_ok = True
             for hook_entry in hooks.get("PostToolUse", []):
                 for h in hook_entry.get("hooks", []):
-                    if "hook posttool" in h.get("command", ""):
+                    if calls_rafter_hook(h.get("command"), "posttool"):
                         posttool_ok = True
         except Exception:
             pass
@@ -4238,7 +4566,7 @@ def status(
         config_dir = agent["config_dir"]
         if config_file.exists():
             try:
-                content = config_file.read_text()
+                content = config_file.read_text(encoding="utf-8", errors="replace")
                 if agent["needle"] in content:
                     print(f"{label}MCP installed ({config_file})")
                 else:
@@ -4254,7 +4582,7 @@ def status(
     aider_config = home / ".aider.conf.yml"
     if aider_config.exists():
         try:
-            content = aider_config.read_text()
+            content = aider_config.read_text(encoding="utf-8", errors="replace")
             if "rafter mcp serve" in content:
                 print(f"Aider:        MCP installed ({aider_config})")
             else:
@@ -4359,7 +4687,7 @@ def _detect_git_hooks() -> list[str]:
         git_dir = subprocess.run(
             ["git", "rev-parse", "--git-dir"],
             capture_output=True,
-            text=True,
+            text=True, encoding=sys.getfilesystemencoding(), errors="surrogateescape",
             timeout=5,
             check=True,
         ).stdout.strip()
@@ -4380,7 +4708,7 @@ def _betterleaks_available() -> bool:
             result = subprocess.run(
                 ["betterleaks", "version"],
                 capture_output=True,
-                text=True,
+                text=True, encoding="utf-8", errors="replace",
                 timeout=5,
             )
             if result.returncode == 0:
@@ -4417,34 +4745,39 @@ def _load_baseline() -> dict:
     if not _BASELINE_PATH.exists():
         return {"version": 1, "created": "", "updated": "", "entries": []}
     try:
-        return json.loads(_BASELINE_PATH.read_text(encoding="utf-8"))
+        return json.loads(_BASELINE_PATH.read_text(encoding="utf-8-sig", errors="replace"))
     except Exception:
         return {"version": 1, "created": "", "updated": "", "entries": []}
 
 
 def _save_baseline(data: dict) -> None:
     _BASELINE_PATH.parent.mkdir(parents=True, exist_ok=True)
-    _BASELINE_PATH.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    load_config(_BASELINE_PATH)
+    write_user_file(_BASELINE_PATH, json.dumps(data, indent=2), copy=False)
 
 
 def _load_baseline_entries() -> list[dict]:
     return _load_baseline().get("entries", [])
 
 
-def _apply_baseline(results: list[ScanResult], entries: list[dict]) -> list[ScanResult]:
+def _apply_baseline(results: list[ScanResult], entries: list[dict], hidden: list | None = None) -> list[ScanResult]:
+    from ..core.custom_patterns import SuppressedFinding
+
     if not entries:
         return results
     filtered = []
     for r in results:
-        kept = [
-            m for m in r.matches
+        kept = []
+        for m in r.matches:
             if not any(
                 e["file"] == r.file
                 and e["pattern"] == m.pattern.name
                 and (e.get("line") is None or e.get("line") == m.line)
                 for e in entries
-            )
-        ]
+            ):
+                kept.append(m)
+            elif hidden is not None:
+                hidden.append(SuppressedFinding(r.file, m.line, m.column, m.pattern.name, m.pattern.severity, None, _BASELINE))
         if kept:
             filtered.append(ScanResult(file=r.file, matches=kept))
         elif r.read_error:
@@ -4669,7 +5002,7 @@ def components_enable(
             _components_record_state(spec.id, True)
             rprint(fmt.success(f"Enabled {spec.id} → {spec.path}"))
         except Exception as err:
-            rprint(fmt.error(f"Failed to enable {spec.id}: {err}"), file=sys.stderr)
+            print_formatted(fmt.error(f"Failed to enable {spec.id}: {err}"), file=sys.stderr)
             exit_code = 1
 
     session.save()
@@ -4702,13 +5035,15 @@ def components_disable(
         try:
             was_installed = spec.is_installed()
             spec.uninstall()
-            _components_record_state(spec.id, False)
-            if was_installed:
+            if not _components_record_state(spec.id, False):
+                rprint(fmt.error(f"{spec.id} is removed, but could not be recorded as disabled: 'rafter agent init' may install it again"), file=sys.stderr)
+                exit_code = 1
+            elif was_installed:
                 rprint(fmt.success(f"Disabled {spec.id} (removed from {spec.path})"))
             else:
                 rprint(fmt.info(f"{spec.id} was not installed — no changes"))
         except Exception as err:
-            rprint(fmt.error(f"Failed to disable {spec.id}: {err}"), file=sys.stderr)
+            print_formatted(fmt.error(f"Failed to disable {spec.id}: {err}"), file=sys.stderr)
             exit_code = 1
 
     if exit_code:

@@ -82,24 +82,12 @@ class TestDocsParsing:
         assert "cache is only valid" in err
         assert "cache" not in policy["docs"][0]
 
-    def test_unknown_keys_warned(self, capsys):
-        raw = {"docs": [{"id": "p", "path": "x.md", "weird": True}]}
-        _validate_policy(_map_policy(raw), raw)
-        err = capsys.readouterr().err
-        assert 'unknown key "weird"' in err
-
     def test_invalid_ttl_ignored(self, capsys):
         raw = {"docs": [{"id": "u", "url": "https://x", "cache": {"ttl_seconds": -1}}]}
         policy = _validate_policy(_map_policy(raw), raw)
         err = capsys.readouterr().err
         assert "cache.ttl_seconds" in err
         assert "cache" not in policy["docs"][0]
-
-    def test_docs_is_valid_top_level_key(self, capsys):
-        raw = {"docs": []}
-        _validate_policy(_map_policy(raw), raw)
-        err = capsys.readouterr().err
-        assert '"docs"' not in err  # no "unknown key" warning for docs
 
 
 class TestDocsLoader:

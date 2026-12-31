@@ -106,6 +106,15 @@ const COMMAND_WRAPPERS =
   "sudo|doas|env|command|time|exec|nohup|nice|ionice|timeout|stdbuf|strace|watch|xargs|sh|bash|zsh|dash|ash|ksh";
 
 /**
+ * The disk-tool pattern looks for a command start before the tool, and that
+ * search grows with the square of the line on long runs of short statements.
+ * It can only match where a disk tool is named, so it first checks that once,
+ * from the start of the text, and a long line without one is rejected in
+ * linear time.
+ */
+const DISK_TOOL_NAMED = String.raw`^(?=[\s\S]*(?:mkfs|fdisk|parted))[\s\S]*?`;
+
+/**
  * Start of a command: the beginning of the line, just after a shell operator or
  * a `then`/`do`/`else` keyword, or just after one of the wrappers above.
  * Leading VAR=value assignments and an absolute path (`/sbin/mkfs.ext4`) are
@@ -136,7 +145,7 @@ const CRITICAL_PATTERN_SOURCES: string[] = [
   `:\\s*\\(\\s*\\)\\s*\\{\\s*:\\s*\\|\\s*:\\s*&\\s*\\}\\s*;\\s*:`,   // fork bomb
   `\\bdd\\b[^|;&]{0,300}\\bof=/dev/(?:sd|nvme|vd|xvd|hd|mmcblk|disk|md\\d|dm-|mapper/)`,
   `>\\s*/dev/(?:sd|nvme|vd|xvd|hd|mmcblk|disk|md\\d|dm-|mapper/)`,
-  `${COMMAND_POSITION}${DISK_TOOLS}${PATH_END}`,
+  `${DISK_TOOL_NAMED}${COMMAND_POSITION}${DISK_TOOLS}${PATH_END}`,
   ...REVERSE_SHELL_PATTERN_SOURCES,
 ];
 
@@ -269,6 +278,41 @@ const EVAL_EXECS = new Set([
   "sshpass",
   "xargs",
 ]);
+
+/**
+ * Programs that run text, as the command word. Spelling one with quotes or a
+ * backslash (`e'v'al`, `"bash"`, `\eval`) changes nothing for the shell, so
+ * it only serves to hide the word from a reader.
+ */
+const QUOTED_RUNNERS = new Set(["eval", "source", ".", "bash", "sh", "zsh", "dash", "ksh", "ash", "fish", "su"]);
+/** Of those, the ones that run nothing without an argument (`'.'||` in SQL). */
+const RUNNERS_NEEDING_AN_ARGUMENT = new Set(["eval", "source", "."]);
+
+/**
+ * True if a command word from QUOTED_RUNNERS is quoted or escaped. A data
+ * heredoc body is left out: a quoted `'.'` on a line of SQL is not a command.
+ */
+function namesQuotedRunner(s: string): boolean {
+  const { pieces, unterminated } = tokenize(stripHeredocBodies(s));
+  if (unterminated) return false;
+  let seg: Piece[] = [];
+  const check = () => {
+    const exec = resolveExecPiece(seg);
+    if (exec === null || !(exec.quoted || exec.escaped === true)) return false;
+    const name = execName(exec.text);
+    if (!QUOTED_RUNNERS.has(name)) return false;
+    return !RUNNERS_NEEDING_AN_ARGUMENT.has(name) || seg.slice(seg.indexOf(exec) + 1).some((p) => p.op === null);
+  };
+  for (const p of pieces) {
+    if (p.op !== null && CHAIN_OPS.has(p.op)) {
+      if (check()) return true;
+      seg = [];
+      continue;
+    }
+    seg.push(p);
+  }
+  return check();
+}
 
 /** Flags carrying an executable string (`bash -c`, `python -c`, `mysql -e`, `find -exec`). */
 const EVAL_FLAGS = new Set(["-c", "-e", "--command", "--execute", "--eval", "-exec", "--exec"]);
@@ -962,19 +1006,19 @@ const PACKAGE_RUNNERS = new Set(["npx", "bunx", "pnpx", "dlx", "npm", "pnpm", "y
 const RAFTER_PACKAGE = /^(?:@rafter-security\/cli|rafter-cli|rafter)(?:@[\w.^~*-]+)?$/;
 
 /** The installed package's entry script, run as `node <path>`. */
-const RAFTER_SCRIPT = /(?:^|\/)(?:@rafter-security\/cli|rafter-cli\/node)\/dist\/index\.js$/;
+const RAFTER_SCRIPT = /(?:^|\/)(?:(?:@rafter-security\/cli|rafter-cli\/node)\/dist\/index\.js|rafter_cli\/__main__\.py)$/;
 
 /** Is word `i` rafter run as a module or script: `python -m rafter_cli`, `node …/dist/index.js`? */
 function isRafterModuleOrScript(words: Piece[], i: number): boolean {
   const text = words[i].text.toLowerCase();
-  if (RAFTER_SCRIPT.test(text) || /^-[a-z]*mrafter_cli$/.test(text)) return true;
-  return text === "rafter_cli" && i > 0 && /^-[a-z]*m$/.test(words[i - 1].text.toLowerCase());
+  if (RAFTER_SCRIPT.test(text) || /^-[a-z]*mrafter_cli(?:\.__main__)?$/.test(text)) return true;
+  return /^rafter_cli(?:\.__main__)?$/.test(text) && i > 0 && /^-[a-z]*m$/.test(words[i - 1].text.toLowerCase());
 }
 
-/** Config keys that gate the hook. Namespace, not a leaf — see hook-control.
+/** Config keys that gate the hook, and the limits on remote scans. Namespace, not a leaf — see hook-control.
  * Both spellings: the Python CLI stores and reads snake_case. A key the shell
  * computes cannot be read here, so it counts as protected. */
-const PROTECTED_CONFIG_KEY = /^(?:agent\.)?(?:hooks|command[-_]?policy)\b|^agent(?:\.risk[-_]?level)?$|[$`]/;
+const PROTECTED_CONFIG_KEY = /^(?:agent\.)?(?:hooks|command[-_]?policy)\b|^agent(?:\.risk[-_]?level)?$|^(?:agent\.)?scan(?:\.(?:cooldown|monthly_?cap|(?:plus_?)?requires?_?approval))?$|[$`]/;
 
 /**
  * sable-lbyp (from rf-ss67) — `rafter agent exec <operand>` RUNS its operand,
@@ -1027,8 +1071,8 @@ function rafterExecRunsOperand(pieces: Piece[], execIdx: number): boolean {
 }
 
 /**
- * True if this statement's argv reconfigures or removes a rafter security
- * control.
+ * True if `test` holds for the words after some rafter invocation in this
+ * statement.
  *
  * The rafter invocation is looked for at ANY position, not just as the
  * statement's own exec, because a shell that carries a command string puts it
@@ -1039,11 +1083,11 @@ function rafterExecRunsOperand(pieces: Piece[], execIdx: number): boolean {
  * stays prose; the sanitized pass is where an actually-executed operand has
  * already been unwrapped for us.
  */
-function statementDisarmsRafter(words: Piece[]): boolean {
+function statementCallsRafter(words: Piece[], test: RafterCallTest, script?: RegExp): boolean {
   for (let j = 0; j < words.length; j++) {
     if (words[j].quoted) continue;
     let k = j;
-    let exec = execName(words[k].text);
+    let exec = execName(words[k].text.replace(/^\(+/, "")); // `(rafter …)` runs in a subshell
     k++;
 
     // `npx [-y] @rafter-security/cli …`, `pnpm dlx rafter-cli …`, `bunx rafter …`
@@ -1053,22 +1097,53 @@ function statementDisarmsRafter(words: Piece[]): boolean {
       k++;
       exec = "rafter";
     }
-    if (!RAFTER_EXECS.has(exec) && !isRafterModuleOrScript(words, j)) continue;
-
-    const help = words.slice(k).some((w) => ["--help", "-h"].includes(w.text));
-    const args = words.slice(k).map((w) => w.text.toLowerCase()).filter((a) => !a.startsWith("-"));
-    for (let n = 0; n + 1 < args.length; n++) {
-      // `… config set <protected key>` — the key is the next non-flag operand.
-      if (args[n] === "config" && args[n + 1] === "set") {
-        const key = args[n + 2];
-        // No key here means another command supplies it (`… | xargs rafter …`).
-        if (key ? PROTECTED_CONFIG_KEY.test(key) : !help) return true;
-      }
-      // `… agent disable <component>` — uninstalls a control outright.
-      if (args[n] === "agent" && args[n + 1] === "disable") return true;
-    }
+    if (!RAFTER_EXECS.has(exec) && !isRafterModuleOrScript(words, j) && !script?.test(words[j].text)) continue;
+    if (test(words.slice(k).map((w) => w.text))) return true;
   }
   return false;
+}
+
+type RafterCallTest = (words: string[]) => boolean;
+
+/** Does this rafter call reconfigure or remove a rafter security control? */
+const disarms: RafterCallTest = (words) => {
+  const help = words.some((w) => ["--help", "-h"].includes(w));
+  const args = words.map((w) => w.toLowerCase()).filter((a) => !a.startsWith("-"));
+  for (let n = 0; n + 1 < args.length; n++) {
+    // `… config set <protected key>` — the key is the next non-flag operand.
+    if (args[n] === "config" && args[n + 1] === "set") {
+      const key = args[n + 2];
+      // No key here means another command supplies it (`… | xargs rafter …`).
+      if (key ? PROTECTED_CONFIG_KEY.test(key) : !help) return true;
+    }
+    // `… agent disable <component>` — uninstalls a control outright.
+    if (args[n] === "agent" && args[n + 1] === "disable") return true;
+  }
+  return false;
+};
+
+/** Does this rafter call start a scan, or serve the MCP tools that do? A word the shell fills in may. */
+const startsScan: RafterCallTest = (words) =>
+  words.some((w) => /^(?:run|scan|sites|mcp)$/i.test(w) || /[$`]/.test(w)) && !words.includes("--help");
+
+/** Any build of the CLI, for a command that already names `--override-limit`. */
+const ANY_BUILD = /(?:^|\/)dist\/index\.js$/;
+
+/** `python -m rafter_cli …`. Sanitizing takes the word after `-m` for a message, so this is read from the command itself. */
+const PYTHON_MODULE = /(?:python[\w.]*|\$\{?\w+\}?)["']?\s[^;&|\n]{0,200}?-[a-z]*m\s*["']?rafter_cli\b/i;
+
+/**
+ * Does the command start a scan past a limit the user set? Whether a person
+ * allowed that is theirs to say, so it needs approval.
+ *
+ * The flag may reach rafter through a variable, a pipe or xargs, so it counts
+ * wherever it stands. The rafter call is looked for where text that is only
+ * data (a commit message, a heredoc for a file) is already gone.
+ */
+function overridesScanLimit(command: string): boolean {
+  const views = [command, ...normalizedViews(command)];
+  if (!views.some((v) => /--override-limit|override_limit/.test(v.replace(/["'\\]/g, "")))) return false;
+  return views.some((v) => PYTHON_MODULE.test(v)) || matchVariants(command).some((v) => callsRafter(v, startsScan, ANY_BUILD));
 }
 
 /**
@@ -1080,13 +1155,13 @@ function statementDisarmsRafter(words: Piece[]): boolean {
  * executes-output distinction sable-c6an turned on.
  */
 export function modifiesRafterSecurityConfig(command: string): boolean {
-  if (disarmsRafter(command, 0)) return true;
+  if (callsRafter(command, disarms)) return true;
   if (writesRafterDir(command)) return true;
   for (const normalized of normalizedViews(command)) {
-    if (normalized !== command && disarmsRafter(normalized, 0)) return true;
+    if (normalized !== command && callsRafter(normalized, disarms)) return true;
   }
   const sanitized = sanitizeCommandForMatching(command);
-  return sanitized !== command && disarmsRafter(sanitized, 0);
+  return sanitized !== command && callsRafter(sanitized, disarms);
 }
 
 /**
@@ -1279,8 +1354,8 @@ function statementReadOnly(stmt: Piece[], argv0: number): boolean {
   }
 }
 
-/** True if any statement (or any command substitution) disarms rafter. */
-function disarmsRafter(command: string, depth = 0): boolean {
+/** True if `test` holds for a rafter call in any statement or command substitution. */
+function callsRafter(command: string, test: RafterCallTest, script?: RegExp, depth = 0): boolean {
   if (depth > MAX_SANITIZE_DEPTH) return false;
   const { pieces } = tokenize(command);
   let stmt: Piece[] = [];
@@ -1292,11 +1367,11 @@ function disarmsRafter(command: string, depth = 0): boolean {
     }
     stmt.push(p);
     for (const sub of p.substs ?? []) {
-      if (disarmsRafter(sub, depth + 1)) return true;
+      if (callsRafter(sub, test, script, depth + 1)) return true;
     }
   }
   statements.push(stmt);
-  return statements.some(statementDisarmsRafter);
+  return statements.some((words) => statementCallsRafter(words, test, script));
 }
 
 /**
@@ -1481,7 +1556,7 @@ const GREP_PATTERN_PREFIX =
   /^[ \t]*(?:(?:time|!|if|while|until|then|do|else|git|LC_ALL=C)[ \t]+)*[ef]?grep(?:[ \t]+-[A-Za-z0-9_-]+(?:[ \t]+[0-9]+)?)*[ \t]+$/;
 /** Ways a command can hand a finished command's arguments to a later one, or redefine grep. */
 const REPLAYS_ARGS =
-  /\$\{?_(?![A-Za-z0-9_])|(?<![A-Za-z0-9_])BASH_|(?<![A-Za-z0-9_])(?:eval|alias|trap|source|function|set|fc|history|hash|enable)(?![A-Za-z0-9_])|(?<![A-Za-z0-9_])PATH=|(?:^|[;&|\n({!]|(?<![A-Za-z0-9_])(?:if|while|until|then|do|else|time|command|builtin)(?=[ \t]))[ \t]*["']?\.["']?[ \t]|[ \t]["']?\.["']?[ \t]+(?![ \t]|[0-9]*[<>;&|)\n]|-[A-Za-z]|$)|[A-Za-z0-9_-]+[ \t]*\(\)[ \t\n]*[{(]/;
+  /\$\{?_(?![A-Za-z0-9_])|(?<![A-Za-z0-9_])BASH_|(?<![A-Za-z0-9_])(?:eval|alias|trap|source|function|set|fc|history|hash|enable)(?![A-Za-z0-9_])|(?<![A-Za-z0-9_])PATH=|(?:^|[;&|\n({!]|(?<![A-Za-z0-9_])(?:if|while|until|then|do|else|time|command|builtin)(?=[ \t]))[ \t]*["']?\.["']?[ \t]|[ \t]["']?\.["']?[ \t]+(?![ \t]|[0-9]*[<>;&|)\n]|-[A-Za-z]|$)|(?<![A-Za-z0-9_-])[A-Za-z0-9_-]+[ \t]*\(\)[ \t\n]*[{(]/;
 const MAX_GREP_PREFIX = 200;
 
 /**
@@ -1961,6 +2036,7 @@ const EVASION = {
   base64: "builtin: base64-decoded text piped into a shell",
   brace: "builtin: brace list as the command name (obfuscation)",
   procSubst: "builtin: process substitution run by a shell",
+  quotedRunner: "builtin: eval, source or a shell named with quotes or a backslash (obfuscation)",
 } as const;
 
 /**
@@ -1982,6 +2058,7 @@ export function evasionConstruct(command: string): string | null {
   if (/\$\{IFS\}|\$IFS\b/.test(s)) return EVASION.ifs;
   if (ansiCHidesWordBoundary(s)) return EVASION.ansiC;
   if (/\bbase64\b[\s\S]*\|\s*(ba|z|da|k|a)?sh\b/i.test(s)) return EVASION.base64;
+  if (namesQuotedRunner(s)) return EVASION.quotedRunner;
 
   const { pieces, unterminated } = tokenize(s);
   if (unterminated) return null; // a broken parse already fails closed elsewhere
@@ -2064,7 +2141,7 @@ export function assessCommandRisk(command: string): CommandRiskLevel {
   // approval. Checked AFTER critical so `echo 'rm -rf /' | sh` — where the
   // payload IS readable and matches — keeps its hard block rather than being
   // softened to approval.
-  if (shellProgramFromStream(command) || evasionConstructRisk(command)) return "high";
+  if (shellProgramFromStream(command) || evasionConstructRisk(command) || overridesScanLimit(command)) return "high";
   // The find-as-rm views count here too, so `find ~ -delete` rates like
   // `rm -rf ~` (sable-e7ju); they hold only critical and home roots.
   for (const pattern of HIGH_PATTERNS) {
@@ -2076,6 +2153,9 @@ export function assessCommandRisk(command: string): CommandRiskLevel {
   return "low";
 }
 
+/** Shown to the person who is asked. */
+export const SCAN_LIMIT_RULE = "builtin: --override-limit starts a scan past a limit you set; allow it only if you want this scan";
+
 /**
  * Why assessCommandRisk() rated a command high, named for a person, or null.
  * Mirrors its checks in order; call it only once a command rates high.
@@ -2084,6 +2164,7 @@ export function matchedHighReason(command: string): string | null {
   if (shellProgramFromStream(command)) return "builtin: shell reads its program from a pipe, file or stdin";
   const evasion = evasionConstruct(command);
   if (evasion) return evasion;
+  if (overridesScanLimit(command)) return SCAN_LIMIT_RULE;
   const variants = criticalVariants(matchVariants(command));
   for (const pattern of HIGH_PATTERNS) {
     if (variants.some((v) => pattern.test(v))) return pattern.source;
@@ -2104,7 +2185,7 @@ export function matchedCriticalPattern(command: string): string | null {
   // Mirror assessCommandRisk: a critical match may live in the normalized view.
   const variants = criticalVariants(matchVariants(command));
   for (const pattern of CRITICAL_PATTERNS) {
-    if (variants.some((v) => pattern.test(v))) return pattern.source;
+    if (variants.some((v) => pattern.test(v))) return pattern.source.replace(DISK_TOOL_NAMED, "");
   }
   return null;
 }

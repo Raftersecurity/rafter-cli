@@ -22,6 +22,7 @@ import fs from "fs";
 import path from "path";
 import type { Command } from "commander";
 import { getConfigPath, getRafterDir } from "./config-defaults.js";
+import { stripBom } from "../utils/config-file.js";
 
 export const USAGE_SCHEMA = 1;
 
@@ -291,7 +292,7 @@ export function usageStatus(env: NodeJS.ProcessEnv = process.env): UsageStatus {
   const dnt = (env.DO_NOT_TRACK ?? "").trim().toLowerCase();
   if (dnt !== "" && dnt !== "0" && dnt !== "false") return { enabled: false, source: "env:DO_NOT_TRACK" };
   try {
-    const cfg = JSON.parse(fs.readFileSync(getConfigPath(), "utf-8"));
+    const cfg = JSON.parse(stripBom(fs.readFileSync(getConfigPath(), "utf-8")));
     const v = cfg?.agent?.usage?.enabled;
     if (v === false) return { enabled: false, source: "config" };
     if (v === true) return { enabled: true, source: "config" };

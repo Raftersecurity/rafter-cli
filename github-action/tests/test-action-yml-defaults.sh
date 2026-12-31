@@ -157,15 +157,23 @@ else
 fi
 
 
-# 11. Server-controlled error text must be newline-stripped and length-capped
-#     before it reaches a workflow command. A newline forges ::add-mask:: /
+# 11. Server-controlled text must go through rafter_clean (one line, no control
+#     characters, capped) before it reaches a workflow command. A newline forges ::add-mask:: /
 #     ::stop-commands:: / fabricated ::error:: annotations.
-sanitized=$(grep -cF 'cut -c1-' "$ACTION_YML" || true)
-stripped=$(grep -cF "tr -d " "$ACTION_YML" || true)
-if [ "$sanitized" -ge 5 ] && [ "$stripped" -ge 5 ]; then
-  echo "PASS: server-controlled text newline-stripped and capped at ${sanitized} sites"
+sanitized=$(grep -c 'rafter_clean [0-9]' "$ACTION_YML" || true)
+inline=$(grep -cF 'cut -c1-' "$ACTION_YML" || true)
+if [ "$sanitized" -ge 13 ] && [ "$inline" -eq 0 ]; then
+  echo "PASS: server-controlled text cleaned and capped at ${sanitized} sites"
 else
-  echo "FAIL: expected >=5 sanitized sites, found cut=${sanitized} tr=${stripped}"
+  echo "FAIL: expected >=13 rafter_clean sites and no inline copy, found ${sanitized} and ${inline}"
+  failures=$((failures+1))
+fi
+raw_notes=$(grep -cE 'echo "::[a-z]+::.*(rafter_clean|\$\{?(BODY|ERROR|LAST_ERROR|last|REASON|STATE|SNIPPET|MISSING))' "$ACTION_YML" || true)
+said=$(grep -c 'rafter_say [a-z]' "$ACTION_YML" || true)
+if [ "$raw_notes" -eq 0 ] && [ "$said" -ge 18 ]; then
+  echo "PASS: annotations with server text go through rafter_say (${said} sites)"
+else
+  echo "FAIL: ${raw_notes} annotations print server text without rafter_say (${said} sites use it, need >=18)"
   failures=$((failures+1))
 fi
 
@@ -194,7 +202,7 @@ fi
 # object, and a parseable payload with no vulnerabilities key.
 
 # 14. The payload shape must be validated before any count is computed.
-if grep -qF "jq -e 'type == \"object\" and (.vulnerabilities | type == \"array\") and all(.vulnerabilities[]; type == \"object\")'" "$ACTION_YML"; then
+if grep -qF "jq -es 'length == 1 and (.[0] | type == \"object\" and (.vulnerabilities | type == \"array\") and all(.vulnerabilities[]; type == \"object\"))'" "$ACTION_YML"; then
   echo "PASS: results step validates the payload shape before counting"
 else
   echo "FAIL: results step no longer validates that .vulnerabilities is an array of objects"

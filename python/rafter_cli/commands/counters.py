@@ -71,7 +71,7 @@ def _skill_staleness() -> list[dict]:
                 "stale": installed != skill.version or (pinned is not None and pinned != __version__),
             })
     try:
-        cfg = json.loads(get_config_path().read_text(encoding="utf-8"))
+        cfg = json.loads(get_config_path().read_text(encoding="utf-8-sig", errors="replace"))
         skills_cfg = (cfg.get("agent") or {}).get("skills") or {}
         openclaw = skills_cfg.get("installedVersion", skills_cfg.get("installed_version"))
     except Exception:

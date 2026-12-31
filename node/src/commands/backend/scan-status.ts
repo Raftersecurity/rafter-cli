@@ -1,3 +1,4 @@
+import { markScanFailed } from "../../core/scan-limits.js";
 import ora from "ora";
 import { inspect } from "node:util";
 import {
@@ -401,7 +402,7 @@ export async function handleScanStatus(scan_id: string, headers: any, fmt: strin
           return writePayload(poll.data, fmt, quiet);
         } else if (status === "failed") {
           spinner?.stop();
-          return reportFailedScan(poll.data, fmt);
+          return reportFailedScan(scan_id, poll.data, fmt);
         }
       }
     } catch (e: any) {
@@ -421,7 +422,7 @@ export async function handleScanStatus(scan_id: string, headers: any, fmt: strin
     warnIfPartial(poll.data);
     return writePayload(poll.data, fmt, quiet);
   } else if (status === "failed") {
-    return reportFailedScan(poll.data, fmt);
+    return reportFailedScan(scan_id, poll.data, fmt);
   }
 
   // SARIF carries no status field. Anything else that is not "completed" is not
@@ -442,9 +443,10 @@ export async function handleScanStatus(scan_id: string, headers: any, fmt: strin
  * A failed scan: say why on stderr, as the API explains it, and in JSON mode
  * hand the payload to stdout so an agent can read `error_code`/`retryable`.
  */
-export function reportFailedScan(data: any, fmt?: string): number {
+export function reportFailedScan(scanId: string, data: any, fmt?: string): number {
   const code = typeof data?.error_code === "string" ? ` (${data.error_code})` : "";
   const reason = typeof data?.error === "string" && data.error ? `: ${data.error}` : "";
+  markScanFailed(scanId);
   console.error(output.error(`Scan failed${code}${reason}`));
   if (data?.retryable === true) {
     console.error("This failure is retryable: start a new scan with `rafter run`.");

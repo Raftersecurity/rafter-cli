@@ -114,52 +114,37 @@ describe("agent init --with-opencode", () => {
     expect(second).toBe(first);
   });
 
-  it("recovers from an unreadable / malformed JSON config", () => {
-    fs.writeFileSync(
-      openCodeConfigPath(home),
-      "{ this is not valid json",
-      "utf-8",
-    );
+  it("leaves an unreadable / malformed JSON config as it is", () => {
+    fs.writeFileSync(openCodeConfigPath(home), "{ this is not valid json", "utf-8");
 
     const r = runCli(["agent", "init", "--with-opencode"], home);
-    expect(r.exitCode).toBe(0);
-    const cfg = readOpenCodeConfig(home);
-    expect(cfg.mcp?.rafter?.type).toBe("local");
-    expect(cfg.mcp?.rafter?.command).toEqual(["rafter", "mcp", "serve"]);
+    expect(r.exitCode).toBe(1);
+    expect(r.stderr).toMatch(/unchanged/);
+    expect(fs.readFileSync(openCodeConfigPath(home), "utf-8")).toBe("{ this is not valid json");
   });
 
-  it("coerces an array-shaped mcp block (wrong shape) into an object", () => {
-    fs.writeFileSync(
-      openCodeConfigPath(home),
-      JSON.stringify({ mcp: ["junk"] }, null, 2),
-      "utf-8",
-    );
+  it("leaves an array-shaped mcp block, a shape it does not know", () => {
+    const written = JSON.stringify({ mcp: ["junk"] }, null, 2);
+    fs.writeFileSync(openCodeConfigPath(home), written, "utf-8");
 
     const r = runCli(["agent", "init", "--with-opencode"], home);
-    expect(r.exitCode).toBe(0);
-    const cfg = readOpenCodeConfig(home);
-    expect(typeof cfg.mcp).toBe("object");
-    expect(Array.isArray(cfg.mcp)).toBe(false);
-    expect(cfg.mcp.rafter?.type).toBe("local");
+    expect(r.exitCode).toBe(1);
+    expect(r.stderr).toMatch(/unchanged/);
+    expect(fs.readFileSync(openCodeConfigPath(home), "utf-8")).toBe(written);
   });
 
   it.each([
     ["array", [1, 2, 3]],
     ["string", "hello"],
     ["number", 42],
-  ] as const)("recovers from a valid-but-non-object top-level config (%s)", (_label, value) => {
-    // Valid JSON, but the top level is not an object — must be replaced with a
-    // fresh object, not silently mangled by property assignment (rafter review).
-    fs.writeFileSync(openCodeConfigPath(home), JSON.stringify(value, null, 2), "utf-8");
+  ] as const)("leaves a valid-but-non-object top-level config (%s)", (_label, value) => {
+    const written = JSON.stringify(value, null, 2);
+    fs.writeFileSync(openCodeConfigPath(home), written, "utf-8");
 
     const r = runCli(["agent", "init", "--with-opencode"], home);
-    expect(r.exitCode).toBe(0);
-    const cfg = readOpenCodeConfig(home);
-    expect(Array.isArray(cfg)).toBe(false);
-    expect(typeof cfg).toBe("object");
-    expect(cfg.mcp?.rafter?.type).toBe("local");
-    expect(cfg.mcp?.rafter?.command).toEqual(["rafter", "mcp", "serve"]);
-    expect(cfg.$schema).toBe("https://opencode.ai/config.json");
+    expect(r.exitCode).toBe(1);
+    expect(r.stderr).toMatch(/unchanged/);
+    expect(fs.readFileSync(openCodeConfigPath(home), "utf-8")).toBe(written);
   });
 
   it("warns when --with-opencode is requested but ~/.config/opencode does not exist", () => {

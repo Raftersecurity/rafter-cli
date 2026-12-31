@@ -22,6 +22,10 @@ CONFIG_PATH_ENV_VARS = ("BETTERLEAKS_CONFIG", "GITLEAKS_CONFIG")
 CONFIG_TOML_ENV_VARS = ("BETTERLEAKS_CONFIG_TOML", "GITLEAKS_CONFIG_TOML")
 
 
+_NO_VALIDATION = "--validation=false"
+_UNKNOWN_VALIDATION_FLAG = b"unknown flag: --validation"
+
+
 def git_skipped_paths(dir_path: str) -> list[str] | None:
     """Paths under ``dir_path`` that a git-aware scan must skip, relative to
     it: what git ignores (a wholly ignored directory as one ``dir/`` entry),
@@ -172,7 +176,7 @@ class BetterleaksScanner:
         try:
             result = subprocess.run(
                 [self._path, "version"],
-                capture_output=True, text=True, timeout=5,
+                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5,
             )
             ok = result.returncode == 0
             return BetterleaksCheckResult(
@@ -194,7 +198,7 @@ class BetterleaksScanner:
         if binary_path:
             try:
                 result = subprocess.run(
-                    ["file", binary_path], capture_output=True, text=True, timeout=5
+                    ["file", binary_path], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5
                 )
                 lines.append(f"  file: {result.stdout.strip()}")
             except Exception:
@@ -202,7 +206,7 @@ class BetterleaksScanner:
 
         try:
             result = subprocess.run(
-                ["uname", "-a"], capture_output=True, text=True, timeout=5
+                ["uname", "-a"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5
             )
             lines.append(f"  uname: {result.stdout.strip()}")
         except Exception:
@@ -213,7 +217,7 @@ class BetterleaksScanner:
         if platform.system() == "Linux":
             try:
                 result = subprocess.run(
-                    "ldd --version 2>&1 || true", shell=True, capture_output=True, text=True, timeout=5
+                    "ldd --version 2>&1 || true", shell=True, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5
                 )
                 ldd_out = result.stdout + result.stderr
                 if "musl" in ldd_out:
@@ -303,15 +307,16 @@ class BetterleaksScanner:
                 self._path, subcommand, *(extra_args or []),
                 "-f", "json", "--report-path", report_path, "--", *targets,
             ]
-            try:
-                result = subprocess.run(cmd, capture_output=True, timeout=SCAN_TIMEOUT_S)
-            except subprocess.TimeoutExpired as exc:
-                # An error, never an empty result: returning [] here made the
-                # betterleaks-only engine report a scan that never finished as
-                # clean (#262).
-                raise RuntimeError(f"Betterleaks scan failed (timed out after {SCAN_TIMEOUT_S}s)") from exc
-            except (OSError, FileNotFoundError) as exc:
-                raise RuntimeError(f"Betterleaks invocation failed: {exc}") from exc
+            # betterleaks 1.1.2 can send each finding to its issuer's API
+            # ("validation", documented as default true and today gated behind
+            # an experiment), and a scanned repo's own config, which rafter
+            # copies in, can define where to send it. Rafter must never send a
+            # user's secret anywhere, so validation is always off. A build that
+            # predates the flag rejects it, and cannot validate either, so it
+            # runs without it.
+            result = self._exec([cmd[0], cmd[1], _NO_VALIDATION, *cmd[2:]])
+            if result.returncode != 0 and _UNKNOWN_VALIDATION_FLAG in (result.stderr or b""):
+                result = self._exec(cmd)
 
             # Exit-code semantics (mirror Node):
             #   0          = clean (no findings)
@@ -334,6 +339,18 @@ class BetterleaksScanner:
             return self._parse_report(report_path)
 
     @staticmethod
+    def _exec(cmd: list[str]) -> subprocess.CompletedProcess:
+        try:
+            return subprocess.run(cmd, capture_output=True, timeout=SCAN_TIMEOUT_S)
+        except subprocess.TimeoutExpired as exc:
+            # An error, never an empty result: returning [] here made the
+            # betterleaks-only engine report a scan that never finished as
+            # clean (#262).
+            raise RuntimeError(f"Betterleaks scan failed (timed out after {SCAN_TIMEOUT_S}s)") from exc
+        except (OSError, FileNotFoundError) as exc:
+            raise RuntimeError(f"Betterleaks invocation failed: {exc}") from exc
+
+    @staticmethod
     def _parse_report(report_path: str) -> list[dict]:
         """Read a betterleaks JSON report into a findings list.
 
@@ -343,7 +360,7 @@ class BetterleaksScanner:
         engine and mark the run degraded. Mirrors `parseResults` in
         node/src/scanners/betterleaks.ts — keep the two in sync.
         """
-        with open(report_path) as f:
+        with open(report_path, encoding="utf-8", errors="replace") as f:
             content = f.read().strip()
         if not content:
             raise RuntimeError("Betterleaks scan failed (empty report)")

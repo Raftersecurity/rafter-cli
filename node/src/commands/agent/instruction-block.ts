@@ -1,5 +1,7 @@
 import fs from "fs";
 import path from "path";
+import { UnusableConfig } from "../../utils/config-file.js";
+import { removeUserFile, writeUserFile } from "../../utils/user-file.js";
 
 export const RAFTER_MARKER_START = "<!-- rafter:start -->";
 export const RAFTER_MARKER_END = "<!-- rafter:end -->";
@@ -25,6 +27,8 @@ a quick look for those.
   not a code review.
 - \`rafter run\` adds remote SAST + SCA on the pushed commit (needs
   \`RAFTER_API_KEY\`). \`--mode plus\` is paid: ask the user first.
+  Exit 7 is a scan limit the user set: read the last result instead, and pass
+  \`--override-limit\` only when the user has allowed that one scan.
 ${RAFTER_MARKER_END}`;
 
 /**
@@ -49,6 +53,8 @@ ${AIDER_NOTE_MARKER_END}`;
 
 /** Shared idempotent marker-block injector: replace the block between the given
  * markers if present, otherwise append it. */
+const asBytes = (text: string) => Buffer.from(text, "utf-8").toString("latin1");
+
 function injectMarkedBlock(
   filePath: string,
   block: string,
@@ -60,15 +66,20 @@ function injectMarkedBlock(
     fs.mkdirSync(dir, { recursive: true });
   }
 
+  // One character per byte, so text that is not UTF-8 comes back as it was.
   let content = "";
   if (fs.existsSync(filePath)) {
-    content = fs.readFileSync(filePath, "utf-8");
+    content = fs.readFileSync(filePath, "latin1");
   }
+  block = asBytes(block);
 
   // Replace existing block or append
   const startIdx = content.indexOf(startMarker);
   const endIdx = content.indexOf(endMarker);
-  if (startIdx !== -1 && endIdx !== -1) {
+  if ((startIdx === -1) !== (endIdx === -1) || endIdx < startIdx) {
+    throw new UnusableConfig(filePath, `it holds only one of ${startMarker} and ${endMarker}, or in the wrong order`);
+  }
+  if (startIdx !== -1) {
     content = content.slice(0, startIdx) + block + content.slice(endIdx + endMarker.length);
   } else {
     if (content.length > 0 && !content.endsWith("\n\n")) {
@@ -77,7 +88,7 @@ function injectMarkedBlock(
     content += block + "\n";
   }
 
-  fs.writeFileSync(filePath, content, "utf-8");
+  writeUserFile(filePath, Buffer.from(content, "latin1"));
   return true;
 }
 
@@ -106,15 +117,17 @@ export function stripMarkerBlock(
   endMarker: string = RAFTER_MARKER_END,
 ): boolean {
   if (!fs.existsSync(filePath)) return false;
-  const content = fs.readFileSync(filePath, "utf-8");
+  const content = fs.readFileSync(filePath, "latin1");
   const startIdx = content.indexOf(startMarker);
   const endIdx = content.indexOf(endMarker);
-  if (startIdx === -1 || endIdx === -1) return false;
-  const before = content.slice(0, startIdx).trimEnd();
+  if (startIdx === -1 || endIdx < startIdx) return false;
+  // Not trimEnd(): in latin1 it would take bytes that end a UTF-8 letter.
+  let before = content.slice(0, startIdx).replace(/[ \t\r\n]+$/, "");
+  if (before === asBytes("\uFEFF")) before = "";
   const after = content.slice(endIdx + endMarker.length);
-  const trailing = after.replace(/^\s*\n+/, "");
+  const trailing = after.replace(/^[ \t\r\n]*\n+/, "");
   const next = (before ? before + "\n" : "") + trailing;
-  fs.writeFileSync(filePath, next, "utf-8");
+  writeUserFile(filePath, Buffer.from(next, "latin1"));
   return true;
 }
 
@@ -127,6 +140,6 @@ export function stripMarkerBlock(
 export function retireInstructionFile(filePath: string): "removed" | "stripped" | null {
   if (!stripMarkerBlock(filePath)) return null;
   if (fs.readFileSync(filePath, "utf-8").trim()) return "stripped";
-  fs.unlinkSync(filePath);
+  removeUserFile(filePath);
   return "removed";
 }

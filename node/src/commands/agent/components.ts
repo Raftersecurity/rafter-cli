@@ -13,6 +13,8 @@ import {
   stripMarkerBlock,
 } from "./instruction-block.js";
 import { ConfigManager } from "../../core/config-manager.js";
+import { addAiderRead, isRafterHook, loadConfig, UnusableConfig, withoutRafterHooks, writeJson, writeYaml } from "../../utils/config-file.js";
+import { LeftAlone, removeUserFile, writeUserFile } from "../../utils/user-file.js";
 import { KNOWN_SKILL_NAMES } from "../skill/registry.js";
 import {
   InstallSession,
@@ -25,6 +27,7 @@ import {
   openclawSkillPath,
   ruleArtifacts,
   skillArtifacts,
+  isRafters,
 } from "./install-files.js";
 
 /**
@@ -82,23 +85,18 @@ const RAFTER_MCP_ENTRY = {
 
 // ── helpers ────────────────────────────────────────────────────────────
 
+/** Delete a file rafter installed; one that was edited is copied first. */
+function removeInstalled(file: string): void {
+  removeUserFile(file, { copy: !isRafters(file) });
+}
+
+/** For status checks only. Before writing a file back, use `loadConfig`. */
 function readJson(p: string): Record<string, any> {
   try {
-    return JSON.parse(fs.readFileSync(p, "utf-8"));
+    return loadConfig(p);
   } catch {
     return {};
   }
-}
-
-function writeJson(p: string, obj: any): void {
-  const dir = path.dirname(p);
-  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(p, JSON.stringify(obj, null, 2), "utf-8");
-}
-
-function filterOutRafter<T>(arr: T[] | undefined, pred: (entry: any) => boolean): T[] {
-  if (!Array.isArray(arr)) return [];
-  return arr.filter((entry) => !pred(entry));
 }
 
 /** Remove a key from an object and return whether it existed. */
@@ -108,11 +106,11 @@ function removeKey(obj: Record<string, any> | undefined, key: string): boolean {
   return true;
 }
 
-/** True when a hook entry (matcher + hooks array) contains a rafter command matching a prefix. */
-function hookEntryMatchesRafter(entry: any, prefix: string): boolean {
+/** True when a hook entry (matcher + hooks array) holds rafter's `hook <sub>`. */
+function hookEntryMatchesRafter(entry: any, sub: string): boolean {
   const hooks = entry?.hooks;
   if (!Array.isArray(hooks)) return false;
-  return hooks.some((h) => String(h?.command ?? "").startsWith(prefix));
+  return hooks.some((h) => isRafterHook(h?.command, sub));
 }
 
 /** True when a file exists and contains the rafter marker block. */
@@ -139,7 +137,7 @@ function claudeCodeHooks(): ComponentSpec {
       const s = readJson(settingsPath);
       const pre = s.hooks?.PreToolUse ?? [];
       for (const entry of pre) {
-        if (hookEntryMatchesRafter(entry, "rafter hook pretool")) return true;
+        if (hookEntryMatchesRafter(entry, "pretool")) return true;
       }
       return false;
     },
@@ -147,9 +145,7 @@ function claudeCodeHooks(): ComponentSpec {
       if (!fs.existsSync(path.join(home, ".claude"))) {
         fs.mkdirSync(path.join(home, ".claude"), { recursive: true });
       }
-      const settings: Record<string, any> = fs.existsSync(settingsPath)
-        ? readJson(settingsPath)
-        : {};
+      const settings: Record<string, any> = loadConfig(settingsPath);
       settings.hooks ??= {};
       settings.hooks.PreToolUse ??= [];
       settings.hooks.PostToolUse ??= [];
@@ -157,20 +153,11 @@ function claudeCodeHooks(): ComponentSpec {
       const pre = { type: "command", command: "rafter hook pretool" };
       const post = { type: "command", command: "rafter hook posttool" };
 
-      settings.hooks.PreToolUse = filterOutRafter(
-        settings.hooks.PreToolUse,
-        (e) => hookEntryMatchesRafter(e, "rafter hook pretool"),
-      );
-      settings.hooks.PostToolUse = filterOutRafter(
-        settings.hooks.PostToolUse,
-        (e) => hookEntryMatchesRafter(e, "rafter hook posttool"),
-      );
+      settings.hooks.PreToolUse = withoutRafterHooks(settings.hooks.PreToolUse, "pretool");
+      settings.hooks.PostToolUse = withoutRafterHooks(settings.hooks.PostToolUse, "posttool");
       // Strip legacy SessionStart entry from <=0.7.4 installs.
       if (Array.isArray(settings.hooks.SessionStart)) {
-        settings.hooks.SessionStart = filterOutRafter(
-          settings.hooks.SessionStart,
-          (e) => hookEntryMatchesRafter(e, "rafter hook session-start"),
-        );
+        settings.hooks.SessionStart = withoutRafterHooks(settings.hooks.SessionStart, "session-start");
         if (settings.hooks.SessionStart.length === 0) delete settings.hooks.SessionStart;
       }
 
@@ -187,24 +174,15 @@ function claudeCodeHooks(): ComponentSpec {
     },
     uninstall: () => {
       if (!fs.existsSync(settingsPath)) return;
-      const settings = readJson(settingsPath);
+      const settings = loadConfig(settingsPath);
       if (settings.hooks?.PreToolUse) {
-        settings.hooks.PreToolUse = filterOutRafter(
-          settings.hooks.PreToolUse,
-          (e) => hookEntryMatchesRafter(e, "rafter hook pretool"),
-        );
+        settings.hooks.PreToolUse = withoutRafterHooks(settings.hooks.PreToolUse, "pretool");
       }
       if (settings.hooks?.PostToolUse) {
-        settings.hooks.PostToolUse = filterOutRafter(
-          settings.hooks.PostToolUse,
-          (e) => hookEntryMatchesRafter(e, "rafter hook posttool"),
-        );
+        settings.hooks.PostToolUse = withoutRafterHooks(settings.hooks.PostToolUse, "posttool");
       }
       if (Array.isArray(settings.hooks?.SessionStart)) {
-        settings.hooks.SessionStart = filterOutRafter(
-          settings.hooks.SessionStart,
-          (e) => hookEntryMatchesRafter(e, "rafter hook session-start"),
-        );
+        settings.hooks.SessionStart = withoutRafterHooks(settings.hooks.SessionStart, "session-start");
         if (settings.hooks.SessionStart.length === 0) delete settings.hooks.SessionStart;
       }
       writeJson(settingsPath, settings);
@@ -277,7 +255,7 @@ function skillsDirComponent(opts: {
     uninstall: () => {
       for (const p of destPaths) {
         if (fs.existsSync(p)) {
-          fs.rmSync(p, { force: true });
+          removeInstalled(p);
           const dir = path.dirname(p);
           try {
             if (fs.existsSync(dir) && fs.readdirSync(dir).length === 0) {
@@ -328,27 +306,21 @@ function codexHooks(): ComponentSpec {
       if (!fs.existsSync(hooksPath)) return false;
       const cfg = readJson(hooksPath);
       for (const entry of cfg.hooks?.PreToolUse ?? []) {
-        if (hookEntryMatchesRafter(entry, "rafter hook pretool")) return true;
+        if (hookEntryMatchesRafter(entry, "pretool")) return true;
       }
       return false;
     },
     install: () => {
       const dir = path.join(home, ".codex");
       if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-      const cfg: Record<string, any> = fs.existsSync(hooksPath) ? readJson(hooksPath) : {};
+      const cfg: Record<string, any> = loadConfig(hooksPath);
       cfg.hooks ??= {};
       cfg.hooks.PreToolUse ??= [];
       cfg.hooks.PostToolUse ??= [];
       const pre = { type: "command", command: "rafter hook pretool" };
       const post = { type: "command", command: "rafter hook posttool" };
-      cfg.hooks.PreToolUse = filterOutRafter(
-        cfg.hooks.PreToolUse,
-        (e) => hookEntryMatchesRafter(e, "rafter hook pretool"),
-      );
-      cfg.hooks.PostToolUse = filterOutRafter(
-        cfg.hooks.PostToolUse,
-        (e) => hookEntryMatchesRafter(e, "rafter hook posttool"),
-      );
+      cfg.hooks.PreToolUse = withoutRafterHooks(cfg.hooks.PreToolUse, "pretool");
+      cfg.hooks.PostToolUse = withoutRafterHooks(cfg.hooks.PostToolUse, "posttool");
       // Bash + apply_patch per Codex hook docs (rf-ovql verification). PostToolUse
       // mirrors that write/exec surface (narrowed from `.*` to skip Read/MCP log
       // noise), matching claude-code posttool scoping (sable-h0ah).
@@ -358,18 +330,12 @@ function codexHooks(): ComponentSpec {
     },
     uninstall: () => {
       if (!fs.existsSync(hooksPath)) return;
-      const cfg = readJson(hooksPath);
+      const cfg = loadConfig(hooksPath);
       if (cfg.hooks?.PreToolUse) {
-        cfg.hooks.PreToolUse = filterOutRafter(
-          cfg.hooks.PreToolUse,
-          (e) => hookEntryMatchesRafter(e, "rafter hook pretool"),
-        );
+        cfg.hooks.PreToolUse = withoutRafterHooks(cfg.hooks.PreToolUse, "pretool");
       }
       if (cfg.hooks?.PostToolUse) {
-        cfg.hooks.PostToolUse = filterOutRafter(
-          cfg.hooks.PostToolUse,
-          (e) => hookEntryMatchesRafter(e, "rafter hook posttool"),
-        );
+        cfg.hooks.PostToolUse = withoutRafterHooks(cfg.hooks.PostToolUse, "posttool");
       }
       writeJson(hooksPath, cfg);
     },
@@ -398,20 +364,20 @@ function claudeCodeMcp(): ComponentSpec {
       return !!cfg.mcpServers?.rafter;
     },
     install: () => {
-      const cfg: Record<string, any> = fs.existsSync(mcpPath) ? readJson(mcpPath) : {};
+      const cfg: Record<string, any> = loadConfig(mcpPath);
       cfg.mcpServers ??= {};
       cfg.mcpServers.rafter = { ...RAFTER_MCP_ENTRY };
       writeJson(mcpPath, cfg);
     },
     uninstall: () => {
       if (!fs.existsSync(mcpPath)) return;
-      const cfg = readJson(mcpPath);
+      const cfg = loadConfig(mcpPath);
       if (!removeKey(cfg.mcpServers, "rafter")) return;
       if (cfg.mcpServers && Object.keys(cfg.mcpServers).length === 0) {
         delete cfg.mcpServers;
       }
       if (Object.keys(cfg).length === 0) {
-        fs.unlinkSync(mcpPath);
+        removeUserFile(mcpPath);
       } else {
         writeJson(mcpPath, cfg);
       }
@@ -441,7 +407,7 @@ function cursorHooks(): ComponentSpec {
       const cfg = readJson(hooksPath);
       for (const { event } of CURSOR_HOOK_EVENTS) {
         for (const entry of cfg.hooks?.[event] ?? []) {
-          if (String(entry?.command ?? "").includes("rafter hook")) return true;
+          if (isRafterHook(entry?.command, "pretool") || isRafterHook(entry?.command, "posttool")) return true;
         }
       }
       return false;
@@ -449,28 +415,22 @@ function cursorHooks(): ComponentSpec {
     install: () => {
       const dir = path.join(home, ".cursor");
       if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-      const cfg: Record<string, any> = fs.existsSync(hooksPath) ? readJson(hooksPath) : {};
+      const cfg: Record<string, any> = loadConfig(hooksPath);
       cfg.version ??= 1;
       cfg.hooks ??= {};
       for (const { event, command } of CURSOR_HOOK_EVENTS) {
         cfg.hooks[event] ??= [];
-        cfg.hooks[event] = filterOutRafter(
-          cfg.hooks[event],
-          (e) => String(e?.command ?? "").includes("rafter hook"),
-        );
+        cfg.hooks[event] = withoutRafterHooks(cfg.hooks[event], "pretool", "posttool");
         cfg.hooks[event].push({ command, type: "command", timeout: 5000 });
       }
       writeJson(hooksPath, cfg);
     },
     uninstall: () => {
       if (!fs.existsSync(hooksPath)) return;
-      const cfg = readJson(hooksPath);
+      const cfg = loadConfig(hooksPath);
       for (const { event } of CURSOR_HOOK_EVENTS) {
         if (cfg.hooks?.[event]) {
-          cfg.hooks[event] = filterOutRafter(
-            cfg.hooks[event],
-            (e) => String(e?.command ?? "").includes("rafter hook"),
-          );
+          cfg.hooks[event] = withoutRafterHooks(cfg.hooks[event], "pretool", "posttool");
         }
       }
       writeJson(hooksPath, cfg);
@@ -507,10 +467,10 @@ function cursorInstructions(): ComponentSpec {
     uninstall: () => {
       for (const name of CURSOR_RULE_SKILLS) {
         const p = path.join(rulesDir, `${name}.mdc`);
-        if (fs.existsSync(p)) fs.rmSync(p, { force: true });
+        if (fs.existsSync(p)) removeInstalled(p);
       }
       retireInstructionFile(legacyPath);
-      if (fs.existsSync(agentPath)) fs.rmSync(agentPath, { force: true });
+      if (fs.existsSync(agentPath)) removeInstalled(agentPath);
     },
   };
 }
@@ -533,14 +493,14 @@ function cursorMcp(): ComponentSpec {
     install: () => {
       const dir = path.join(home, ".cursor");
       if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-      const cfg: Record<string, any> = fs.existsSync(mcpPath) ? readJson(mcpPath) : {};
+      const cfg: Record<string, any> = loadConfig(mcpPath);
       cfg.mcpServers ??= {};
       cfg.mcpServers.rafter = { ...RAFTER_MCP_ENTRY };
       writeJson(mcpPath, cfg);
     },
     uninstall: () => {
       if (!fs.existsSync(mcpPath)) return;
-      const cfg = readJson(mcpPath);
+      const cfg = loadConfig(mcpPath);
       if (removeKey(cfg.mcpServers, "rafter")) writeJson(mcpPath, cfg);
     },
   };
@@ -560,25 +520,19 @@ function geminiHooks(): ComponentSpec {
       if (!fs.existsSync(settingsPath)) return false;
       const s = readJson(settingsPath);
       for (const entry of s.hooks?.BeforeTool ?? []) {
-        if (hookEntryMatchesRafter(entry, "rafter hook pretool")) return true;
+        if (hookEntryMatchesRafter(entry, "pretool")) return true;
       }
       return false;
     },
     install: () => {
       const dir = path.join(home, ".gemini");
       if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-      const s: Record<string, any> = fs.existsSync(settingsPath) ? readJson(settingsPath) : {};
+      const s: Record<string, any> = loadConfig(settingsPath);
       s.hooks ??= {};
       s.hooks.BeforeTool ??= [];
       s.hooks.AfterTool ??= [];
-      s.hooks.BeforeTool = filterOutRafter(
-        s.hooks.BeforeTool,
-        (e) => hookEntryMatchesRafter(e, "rafter hook pretool"),
-      );
-      s.hooks.AfterTool = filterOutRafter(
-        s.hooks.AfterTool,
-        (e) => hookEntryMatchesRafter(e, "rafter hook posttool"),
-      );
+      s.hooks.BeforeTool = withoutRafterHooks(s.hooks.BeforeTool, "pretool");
+      s.hooks.AfterTool = withoutRafterHooks(s.hooks.AfterTool, "posttool");
       // Explicit Gemini built-in tool names per geminicli.com/docs/hooks/reference
       // (rf-044o verification).
       // No tool is named `edit`: Gemini's edit tool is `replace`.
@@ -594,18 +548,12 @@ function geminiHooks(): ComponentSpec {
     },
     uninstall: () => {
       if (!fs.existsSync(settingsPath)) return;
-      const s = readJson(settingsPath);
+      const s = loadConfig(settingsPath);
       if (s.hooks?.BeforeTool) {
-        s.hooks.BeforeTool = filterOutRafter(
-          s.hooks.BeforeTool,
-          (e) => hookEntryMatchesRafter(e, "rafter hook pretool"),
-        );
+        s.hooks.BeforeTool = withoutRafterHooks(s.hooks.BeforeTool, "pretool");
       }
       if (s.hooks?.AfterTool) {
-        s.hooks.AfterTool = filterOutRafter(
-          s.hooks.AfterTool,
-          (e) => hookEntryMatchesRafter(e, "rafter hook posttool"),
-        );
+        s.hooks.AfterTool = withoutRafterHooks(s.hooks.AfterTool, "posttool");
       }
       writeJson(settingsPath, s);
     },
@@ -630,14 +578,14 @@ function geminiMcp(): ComponentSpec {
     install: () => {
       const dir = path.join(home, ".gemini");
       if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-      const s: Record<string, any> = fs.existsSync(settingsPath) ? readJson(settingsPath) : {};
+      const s: Record<string, any> = loadConfig(settingsPath);
       s.mcpServers ??= {};
       s.mcpServers.rafter = { ...RAFTER_MCP_ENTRY };
       writeJson(settingsPath, s);
     },
     uninstall: () => {
       if (!fs.existsSync(settingsPath)) return;
-      const s = readJson(settingsPath);
+      const s = loadConfig(settingsPath);
       if (removeKey(s.mcpServers, "rafter")) writeJson(settingsPath, s);
     },
   };
@@ -674,7 +622,7 @@ function windsurfRules(): ComponentSpec {
     uninstall: () => {
       for (const name of WINDSURF_RULE_SKILLS) {
         const p = path.join(rulesDir, `${name}.md`);
-        if (fs.existsSync(p)) fs.rmSync(p, { force: true });
+        if (fs.existsSync(p)) removeInstalled(p);
       }
     },
   };
@@ -698,14 +646,14 @@ function windsurfMcp(): ComponentSpec {
     install: () => {
       const dir = path.join(home, ".codeium", "windsurf");
       if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-      const cfg: Record<string, any> = fs.existsSync(mcpPath) ? readJson(mcpPath) : {};
+      const cfg: Record<string, any> = loadConfig(mcpPath);
       cfg.mcpServers ??= {};
       cfg.mcpServers.rafter = { ...RAFTER_MCP_ENTRY };
       writeJson(mcpPath, cfg);
     },
     uninstall: () => {
       if (!fs.existsSync(mcpPath)) return;
-      const cfg = readJson(mcpPath);
+      const cfg = loadConfig(mcpPath);
       if (removeKey(cfg.mcpServers, "rafter")) writeJson(mcpPath, cfg);
     },
   };
@@ -732,7 +680,7 @@ function continueRules(): ComponentSpec {
     uninstall: () => {
       for (const name of CONTINUE_RULE_SKILLS) {
         const p = path.join(rulesDir, `${name}.md`);
-        if (fs.existsSync(p)) fs.rmSync(p, { force: true });
+        if (fs.existsSync(p)) removeInstalled(p);
       }
     },
   };
@@ -759,7 +707,7 @@ function continueMcp(): ComponentSpec {
     install: () => {
       const dir = path.join(home, ".continue");
       if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-      const cfg: Record<string, any> = fs.existsSync(configPath) ? readJson(configPath) : {};
+      const cfg: Record<string, any> = loadConfig(configPath, "JSON", { serverList: true });
       if (Array.isArray(cfg.mcpServers)) {
         cfg.mcpServers = cfg.mcpServers.filter((s: any) => s?.name !== "rafter");
         cfg.mcpServers.push({ name: "rafter", ...RAFTER_MCP_ENTRY });
@@ -771,7 +719,7 @@ function continueMcp(): ComponentSpec {
     },
     uninstall: () => {
       if (!fs.existsSync(configPath)) return;
-      const cfg = readJson(configPath);
+      const cfg = loadConfig(configPath, "JSON", { serverList: true });
       let changed = false;
       if (Array.isArray(cfg.mcpServers)) {
         const before = cfg.mcpServers.length;
@@ -822,19 +770,20 @@ function hermesMcp(): ComponentSpec {
     install: () => {
       const dir = path.join(home, ".hermes");
       if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-      const cfg = readYaml();
+      const cfg = loadConfig(configPath, "YAML");
       if (!cfg.mcp_servers || typeof cfg.mcp_servers !== "object" || Array.isArray(cfg.mcp_servers)) {
         cfg.mcp_servers = {};
       }
       cfg.mcp_servers.rafter = { ...RAFTER_MCP_ENTRY };
-      fs.writeFileSync(configPath, yaml.dump(cfg), "utf-8");
+      writeYaml(configPath, cfg);
     },
     uninstall: () => {
       if (!fs.existsSync(configPath)) return;
-      const cfg = readYaml();
+      const cfg = loadConfig(configPath, "YAML");
       const servers = cfg.mcp_servers;
       if (servers && typeof servers === "object" && !Array.isArray(servers) && removeKey(servers, "rafter")) {
-        fs.writeFileSync(configPath, yaml.dump(cfg), "utf-8");
+        if (Object.keys(servers).length === 0) delete cfg.mcp_servers;
+        writeYaml(configPath, cfg);
       }
     },
   };
@@ -871,7 +820,7 @@ function openCodeMcp(): ComponentSpec {
     install: () => {
       const dir = path.join(home, ".config", "opencode");
       if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-      let cfg: Record<string, any> = fs.existsSync(configPath) ? readJson(configPath) : {};
+      let cfg: Record<string, any> = loadConfig(configPath);
       // Guard against valid-but-non-object top-level JSON (array/string/number).
       if (!cfg || typeof cfg !== "object" || Array.isArray(cfg)) cfg = {};
       if (!cfg.$schema) cfg.$schema = "https://opencode.ai/config.json";
@@ -881,7 +830,7 @@ function openCodeMcp(): ComponentSpec {
     },
     uninstall: () => {
       if (!fs.existsSync(configPath)) return;
-      const cfg = readJson(configPath);
+      const cfg = loadConfig(configPath);
       if (removeKey(cfg.mcp, "rafter")) writeJson(configPath, cfg);
     },
   };
@@ -927,36 +876,7 @@ function aiderRead(): ComponentSpec {
     install: () => {
       injectInstructionFile(rafterMdPath);
       injectAiderNote(rafterMdPath);
-      let raw = fs.existsSync(configPath) ? fs.readFileSync(configPath, "utf-8") : "";
-      // Strip legacy mcp-server-command silent-no-op (rf-du2o migration).
-      raw = raw.replace(
-        /\n?#\s*Rafter security MCP server\s*\nmcp-server-command:\s*rafter\s+mcp\s+serve\s*\n?/g,
-        "\n",
-      );
-      raw = raw.replace(/^mcp-server-command:\s*rafter\s+mcp\s+serve\s*\n?/gm, "");
-
-      let parsed: Record<string, any> = {};
-      if (raw.trim().length > 0) {
-        try {
-          const loaded = yaml.load(raw);
-          if (loaded && typeof loaded === "object" && !Array.isArray(loaded)) {
-            parsed = loaded as Record<string, any>;
-          }
-        } catch {
-          // Unparseable YAML — append safely without touching existing content.
-          if (!new RegExp(`\\b${READ_ENTRY}\\b`).test(raw)) {
-            const sep = raw.length > 0 && !raw.endsWith("\n") ? "\n" : "";
-            fs.writeFileSync(configPath, `${raw}${sep}read:\n  - ${READ_ENTRY}\n`, "utf-8");
-          }
-          return;
-        }
-      }
-      let reads: string[] = [];
-      if (Array.isArray(parsed.read)) reads = parsed.read.map(String);
-      else if (typeof parsed.read === "string") reads = [parsed.read];
-      if (!reads.includes(READ_ENTRY)) reads.push(READ_ENTRY);
-      parsed.read = reads;
-      fs.writeFileSync(configPath, yaml.dump(parsed), "utf-8");
+      addAiderRead(configPath);
     },
     uninstall: () => {
       // Excise only the managed block; any user content in RAFTER.md survives.
@@ -969,22 +889,31 @@ function aiderRead(): ComponentSpec {
       if (fs.existsSync(rafterMdPath) && (strippedMain || strippedNote)) {
         try {
           if (fs.readFileSync(rafterMdPath, "utf-8").trim() === "") {
-            fs.rmSync(rafterMdPath, { force: true });
+            removeUserFile(rafterMdPath);
           }
         } catch { /* best-effort */ }
       }
       if (!fs.existsSync(configPath)) return;
       const raw = fs.readFileSync(configPath, "utf-8");
+      let parsed: any;
       try {
-        const parsed = yaml.load(raw) as any;
+        parsed = yaml.load(raw);
+      } catch (e) {
+        throw new UnusableConfig(configPath, `it is not valid YAML (${String((e as Error).message).replace(/\s+/g, " ")})`);
+      }
+      if (parsed !== undefined && parsed !== null && (typeof parsed !== "object" || Array.isArray(parsed))) {
+        throw new UnusableConfig(configPath, "its YAML is not a mapping of keys to values");
+      }
+      try {
         if (parsed && Array.isArray(parsed.read)) {
           parsed.read = parsed.read.filter((p: any) => String(p) !== READ_ENTRY);
           if (parsed.read.length === 0) delete parsed.read;
         } else if (parsed && parsed.read === READ_ENTRY) {
           delete parsed.read;
         }
-        fs.writeFileSync(configPath, yaml.dump(parsed ?? {}), "utf-8");
-      } catch {
+        writeYaml(configPath, parsed ?? {});
+      } catch (e) {
+        if (e instanceof LeftAlone) throw e;
         /* preserve unparseable file */
       }
     },
@@ -1007,7 +936,7 @@ function openclawSkill(): ComponentSpec {
       cleanupLegacyOpenClaw(s);
     }),
     uninstall: () => {
-      if (fs.existsSync(skillPath)) fs.rmSync(skillPath, { force: true });
+      if (fs.existsSync(skillPath)) removeInstalled(skillPath);
     },
   };
 }
@@ -1095,14 +1024,10 @@ export function snapshotComponents(): ComponentStatus[] {
 /**
  * Update ~/.rafter/config.json to record that `id` was just installed (enabled=true)
  * or uninstalled (enabled=false). Safe to call multiple times; idempotent.
+ * Returns false when the config file could not be changed.
  *
- * Writes the full `agent.components` map in one shot rather than using dot-notation
- * `set("agent.components.<id>", ...)` — component IDs contain dots which the
- * dot-path setter would otherwise split into nested keys.
+ * The path is an array because component IDs contain dots.
  */
-export function recordComponentState(id: string, enabled: boolean): void {
-  const cm = new ConfigManager();
-  const existing = (cm.get("agent.components") ?? {}) as Record<string, any>;
-  existing[id] = { enabled, updatedAt: new Date().toISOString() };
-  cm.set("agent.components", existing);
+export function recordComponentState(id: string, enabled: boolean): boolean {
+  return new ConfigManager().record(["agent", "components", id], { enabled, updatedAt: new Date().toISOString() });
 }

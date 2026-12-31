@@ -30,6 +30,7 @@ vi.mock("../src/core/config-manager.js", () => ({
 }));
 
 vi.mock("../src/core/policy-loader.js", () => ({
+  findPolicyFile: () => null,
   loadPolicy: () =>
     state.policyFlag === undefined
       ? null
@@ -191,7 +192,7 @@ describe("confirmPlusScan", () => {
     state.globalFlag = true;
     state.promptAnswer = true;
     (process.stdin as any).isTTY = true;
-    await expect(confirmPlusScan({ mode: "plus" })).resolves.toBeUndefined();
+    await expect(confirmPlusScan({ mode: "plus" })).resolves.toBe(true);
     expect(exitSpy).not.toHaveBeenCalled();
   });
 

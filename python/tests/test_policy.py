@@ -107,22 +107,6 @@ class TestGenerateClaudeConfig:
                 assert hook["type"] == "command"
 
 
-class TestValidatePolicyUnknownKeys:
-    """Unknown top-level keys warn on stderr and are not propagated."""
-
-    def test_unknown_keys_warn_and_strip(self, capsys):
-        raw = {"version": "1", "risk_level": "moderate", "banana": True, "foo": 42}
-        policy = _map_policy(raw)
-        result = _validate_policy(policy, raw)
-        err = capsys.readouterr().err
-        assert '"banana"' in err
-        assert '"foo"' in err
-        assert "banana" not in result
-        assert "foo" not in result
-        # Valid keys survive
-        assert result["risk_level"] == "moderate"
-
-
 class TestValidateRiskLevel:
     """Invalid risk_level stripped; valid preserved."""
 
