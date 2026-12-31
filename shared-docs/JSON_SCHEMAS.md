@@ -2101,8 +2101,8 @@ The following blocks were decoded from real suppressed and unreadable calls:
 | `unreadable[].file` | string | Each failed read | Requested unreadable path. | U |
 | `unreadable[].error` | string | Each failed read | Runtime/platform diagnostic, not an enum. | U |
 
-A deliberately missing path raised a protocol-level error (-32603) in the Node
-capture; Python returned `isError: true` with plain diagnostic text. A requested
+A path that does not exist returns a tool error, `Path not found: <path>`, in
+both runtimes. A requested
 but absent Betterleaks engine returned a tool error. There is no external-engine
 success example here.
 
@@ -2323,7 +2323,8 @@ result reuse. Credentials came from the operator's environment, not argv.
 The first object is the actual **HTTP submission response**, not a CLI stdout
 object. The normal run wrote `Scan ID:` and progress to stderr, then emitted
 the completed report on stdout. `--skip-interactive` returns without that final
-JSON; adding `--quiet` also hides the ID. Saving the response/ID before polling
+JSON and prints `{"scan_id": "<scan-id>"}` on stdout instead, also with `--quiet`.
+Before 0.14.0 it printed nothing on stdout. Saving the response/ID before polling
 allows later retrieval without a second submission.
 
 ```json

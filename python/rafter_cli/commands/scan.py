@@ -19,6 +19,7 @@ from ..utils.formatter import fmt
 from rich import print as rprint
 
 from ..core.usage_counters import count_scan
+from .limit_gate import OVERRIDE_LIMIT_HELP
 
 scan_app = typer.Typer(
     name="scan",
@@ -57,12 +58,13 @@ def scan_default(
     repo_url: Optional[str] = typer.Option(None, "--repo-url", help="full https clone URL for non-github remotes (default: auto-detected)"),
     skip_interactive: bool = typer.Option(False, "--skip-interactive", help="do not wait for scan to complete"),
     yes: bool = typer.Option(False, "--yes", "-y", help="confirm a paid Plus scan without prompting (when scan.plus_requires_approval is on)"),
+    override_limit: Optional[str] = typer.Option(None, "--override-limit", metavar="REASON", help=OVERRIDE_LIMIT_HELP),
     quiet: bool = typer.Option(False, "--quiet", help="suppress status messages"),
 ):
     """Scan for security issues. Defaults to remote scan."""
     if ctx.invoked_subcommand is None:
         # No subcommand — run remote scan
-        _run_remote_scan(repo, branch, api_key, fmt_, skip_interactive, quiet, mode, github_token, provider, repo_url, yes)
+        _run_remote_scan(repo, branch, api_key, fmt_, skip_interactive, quiet, mode, github_token, provider, repo_url, yes, override_limit)
 
 
 # ── rafter scan remote ────────────────────────────────────────────────
@@ -79,16 +81,17 @@ def scan_remote(
     repo_url: Optional[str] = typer.Option(None, "--repo-url", help="full https clone URL for non-github remotes (default: auto-detected)"),
     skip_interactive: bool = typer.Option(False, "--skip-interactive", help="do not wait for scan to complete"),
     yes: bool = typer.Option(False, "--yes", "-y", help="confirm a paid Plus scan without prompting (when scan.plus_requires_approval is on)"),
+    override_limit: Optional[str] = typer.Option(None, "--override-limit", metavar="REASON", help=OVERRIDE_LIMIT_HELP),
     quiet: bool = typer.Option(False, "--quiet", help="suppress status messages"),
 ):
     """Trigger a remote backend security scan (explicit alias for 'rafter run')."""
-    _run_remote_scan(repo, branch, api_key, fmt_, skip_interactive, quiet, mode, github_token, provider, repo_url, yes)
+    _run_remote_scan(repo, branch, api_key, fmt_, skip_interactive, quiet, mode, github_token, provider, repo_url, yes, override_limit)
 
 
-def _run_remote_scan(repo, branch, api_key, fmt_, skip_interactive, quiet, mode="fast", github_token=None, provider=None, repo_url=None, yes=False):
+def _run_remote_scan(repo, branch, api_key, fmt_, skip_interactive, quiet, mode="fast", github_token=None, provider=None, repo_url=None, yes=False, override_limit=None):
     """Shared handler: invoke remote scan (same logic as `rafter run`)."""
     from ..commands.backend import _do_remote_scan
-    _do_remote_scan(repo, branch, api_key, fmt_, skip_interactive, quiet, mode, github_token=github_token, provider=provider, repo_url=repo_url, yes=yes)
+    _do_remote_scan(repo, branch, api_key, fmt_, skip_interactive, quiet, mode, github_token=github_token, provider=provider, repo_url=repo_url, yes=yes, override_limit=override_limit)
 
 
 # ── rafter scan local ─────────────────────────────────────────────────
@@ -102,7 +105,8 @@ def scan_local(
     out: Optional[str] = typer.Option(None, "--out", help="Write the --json/--format output to this file instead of stdout (status lines still go to stderr)"),
     staged: bool = typer.Option(False, "--staged", help="Scan only git staged files"),
     diff: Optional[str] = typer.Option(None, "--diff", help="Scan files changed since a git ref"),
-    range_: Optional[str] = typer.Option(None, "--range", help="Scan only files changed in a git commit range, e.g. main..HEAD"),
+    range_: Optional[str] = typer.Option(None, "--range", help="Scan what the commits of a git range add, and their messages, e.g. main..HEAD"),
+    range_exclude: Optional[List[str]] = typer.Option(None, "--range-exclude", help="With --range: leave out commits reachable from a revision or refs/ prefix (repeatable)"),
     engine: str = typer.Option("auto", "--engine", help="betterleaks or patterns"),
     baseline: bool = typer.Option(False, "--baseline", help="Filter findings present in the saved baseline"),
     watch: bool = typer.Option(False, "--watch", help="Watch for file changes and re-scan on change"),
@@ -125,6 +129,7 @@ def scan_local(
         _load_baseline_entries,
         _run_git_added_line_scan,
         _reject_option_like_ref,
+        _run_git_range_scan,
     )
     from ..core.config_manager import ConfigManager
     from ..core.custom_patterns import load_suppressions, policy_ignore_to_suppressions
@@ -168,6 +173,10 @@ def scan_local(
     resolved_scan_path = os.path.abspath(path)
     git_cwd = resolved_scan_path if os.path.isdir(resolved_scan_path) else None
 
+    if range_exclude and not range_:
+        print("Error: --range-exclude needs --range", file=sys.stderr)
+        raise typer.Exit(code=2)
+
     # --diff
     if diff:
         _reject_option_like_ref(diff)
@@ -188,19 +197,16 @@ def scan_local(
         )
         return
 
-    # --range (a commit range a..b; reuses the diff plumbing so a user can scope
-    # the scan to the changed files on a huge repo)
+    # --range (what the commits of a range a..b carry)
     if range_:
-        _reject_option_like_ref(range_)
-        _run_git_added_line_scan(
-            ["--diff-filter=ACMRT", range_],
+        _run_git_range_scan(
+            range_,
+            range_exclude,
             git_cwd,
             custom_patterns,
             scan_cfg,
             baseline_entries,
             suppressions,
-            f"files changed in {range_}",
-            f"No files changed in {range_}",
             json_output=json_output,
             quiet=quiet,
             format=format,
@@ -243,13 +249,15 @@ def scan_local(
 
     scan_start = time.monotonic()
     eng, select_reason = _select_engine(engine, quiet, auto_update_enabled)
-    report = _build_engine_report(engine, eng, select_reason)
+    report = _build_engine_report(engine, eng, select_reason).with_exclusions(scan_cfg)
 
     all_results = []
     for p in resolved_paths:
         if os.path.isdir(p):
             if not quiet:
                 print(f"Scanning directory: {p} ({_engine_label(eng)})", file=sys.stderr)
+            if not history:
+                report.walked = True
             all_results.extend(_scan_directory(p, eng, scan_cfg, history=history, respect_gitignore=gitignore, report=report))
         else:
             if not quiet:
@@ -257,7 +265,7 @@ def scan_local(
             all_results.extend(_scan_file(p, eng, custom_patterns, report=report))
 
     count_scan(report, time.monotonic() - scan_start)
-    filtered = _apply_baseline(all_results, baseline_entries)
+    filtered = _apply_baseline(all_results, baseline_entries, report.excluded)
     _output_scan_results(filtered, json_output, quiet, format=format, suppressions=suppressions, report=report, out=out)
 
 
@@ -284,7 +292,8 @@ def secrets(
     out: Optional[str] = typer.Option(None, "--out", help="Write the --json/--format output to this file instead of stdout (status lines still go to stderr)"),
     staged: bool = typer.Option(False, "--staged", help="Scan only git staged files"),
     diff: Optional[str] = typer.Option(None, "--diff", help="Scan files changed since a git ref"),
-    range_: Optional[str] = typer.Option(None, "--range", help="Scan only files changed in a git commit range, e.g. main..HEAD"),
+    range_: Optional[str] = typer.Option(None, "--range", help="Scan what the commits of a git range add, and their messages, e.g. main..HEAD"),
+    range_exclude: Optional[List[str]] = typer.Option(None, "--range-exclude", help="With --range: leave out commits reachable from a revision or refs/ prefix (repeatable)"),
     engine: str = typer.Option("auto", "--engine", help="betterleaks or patterns"),
     baseline: bool = typer.Option(False, "--baseline", help="Filter findings present in the saved baseline"),
     watch: bool = typer.Option(False, "--watch", help="Watch for file changes and re-scan on change"),
@@ -302,6 +311,7 @@ def secrets(
         staged=staged,
         diff=diff,
         range_=range_,
+        range_exclude=range_exclude,
         engine=engine,
         baseline=baseline,
         watch=watch,

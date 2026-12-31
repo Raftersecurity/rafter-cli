@@ -15,11 +15,15 @@ inputs:
     required: false
     default: 'fast'
   severity-threshold:
-    description: 'Fail the check if findings at this severity or above are found. Options: critical, high, medium, low, none. Default "none" so first-install never breaks a build; once you''ve triaged the baseline, set to "high" to enforce.'
+    description: 'Fail the check if findings at this severity or above are found. Options: critical, high, medium, low, none. Rafter rates its most serious findings "error", which counts as high, so use "high" to fail on them. Default "none" so first-install never breaks a build; once you''ve triaged the baseline, set to "high" to enforce.'
     required: false
     default: 'none'
   allow-partial:
-    description: 'What to do when severity-threshold is set and a scan did not finish completely. "false" fails the check, "true" accepts the scan. Unset: the check still passes, with an error annotation; a coming release will fail it.'
+    description: 'What to do when severity-threshold is set and a scan did not finish completely. "false" fails the check, "true" accepts the scan. Unset: the check still passes, with an error annotation; a later release will fail it.'
+    required: false
+    default: ''
+  override-limit:
+    description: 'Start the scan although a limit in the checked-out .rafter.yml (scan.monthly_cap or scan.require_approval) stops it: say who allowed it and why. The log shows it.'
     required: false
     default: ''
   comment-on-pr:
@@ -47,7 +51,7 @@ outputs:
     description: 'Total number of findings'
     value: ${{ steps.results.outputs.findings_count }}
   critical-count:
-    description: 'Number of critical/error findings'
+    description: 'Number of findings rated critical. Findings rated "error" are in high-count'
     value: ${{ steps.results.outputs.critical_count }}
   high-count:
     description: 'Number of high/error findings'
@@ -62,7 +66,7 @@ outputs:
     description: '"true" when some scanners did not finish, so findings may be missing. Empty otherwise.'
     value: ${{ steps.results.outputs.partial }}
   status:
-    description: 'Scan status: completed, skipped (a fork or Dependabot run that cannot be scanned), failed, timeout, unreadable (the scan may have finished but its report could not be read), rate-limited (the API throttled us until the retry budget ran out), or unreachable (the Rafter API could not be contacted)'
+    description: 'Scan status: completed, skipped (a fork or Dependabot run that cannot be scanned, or a scan limit in .rafter.yml), failed, timeout, unreadable (the scan may have finished but its report could not be read), rate-limited (the API throttled us until the retry budget ran out), or unreachable (the Rafter API could not be contacted)'
     value: ${{ steps.results.outputs.status || steps.poll.outputs.status || steps.scan.outputs.status }}
 
 runs:
@@ -86,7 +90,11 @@ runs:
         GH_BRANCH: ${{ github.head_ref || github.ref_name }}
         PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
         SEVERITY_THRESHOLD: ${{ inputs.severity-threshold }}
+        OVERRIDE_LIMIT: ${{ inputs.override-limit }}
       run: |
+        source "${{ github.action_path }}/lib/severity.sh"
+        source "${{ github.action_path }}/lib/scan-limits.sh"
+
         if ! command -v jq >/dev/null 2>&1; then
           echo "::error::This runner has no 'jq'. Install it (for example: apt-get install -y jq) and re-run."
           exit 1
@@ -122,6 +130,21 @@ runs:
           exit 1
         fi
 
+        # The limits the CLI keeps for `rafter run`, as far as a runner can.
+        LIMIT=$(rafter_limit_reached "${GITHUB_WORKSPACE:-.}")
+        if [ -n "$LIMIT" ] && [ -n "$OVERRIDE_LIMIT" ]; then
+          rafter_say warning "Scan limit overridden. ${LIMIT} Reason given: $(printf '%s' "$OVERRIDE_LIMIT" | rafter_clean 500)"
+        elif [ -n "$LIMIT" ]; then
+          if [ "$SEVERITY_THRESHOLD" = "none" ]; then
+            rafter_say warning "NOT SCANNED. ${LIMIT}"
+            echo "status=skipped" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          rafter_say error "NOT SCANNED. ${LIMIT}"
+          echo "::error::severity-threshold is set, so this check does not pass unscanned code. With a person's permission, the 'override-limit' input starts the scan."
+          exit 1
+        fi
+
         # --fail-with-body: non-2xx → body printed to stdout AND exit nonzero.
         # We capture body+status separately so future failures self-explain
         # (instead of just "curl exit 22"). API key never echoed.
@@ -143,7 +166,8 @@ runs:
           -d "$PAYLOAD" \
           "${RAFTER_URL}/api/static/scan") || {
             echo "::error::curl transport error contacting ${RAFTER_URL}/api/static/scan"
-            cat "$BODY_FILE" || true
+            BODY=$(rafter_clean 500 < "$BODY_FILE" || true)
+            if [ -n "$BODY" ]; then rafter_say error "Server response: ${BODY}"; fi
             rm -f "$BODY_FILE"
             exit 1
           }
@@ -152,12 +176,12 @@ runs:
         rm -f "$BODY_FILE"
 
         if [ "$HTTP_CODE" -lt 200 ] || [ "$HTTP_CODE" -ge 300 ]; then
-          ERROR=$(echo "$RESPONSE" | jq -r '.error // empty' 2>/dev/null | tr -d '\r\n' | cut -c1-200 || true)
+          ERROR=$(echo "$RESPONSE" | jq -r '.error // empty' 2>/dev/null | rafter_clean 200 || true)
           echo "::error::Rafter scan trigger failed: HTTP ${HTTP_CODE}"
           if [ -n "$ERROR" ]; then
-            echo "::error::Server: ${ERROR}"
+            rafter_say error "Server: ${ERROR}"
           else
-            echo "Server response: $(printf '%s' "$RESPONSE" | tr -d '\r\n' | cut -c1-500)"
+            rafter_say error "Server response: $(printf '%s' "$RESPONSE" | rafter_clean 500)"
           fi
           case "$HTTP_CODE" in
             401) echo "::error::Check the RAFTER_API_KEY secret; keys are managed at https://rafter.so/account." ;;
@@ -178,8 +202,8 @@ runs:
             ;;
         esac
         if [ -z "$SCAN_ID" ]; then
-          ERROR=$(echo "$RESPONSE" | jq -r '.error // "the response was not from the Rafter API"' 2>/dev/null | tr -d '\r\n' | cut -c1-200 || echo "the response was not from the Rafter API")
-          echo "::error::Failed to trigger scan (HTTP ${HTTP_CODE}): ${ERROR}"
+          ERROR=$(echo "$RESPONSE" | jq -r '.error // "the response was not from the Rafter API"' 2>/dev/null | rafter_clean 200 || echo "the response was not from the Rafter API")
+          rafter_say error "Failed to trigger scan (HTTP ${HTTP_CODE}): ${ERROR:-the response was empty}"
           exit 1
         fi
 
@@ -196,6 +220,8 @@ runs:
         SCAN_ID: ${{ steps.scan.outputs.scan_id }}
         TIMEOUT_MINUTES: ${{ inputs.timeout-minutes }}
       run: |
+        source "${{ github.action_path }}/lib/severity.sh"
+
         # sable-l10k — a report is not durable the instant the scan flips to
         # completed, so a poll can legitimately hit a 5xx (in practice
         # "Failed to fetch report from storage: Object not found") on a scan
@@ -247,12 +273,12 @@ runs:
               if [ "$TRANSIENT_FAILURES" -ge "$MAX_TRANSIENT_FAILURES" ]; then
                 echo "::error::Rafter could not reach the API for scan ${SCAN_ID} after ${MAX_TRANSIENT_FAILURES} attempts."
                 echo "::error::Check that ${RAFTER_URL} is reachable from this runner."
-                echo "::error::Last error: ${LAST_ERROR}"
+                rafter_say error "Last error: ${LAST_ERROR}"
                 echo "status=unreachable" >> "$GITHUB_OUTPUT"
                 exit 1
               fi
               BACKOFF=$(( 2 ** TRANSIENT_FAILURES ))
-              echo "::warning::${LAST_ERROR}; retrying in ${BACKOFF}s (${TRANSIENT_FAILURES}/${MAX_TRANSIENT_FAILURES})"
+              rafter_say warning "${LAST_ERROR}; retrying in ${BACKOFF}s (${TRANSIENT_FAILURES}/${MAX_TRANSIENT_FAILURES})"
               sleep "$BACKOFF"
               POLL_COUNT=$((POLL_COUNT+1))
               continue
@@ -286,14 +312,14 @@ runs:
           fi
           rm -f "$BODY_FILE" "$HDR_FILE"
           if [ "$HTTP_CODE" -ge 200 ] && [ "$HTTP_CODE" -lt 300 ] \
-             && ! printf '%s' "$RESPONSE" | jq -e 'type == "object"' >/dev/null 2>&1; then
+             && ! printf '%s' "$RESPONSE" | jq -es 'length == 1 and (.[0] | type == "object")' >/dev/null 2>&1; then
             RESPONSE='{"error":"the response was not from the Rafter API"}'
             HTTP_CODE=502
           fi
 
           if [ "$HTTP_CODE" -ge 500 ] || [ "$HTTP_CODE" -eq 408 ] || [ "$HTTP_CODE" -eq 404 ] \
              || { [ "$HTTP_CODE" -eq 429 ] && [ -n "$RETRY_AFTER" ]; }; then
-            ERROR=$(echo "$RESPONSE" | jq -r '.error // empty' 2>/dev/null | tr -d '\r\n' | cut -c1-200 || true)
+            ERROR=$(echo "$RESPONSE" | jq -r '.error // empty' 2>/dev/null | rafter_clean 200 || true)
             LAST_ERROR="HTTP ${HTTP_CODE}${ERROR:+ — $ERROR}"
             TRANSIENT_FAILURES=$((TRANSIENT_FAILURES+1))
             if [ -n "$RETRY_AFTER" ]; then LAST_RATE_LIMITED=1; else LAST_RATE_LIMITED=0; fi
@@ -304,13 +330,13 @@ runs:
                 # the customer at the wrong thing entirely.
                 echo "::error::Rafter was rate limited by the API while polling scan ${SCAN_ID} after ${MAX_TRANSIENT_FAILURES} attempts."
                 echo "::error::The scan itself may still be running — check it in your dashboard at ${RAFTER_URL}/dashboard"
-                echo "::error::Last response from the server: ${LAST_ERROR}"
+                rafter_say error "Last response from the server: ${LAST_ERROR}"
                 echo "status=rate-limited" >> "$GITHUB_OUTPUT"
                 exit 1
               fi
               echo "::error::Rafter could not read the report for scan ${SCAN_ID} after ${MAX_TRANSIENT_FAILURES} attempts."
               echo "::error::The scan itself may have finished — check it in your dashboard at ${RAFTER_URL}/dashboard"
-              echo "::error::Last response from the server: ${LAST_ERROR}"
+              rafter_say error "Last response from the server: ${LAST_ERROR}"
               echo "status=unreadable" >> "$GITHUB_OUTPUT"
               exit 1
             fi
@@ -327,9 +353,9 @@ runs:
               REMAINING=$(( DEADLINE - $(date +%s) ))
               if [ "$REMAINING" -lt 0 ]; then REMAINING=0; fi
               if [ "$BACKOFF" -gt "$REMAINING" ]; then BACKOFF="$REMAINING"; fi
-              echo "::warning::Rate limited by the API (${LAST_ERROR}); retrying in ${BACKOFF}s (${TRANSIENT_FAILURES}/${MAX_TRANSIENT_FAILURES})"
+              rafter_say warning "Rate limited by the API (${LAST_ERROR}); retrying in ${BACKOFF}s (${TRANSIENT_FAILURES}/${MAX_TRANSIENT_FAILURES})"
             else
-              echo "::warning::Report not readable yet (${LAST_ERROR}); retrying in ${BACKOFF}s (${TRANSIENT_FAILURES}/${MAX_TRANSIENT_FAILURES})"
+              rafter_say warning "Report not readable yet (${LAST_ERROR}); retrying in ${BACKOFF}s (${TRANSIENT_FAILURES}/${MAX_TRANSIENT_FAILURES})"
             fi
             sleep "$BACKOFF"
             POLL_COUNT=$((POLL_COUNT+1))
@@ -339,8 +365,8 @@ runs:
           if [ "$HTTP_CODE" -lt 200 ] || [ "$HTTP_CODE" -ge 300 ]; then
             # 4xx other than 404/408: a bad key or a malformed request. Retrying
             # will not help and would only delay a clear answer.
-            ERROR=$(echo "$RESPONSE" | jq -r '.error // empty' 2>/dev/null | tr -d '\r\n' | cut -c1-200 || true)
-            echo "::error::Rafter scan poll failed: HTTP ${HTTP_CODE}${ERROR:+ — $ERROR}"
+            ERROR=$(echo "$RESPONSE" | jq -r '.error // empty' 2>/dev/null | rafter_clean 200 || true)
+            rafter_say error "Rafter scan poll failed: HTTP ${HTTP_CODE}${ERROR:+ — $ERROR}"
             exit 1
           fi
 
@@ -351,14 +377,14 @@ runs:
             break
           fi
 
-          echo "Scan status: ${STATUS} (poll $((POLL_COUNT+1)), $(( (DEADLINE - $(date +%s)) / 60 ))m of ${TIMEOUT_MINUTES}m budget left)"
+          echo "Scan status: $(printf '%s' "$STATUS" | rafter_clean 50) (poll $((POLL_COUNT+1)), $(( (DEADLINE - $(date +%s)) / 60 ))m of ${TIMEOUT_MINUTES}m budget left)"
           sleep 10
           POLL_COUNT=$((POLL_COUNT+1))
         done
 
         if [ "$STATUS" = "failed" ]; then
-          REASON=$(printf '%s' "$RESPONSE" | jq -r '[.error, .action_url] | map(select(type == "string")) | join(" ")' | tr -d '\r\n' | cut -c1-500)
-          echo "::error::Rafter scan failed${REASON:+: $REASON}"
+          REASON=$(printf '%s' "$RESPONSE" | jq -r '[.error, .action_url] | map(select(type == "string")) | join(" ")' | rafter_clean 500)
+          rafter_say error "Rafter scan failed${REASON:+: $REASON}"
           echo "status=failed" >> "$GITHUB_OUTPUT"
           exit 1
         elif [ "$STATUS" != "completed" ]; then
@@ -379,6 +405,8 @@ runs:
         RAFTER_URL: ${{ inputs.rafter-url }}
         SCAN_ID: ${{ steps.scan.outputs.scan_id }}
       run: |
+        source "${{ github.action_path }}/lib/severity.sh"
+
         # fetch_results <output-path> <url>: HTTP-status aware GET that surfaces
         # server error body on non-2xx (avoids silent curl exit 22 failures).
         #
@@ -410,7 +438,7 @@ runs:
                 return 0
               fi
               body=$(cat "$out" || true)
-              err=$(echo "$body" | jq -r '.error // empty' 2>/dev/null | tr -d '\r\n' | cut -c1-200 || true)
+              err=$(echo "$body" | jq -r '.error // empty' 2>/dev/null | rafter_clean 200 || true)
               last="HTTP ${code}${err:+ — $err}"
               if [ "$code" -eq 429 ]; then
                 # Server-controlled, and becomes a sleep duration: digits only,
@@ -433,7 +461,7 @@ runs:
                 # Not transient — a bad key, an exhausted quota, or a malformed
                 # request. Say so now.
                 rm -f "$hdr"
-                echo "::error::Rafter results fetch failed: ${last}"
+                rafter_say error "Rafter results fetch failed: ${last}"
                 echo "status=unreadable" >> "$GITHUB_OUTPUT"
                 return 1
               fi
@@ -447,13 +475,13 @@ runs:
               if [ "$rate_limited" -eq 1 ]; then
                 echo "::error::Rafter was rate limited by the API while fetching the report for scan ${SCAN_ID} after ${max_attempts} attempts."
                 echo "::error::The scan itself finished — check it in your dashboard at ${RAFTER_URL}/dashboard"
-                echo "::error::Last response from the server: ${last}"
+                rafter_say error "Last response from the server: ${last}"
                 echo "status=rate-limited" >> "$GITHUB_OUTPUT"
                 return 1
               fi
               echo "::error::Rafter could not read the report for scan ${SCAN_ID} after ${max_attempts} attempts."
               echo "::error::The scan itself finished — check it in your dashboard at ${RAFTER_URL}/dashboard"
-              echo "::error::Last response from the server: ${last}"
+              rafter_say error "Last response from the server: ${last}"
               # Without this the declared `status` output falls back to the poll
               # step, which already said `completed` — a failed report read would
               # be reported to consumers as a clean scan.
@@ -465,9 +493,9 @@ runs:
             if [ -n "$retry_after" ]; then
               backoff="$retry_after"
               if [ "$backoff" -gt "$max_retry_after" ]; then backoff="$max_retry_after"; fi
-              echo "::warning::Rate limited by the API (${last}); retrying in ${backoff}s (${attempt}/${max_attempts})"
+              rafter_say warning "Rate limited by the API (${last}); retrying in ${backoff}s (${attempt}/${max_attempts})"
             else
-              echo "::warning::Report not readable yet (${last}); retrying in ${backoff}s (${attempt}/${max_attempts})"
+              rafter_say warning "Report not readable yet (${last}); retrying in ${backoff}s (${attempt}/${max_attempts})"
             fi
             sleep "$backoff"
             attempt=$((attempt+1))
@@ -486,20 +514,30 @@ runs:
         # holds, the count expressions cannot fail and need no fallback; if
         # jq itself is broken the step fails, which is the correct outcome.
         RESULTS="${{ runner.temp }}/rafter-results.json"
-        if ! jq -e 'type == "object" and (.vulnerabilities | type == "array") and all(.vulnerabilities[]; type == "object")' "$RESULTS" >/dev/null 2>&1; then
-          SNIPPET=$(head -c 300 "$RESULTS" 2>/dev/null | tr -d '\r\n' | cut -c1-200 || true)
-          echo "::error::Rafter returned a report for scan ${SCAN_ID} that this action cannot read: no 'vulnerabilities' array."
-          echo "::error::A report that cannot be parsed is not a clean scan, so no counts were produced. Check the scan in your dashboard at ${RAFTER_URL}/dashboard or retry with: rafter get ${SCAN_ID}"
-          echo "::error::Body started with: ${SNIPPET}"
+
+        # The scan can still turn failed between the last poll and this read.
+        if jq -es 'length == 1 and (.[0] | type == "object" and .status == "failed")' "$RESULTS" >/dev/null 2>&1; then
+          REASON=$(jq -r '.error | strings' "$RESULTS" | rafter_clean 500)
+          rafter_say error "Rafter scan failed${REASON:+: $REASON}"
+          echo "status=failed" >> "$GITHUB_OUTPUT"
+          exit 1
+        fi
+
+        # Any other status is a scan with no final result. Older servers may leave it out.
+        if jq -es 'length == 1 and (.[0] | type == "object" and (.status | type == "string" and . != "completed"))' "$RESULTS" >/dev/null 2>&1; then
+          STATE=$(jq -r '.status' "$RESULTS" | rafter_clean 50)
+          rafter_say error "The report for scan ${SCAN_ID} has status '${STATE}', not 'completed', so it is not a finished result. Run the job again, or check the scan in your dashboard at ${RAFTER_URL}/dashboard"
           echo "status=unreadable" >> "$GITHUB_OUTPUT"
           exit 1
         fi
 
-        # The scan can still turn failed between the last poll and this read.
-        if jq -e '.status == "failed"' "$RESULTS" >/dev/null; then
-          REASON=$(jq -r '.error | strings' "$RESULTS" | tr -d '\r\n' | cut -c1-500)
-          echo "::error::Rafter scan failed${REASON:+: $REASON}"
-          echo "status=failed" >> "$GITHUB_OUTPUT"
+        # Read as a list (-s): on an empty file, jq 1.6 -e alone reports success.
+        if ! jq -es 'length == 1 and (.[0] | type == "object" and (.vulnerabilities | type == "array") and all(.vulnerabilities[]; type == "object"))' "$RESULTS" >/dev/null 2>&1; then
+          SNIPPET=$(head -c 300 "$RESULTS" 2>/dev/null | rafter_clean 200 || true)
+          echo "::error::Rafter returned a report for scan ${SCAN_ID} that this action cannot read: no 'vulnerabilities' array."
+          echo "::error::A report that cannot be parsed is not a clean scan, so no counts were produced. Check the scan in your dashboard at ${RAFTER_URL}/dashboard or retry with: rafter get ${SCAN_ID}"
+          rafter_say error "Body started with: ${SNIPPET}"
+          echo "status=unreadable" >> "$GITHUB_OUTPUT"
           exit 1
         fi
 
@@ -508,21 +546,25 @@ runs:
         HIGH_COUNT=$(jq '[.vulnerabilities[] | select(.severity == "error" or .severity == "high")] | length' "$RESULTS")
         MEDIUM_COUNT=$(jq '[.vulnerabilities[] | select(.severity == "warning" or .severity == "medium")] | length' "$RESULTS")
         LOW_COUNT=$(jq '[.vulnerabilities[] | select(.severity == "note" or .severity == "low")] | length' "$RESULTS")
+        ERROR_COUNT=$(jq '[.vulnerabilities[] | select(.severity == "error")] | length' "$RESULTS")
+        UNKNOWN_COUNT=$(( FINDINGS_COUNT - CRITICAL_COUNT - HIGH_COUNT - MEDIUM_COUNT - LOW_COUNT ))
 
         echo "findings_count=${FINDINGS_COUNT}" >> "$GITHUB_OUTPUT"
         echo "critical_count=${CRITICAL_COUNT}" >> "$GITHUB_OUTPUT"
         echo "high_count=${HIGH_COUNT}" >> "$GITHUB_OUTPUT"
         echo "medium_count=${MEDIUM_COUNT}" >> "$GITHUB_OUTPUT"
         echo "low_count=${LOW_COUNT}" >> "$GITHUB_OUTPUT"
+        echo "error_count=${ERROR_COUNT}" >> "$GITHUB_OUTPUT"
+        echo "unknown_count=${UNKNOWN_COUNT}" >> "$GITHUB_OUTPUT"
         echo "status=completed" >> "$GITHUB_OUTPUT"
         if jq -e '.partial == true or .warning_code == "SCAN_PARTIAL"' "$RESULTS" >/dev/null; then
           echo "partial=true" >> "$GITHUB_OUTPUT"
-          MISSING=$(jq -r '[.missing_scanners[]? | strings] | join(", ")' "$RESULTS" | tr -d '\r\n' | cut -c1-200)
+          MISSING=$(jq -r '[.missing_scanners[]? | strings] | join(", ")' "$RESULTS" | rafter_clean 200)
           echo "missing_scanners=${MISSING}" >> "$GITHUB_OUTPUT"
-          echo "::warning::PARTIAL SCAN: some scanners did not finish${MISSING:+ (${MISSING})}, so findings may be missing. Do not treat this result as clean."
+          rafter_say warning "PARTIAL SCAN: some scanners did not finish${MISSING:+ (${MISSING})}, so findings may be missing. Do not treat this result as clean."
         fi
 
-        echo "Found ${FINDINGS_COUNT} findings (critical: ${CRITICAL_COUNT}, high: ${HIGH_COUNT}, medium: ${MEDIUM_COUNT}, low: ${LOW_COUNT})"
+        echo "Found ${FINDINGS_COUNT} findings (critical: ${CRITICAL_COUNT}, high: ${HIGH_COUNT}, medium: ${MEDIUM_COUNT}, low: ${LOW_COUNT}, unknown: ${UNKNOWN_COUNT})"
 
     - name: Upload SARIF to GitHub Code Scanning
       id: sarif
@@ -550,6 +592,8 @@ runs:
         HIGH_COUNT: ${{ steps.results.outputs.high_count }}
         MEDIUM_COUNT: ${{ steps.results.outputs.medium_count }}
         LOW_COUNT: ${{ steps.results.outputs.low_count }}
+        ERROR_COUNT: ${{ steps.results.outputs.error_count }}
+        UNKNOWN_COUNT: ${{ steps.results.outputs.unknown_count }}
         SEVERITY_THRESHOLD: ${{ inputs.severity-threshold }}
         PARTIAL: ${{ steps.results.outputs.partial }}
         ALLOW_PARTIAL: ${{ inputs.allow-partial }}
@@ -558,6 +602,11 @@ runs:
         source "${{ github.action_path }}/lib/severity.sh"
 
         MD_REPORT=$(jq -r '.markdown // empty' "${{ runner.temp }}/rafter-results.md" 2>/dev/null || cat "${{ runner.temp }}/rafter-results.md")
+
+        # GitHub takes 65536 characters; the rest of the comment needs under 2500.
+        FITTED=$(printf '%s\n' "$MD_REPORT" | rafter_fit_report 63000)
+        LINES_CUT=$(printf '%s\n' "$FITTED" | tail -n 1)
+        MD_REPORT=$(printf '%s\n' "$FITTED" | LC_ALL=C sed '$d')
 
         if [ "$FINDINGS_COUNT" -eq 0 ]; then
           ICON="white_check_mark"
@@ -579,12 +628,13 @@ runs:
         # an unindented heredoc body breaks the outer YAML `run: |` block scalar.
         COMMENT_FILE="${{ runner.temp }}/rafter-pr-comment.md"
         {
+          echo "<!-- rafter-security-scan -->"
           echo "## :${ICON}: Rafter Security Scan"
           echo ""
           echo "**${HEADLINE}**"
           echo ""
           if rafter_partial_undecided "$SEVERITY_THRESHOLD" "$PARTIAL" "$ALLOW_PARTIAL"; then
-            echo "This check does not fail on an incomplete scan yet; a coming release will. To choose now, set \`allow-partial: false\` (fail) or \`allow-partial: true\` (accept) in your workflow."
+            echo "This check does not fail on an incomplete scan yet; a later release will. To choose now, set \`allow-partial: false\` (fail) or \`allow-partial: true\` (accept) in your workflow."
             echo ""
           fi
           echo "| Severity | Count |"
@@ -593,7 +643,19 @@ runs:
           echo "| High | ${HIGH_COUNT} |"
           echo "| Medium | ${MEDIUM_COUNT} |"
           echo "| Low | ${LOW_COUNT} |"
+          if [ "${UNKNOWN_COUNT:-0}" -gt 0 ]; then echo "| Unknown | ${UNKNOWN_COUNT} |"; fi
           echo ""
+          rafter_uncounted "$SEVERITY_THRESHOLD" "$UNKNOWN_COUNT" "$ERROR_COUNT" | sed G
+          if [ "$LINES_CUT" -gt 0 ]; then
+            echo "The full report is too long for a comment, so it is cut here (lines not shown in full: ${LINES_CUT}). The complete report is in this run's \`rafter-security-results\` artifact."
+            echo ""
+          fi
+          rafter_report_only_tip "$FINDINGS_COUNT" "$SEVERITY_THRESHOLD"
+          echo "---"
+          echo "<sub>Scan ID: ${SCAN_ID} | Powered by [Rafter](https://rafter.so)</sub>"
+          echo ""
+          # Last, because an open code block or HTML tag in the report takes in
+          # everything after it.
           echo "<details>"
           echo "<summary>Full Report</summary>"
           echo ""
@@ -603,21 +665,21 @@ runs:
         {
           echo ""
           echo "</details>"
-          echo ""
-          rafter_report_only_tip "$FINDINGS_COUNT" "$SEVERITY_THRESHOLD"
-          echo "---"
-          echo "<sub>Scan ID: ${SCAN_ID} | Powered by [Rafter](https://rafter.so)</sub>"
         } >> "$COMMENT_FILE"
 
-        # Delete previous Rafter comments to avoid spam
-        EXISTING=$(gh api "repos/${{ github.repository }}/issues/${{ github.event.pull_request.number }}/comments" \
-          --jq '.[] | select(.body | contains("Rafter Security Scan")) | .id' 2>/dev/null || true)
-        for COMMENT_ID in $EXISTING; do
-          gh api -X DELETE "repos/${{ github.repository }}/issues/comments/${COMMENT_ID}" 2>/dev/null || true
-        done
+        # Listed before posting so the new comment is not in it, and deleted only
+        # after posting so a failure leaves the previous comment in place. Matched
+        # by how the body starts: a person's comment can quote the heading.
+        EXISTING=$(gh api --paginate "repos/${{ github.repository }}/issues/${{ github.event.pull_request.number }}/comments" \
+          --jq '.[] | select(.body | startswith("<!-- rafter-security-scan -->") or test("^## :[a-z_]+: Rafter Security Scan")) | .id' 2>/dev/null || true)
 
         # Fork, Dependabot and read-only tokens cannot comment; that is not a finding.
-        if ! gh pr comment "${{ github.event.pull_request.number }}" --body-file "$COMMENT_FILE"; then
+        # --repo: without it gh looks for a checkout, which the job may not have.
+        if gh pr comment "${{ github.event.pull_request.number }}" --repo "${{ github.repository }}" --body-file "$COMMENT_FILE"; then
+          for COMMENT_ID in $EXISTING; do
+            gh api -X DELETE "repos/${{ github.repository }}/issues/comments/${COMMENT_ID}" 2>/dev/null || true
+          done
+        else
           echo "::warning::The scan ran, but the PR comment could not be posted. Give the job 'pull-requests: write', or set 'comment-on-pr: false'."
         fi
 
@@ -641,6 +703,8 @@ runs:
         HIGH_COUNT: ${{ steps.results.outputs.high_count }}
         MEDIUM_COUNT: ${{ steps.results.outputs.medium_count }}
         LOW_COUNT: ${{ steps.results.outputs.low_count }}
+        ERROR_COUNT: ${{ steps.results.outputs.error_count }}
+        UNKNOWN_COUNT: ${{ steps.results.outputs.unknown_count }}
         PARTIAL: ${{ steps.results.outputs.partial }}
         MISSING_SCANNERS: ${{ steps.results.outputs.missing_scanners }}
         ALLOW_PARTIAL: ${{ inputs.allow-partial }}
@@ -649,17 +713,19 @@ runs:
         # tests/ run the same code, not a transcription of it (sable-1drb).
         source "${{ github.action_path }}/lib/severity.sh"
 
+        rafter_uncounted "$SEVERITY_THRESHOLD" "$UNKNOWN_COUNT" "$ERROR_COUNT" | sed 's/^/::warning::/'
+
         if rafter_threshold_fails "$SEVERITY_THRESHOLD" "$CRITICAL_COUNT" "$HIGH_COUNT" "$MEDIUM_COUNT" "$LOW_COUNT"; then
           echo "::error::Security findings exceed severity threshold '${SEVERITY_THRESHOLD}'"
           exit 1
         fi
 
         if rafter_partial_fails "$SEVERITY_THRESHOLD" "$PARTIAL" "$ALLOW_PARTIAL"; then
-          echo "::error::INCOMPLETE SCAN: some scanners did not finish${MISSING_SCANNERS:+ (${MISSING_SCANNERS})}, so findings may be missing. allow-partial is false, so this check does not pass an incomplete scan. To accept partial scans, add this under 'with:' for this action: allow-partial: true"
+          rafter_say error "INCOMPLETE SCAN: some scanners did not finish${MISSING_SCANNERS:+ (${MISSING_SCANNERS})}, so findings may be missing. allow-partial is false, so this check does not pass an incomplete scan. To accept partial scans, add this under 'with:' for this action: allow-partial: true"
           exit 1
         fi
         if rafter_partial_undecided "$SEVERITY_THRESHOLD" "$PARTIAL" "$ALLOW_PARTIAL"; then
-          echo "::error::INCOMPLETE SCAN: some scanners did not finish${MISSING_SCANNERS:+ (${MISSING_SCANNERS})}, so findings may be missing. This check still passes, but a coming release will fail it. Choose now under 'with:' for this action: allow-partial: false fails incomplete scans, allow-partial: true accepts them."
+          rafter_say error "INCOMPLETE SCAN: some scanners did not finish${MISSING_SCANNERS:+ (${MISSING_SCANNERS})}, so findings may be missing. This check still passes, but a later release will fail it. Choose now under 'with:' for this action: allow-partial: false fails incomplete scans, allow-partial: true accepts them."
         fi
 
         echo "All findings are below severity threshold '${SEVERITY_THRESHOLD}'"

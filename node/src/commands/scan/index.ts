@@ -7,6 +7,7 @@
  *                           (was `rafter agent scan` before 0.7.4).
  */
 import { Command } from "commander";
+import { OVERRIDE_LIMIT_FLAG, OVERRIDE_LIMIT_HELP } from "../backend/limit-gate.js";
 import { runRemoteScan } from "../backend/run.js";
 import { createScanCommand as createLocalScanCommand } from "../agent/scan.js";
 
@@ -29,6 +30,7 @@ export function createScanGroupCommand(): Command {
     .option("--repo-url <url>", "full https clone URL for non-github remotes (default: auto-detected)")
     .option("--skip-interactive", "do not wait for scan to complete")
     .option("-y, --yes", "confirm a paid Plus scan without prompting (when scan.plus_requires_approval is on)")
+    .option(OVERRIDE_LIMIT_FLAG, OVERRIDE_LIMIT_HELP)
     .option("--quiet", "suppress status messages")
     .action(async (opts) => {
       await runRemoteScan(opts);
@@ -48,6 +50,7 @@ export function createScanGroupCommand(): Command {
     .option("--repo-url <url>", "full https clone URL for non-github remotes (default: auto-detected)")
     .option("--skip-interactive", "do not wait for scan to complete")
     .option("-y, --yes", "confirm a paid Plus scan without prompting (when scan.plus_requires_approval is on)")
+    .option(OVERRIDE_LIMIT_FLAG, OVERRIDE_LIMIT_HELP)
     .option("--quiet", "suppress status messages");
 
   scanGroup.addCommand(localCmd, { hidden: true });

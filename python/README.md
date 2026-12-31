@@ -100,7 +100,7 @@ Trigger a new security scan for your repository.
 - `-b, --branch <branch>` — branch (default: current branch; errors on a detached HEAD)
 - `-k, --api-key <key>` — API key (or `RAFTER_API_KEY` env var)
 - `-f, --format <format>` — `json` or `md` (default: `md`)
-- `--skip-interactive` — don't wait for scan completion
+- `--skip-interactive` — print the scan ID on stdout and don't wait for the scan
 - `--quiet` — suppress status messages
 
 ### `rafter get <scan-id> [options]`

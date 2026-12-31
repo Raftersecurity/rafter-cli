@@ -11,6 +11,7 @@ import { installStaleness, reconcileLines, stalenessLine } from "./update.js";
 import { resolveHookControl } from "../../core/hook-control.js";
 import { BinaryManager } from "../../utils/binary-manager.js";
 import { SkillManager } from "../../utils/skill-manager.js";
+import { callsRafterHook, stripBom } from "../../utils/config-file.js";
 
 interface AgentStatusJson {
   installed: boolean;
@@ -118,16 +119,16 @@ export function createStatusCommand(): Command {
       let posttoolOk = false;
       if (fs.existsSync(settingsPath)) {
         try {
-          const settings = JSON.parse(fs.readFileSync(settingsPath, "utf-8"));
+          const settings = JSON.parse(stripBom(fs.readFileSync(settingsPath, "utf-8")));
           const hooks = settings.hooks ?? {};
           for (const entry of hooks.PreToolUse ?? []) {
             for (const h of entry.hooks ?? []) {
-              if (String(h.command ?? "").includes("rafter hook pretool")) pretoolOk = true;
+              if (callsRafterHook(h.command, "pretool")) pretoolOk = true;
             }
           }
           for (const entry of hooks.PostToolUse ?? []) {
             for (const h of entry.hooks ?? []) {
-              if (String(h.command ?? "").includes("rafter hook posttool")) posttoolOk = true;
+              if (callsRafterHook(h.command, "posttool")) posttoolOk = true;
             }
           }
         } catch {

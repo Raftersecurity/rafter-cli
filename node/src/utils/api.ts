@@ -99,6 +99,8 @@ export const EXIT_INSUFFICIENT_SCOPE = 4;
 // sable-9ddf — a paid Plus scan was refused because approval is required and no
 // explicit confirmation (--yes / RAFTER_CONFIRM=1 / interactive yes) was given.
 export const EXIT_CONFIRMATION_REQUIRED = 5;
+/** A remote scan was not started because of `scan.cooldown`, `scan.monthly_cap` or `scan.require_approval`. */
+export const EXIT_SCAN_LIMIT = 7;
 
 /**
  * Detect a 403 error from the API and print a helpful message.

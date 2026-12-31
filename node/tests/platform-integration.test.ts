@@ -269,7 +269,7 @@ describe("Platform Integration — MCP Installs via CLI", () => {
     },
   ];
 
-  describe("MCP adapters — shared non-MCP-settings preservation + corrupted-JSON recovery (Gemini/Cursor/Windsurf/Continue.dev)", () => {
+  describe("MCP adapters — shared non-MCP-settings preservation, corrupted JSON left alone (Gemini/Cursor/Windsurf/Continue.dev)", () => {
     it.each(MCP_SIBLING_ADAPTERS)(
       "$name: preserves existing non-MCP sibling settings",
       ({ setupDir, configPath, installArgs, run, rafterPresent }) => {
@@ -288,18 +288,16 @@ describe("Platform Integration — MCP Installs via CLI", () => {
     );
 
     it.each(MCP_SIBLING_ADAPTERS)(
-      "$name: recovers from a corrupted existing config file",
-      ({ setupDir, configPath, installArgs, run, rafterPresent }) => {
+      "$name: leaves a corrupted existing config file as it is",
+      ({ setupDir, configPath, installArgs, run }) => {
         setupDir?.(testHomeDir);
         const cfgPath = configPath(testHomeDir);
         fs.mkdirSync(path.dirname(cfgPath), { recursive: true });
         fs.writeFileSync(cfgPath, "{not valid json!!");
 
         const result = run(installArgs, testHomeDir);
-        expect(result.exitCode).toBe(0);
-
-        const config = JSON.parse(fs.readFileSync(cfgPath, "utf-8"));
-        expect(rafterPresent(config)).toBe(true);
+        expect(result.exitCode).toBe(1);
+        expect(fs.readFileSync(cfgPath, "utf-8")).toBe("{not valid json!!");
       }
     );
   });

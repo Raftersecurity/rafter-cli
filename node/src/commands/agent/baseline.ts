@@ -5,6 +5,9 @@ import path from "path";
 import { fmt } from "../../utils/formatter.js";
 import { ConfigManager } from "../../core/config-manager.js";
 import { selectEngine, scanFile, scanDirectory } from "./scan.js";
+import { stripBom } from "../../utils/config-file.js";
+import { loadConfig } from "../../utils/config-file.js";
+import { writeUserFile } from "../../utils/user-file.js";
 
 const BASELINE_PATH = path.join(os.homedir(), ".rafter", "baseline.json");
 
@@ -27,7 +30,7 @@ function loadBaseline(): Baseline {
     return { version: 1, created: "", updated: "", entries: [] };
   }
   try {
-    return JSON.parse(fs.readFileSync(BASELINE_PATH, "utf-8")) as Baseline;
+    return JSON.parse(stripBom(fs.readFileSync(BASELINE_PATH, "utf-8"))) as Baseline;
   } catch {
     return { version: 1, created: "", updated: "", entries: [] };
   }
@@ -38,7 +41,8 @@ function saveBaseline(baseline: Baseline): void {
   if (!fs.existsSync(dir)) {
     fs.mkdirSync(dir, { recursive: true });
   }
-  fs.writeFileSync(BASELINE_PATH, JSON.stringify(baseline, null, 2), "utf-8");
+  loadConfig(BASELINE_PATH);
+  writeUserFile(BASELINE_PATH, JSON.stringify(baseline, null, 2), { copy: false });
 }
 
 export function createBaselineCommand(): Command {

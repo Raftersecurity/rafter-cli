@@ -106,6 +106,10 @@ export function scanConfigToml(dirPath: string, skipped: string[], baseToml: str
   ].join("\n");
 }
 
+const NO_VALIDATION = "--validation=false";
+const UNKNOWN_VALIDATION_FLAG = /unknown flag: --validation/;
+class ValidationFlagUnknown extends Error {}
+
 /** Name why a betterleaks subprocess failed: a timeout reads differently from a crash. */
 function describeFailure(e: any): string {
   if (e?.killed && e?.signal) return `timed out after ${SCAN_TIMEOUT_MS / 1000}s`;
@@ -328,10 +332,30 @@ export class BetterleaksScanner {
   private async runForReport(
     blPath: string, args: string[], reportPath: string, opts: { maxBuffer?: number },
   ): Promise<BetterleaksResult[]> {
+    // betterleaks 1.1.2 can send each finding to its issuer's API ("validation",
+    // documented as default true and today gated behind an experiment), and a
+    // scanned repo's own config, which rafter copies in, can define where to
+    // send it. Rafter must never send a user's secret anywhere, so validation
+    // is always off. A build that predates the flag rejects it, and cannot
+    // validate either, so it runs without it.
+    try {
+      return await this.runOnce(blPath, [args[0], NO_VALIDATION, ...args.slice(1)], reportPath, opts);
+    } catch (e) {
+      if (e instanceof ValidationFlagUnknown) return this.runOnce(blPath, args, reportPath, opts);
+      throw e;
+    }
+  }
+
+  private async runOnce(
+    blPath: string, args: string[], reportPath: string, opts: { maxBuffer?: number },
+  ): Promise<BetterleaksResult[]> {
     let exit = 0;
     try {
       await execFileAsync(blPath, args, { timeout: SCAN_TIMEOUT_MS, ...opts });
     } catch (e: any) {
+      if (args.includes(NO_VALIDATION) && UNKNOWN_VALIDATION_FLAG.test(String(e?.stderr ?? ""))) {
+        throw new ValidationFlagUnknown();
+      }
       if (e?.code !== 1) throw new Error(`Betterleaks scan failed (${describeFailure(e)})`);
       exit = 1;
     }

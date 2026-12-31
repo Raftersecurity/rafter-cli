@@ -195,10 +195,15 @@ class AuditLogger:
         except Exception as exc:
             _warn_audit_failure(self._path, exc)
 
-    def _write_entry(self, entry: dict[str, Any]) -> None:
+    def log_required(self, entry: dict[str, Any]) -> None:
+        """Log an event that must not happen unrecorded, whatever ``log_all_actions``
+        says. Raises when it cannot."""
+        self._write_entry(entry, required=True)
+
+    def _write_entry(self, entry: dict[str, Any], required: bool = False) -> None:
         from .config_manager import ConfigManager
         config = ConfigManager().load()
-        if not config.agent.audit.log_all_actions:
+        if not required and not config.agent.audit.log_all_actions:
             return
 
         cwd = entry.get("cwd") or os.getcwd()
@@ -234,7 +239,7 @@ class AuditLogger:
             return []
         breaks: list[dict] = []
         last_raw: str | None = None
-        for i, raw in enumerate(self._path.read_text().split("\n"), start=1):
+        for i, raw in enumerate(self._path.read_text(encoding="utf-8", errors="replace").split("\n"), start=1):
             if not raw.strip():
                 continue
             try:
@@ -373,7 +378,7 @@ class AuditLogger:
         if not self._path.exists():
             return []
         entries: list[dict] = []
-        for line in self._path.read_text().splitlines():
+        for line in self._path.read_text(encoding="utf-8", errors="replace").split("\n"):
             line = line.strip()
             if not line:
                 continue
@@ -413,7 +418,7 @@ class AuditLogger:
             if not self._path.exists():
                 return
             pre_tip_hash = read_last_line_hash(self._path)
-            raw_lines = [l for l in self._path.read_text().split("\n") if l.strip()]
+            raw_lines = [l for l in self._path.read_text(encoding="utf-8", errors="replace").split("\n") if l.strip()]
 
             kept: list[dict] = []
             pruned_count = 0

@@ -8,6 +8,60 @@
 # function takes explicit arguments so a test can call it without staging
 # environment variables, and prints only what the action wants in its log.
 
+# rafter_clean MAX_CHARS < TEXT
+#
+# Server text for one log line. A newline in it would start a line of its own,
+# so every control character goes. The runner reads `##[name]` anywhere in a
+# line as a command, so that is broken up.
+rafter_clean() {
+  LC_ALL=C tr -d '\000-\037\177' | LC_ALL=C sed 's/##\[/# #[/g' | cut -c1-"$1"
+}
+
+# rafter_say LEVEL MESSAGE
+#
+# Prints an annotation. The runner decodes %0A, %0D and %25 in one, so a % in
+# the message is encoded here and nowhere else.
+rafter_say() {
+  printf '::%s::%s\n' "$1" "${2//[%]/%25}"
+}
+
+# rafter_fit_report MAX_CHARS < MARKDOWN
+#
+# Prints the first MAX_CHARS characters, then one last line with the number of
+# lines that are not shown in full.
+rafter_fit_report() {
+  LC_ALL=C awk -v max="$1" '
+    left { left++; next }
+    {
+      # Without UTF-8 continuation bytes, length() counts characters.
+      chars = $0
+      gsub(/[\200-\277]/, "", chars)
+      if (size + length(chars) + 1 > max) {
+        line = substr($0, 1, 4 * (max - size))
+        for (i = 1; i <= length(line); i++)
+          if (substr(line, i, 1) !~ /[\200-\277]/ && ++size >= max) break
+        print substr(line, 1, i - 1)
+        left = 1
+        next
+      }
+      size += length(chars) + 1
+      print
+    }
+    END { print left + 0 }'
+}
+
+# rafter_uncounted THRESHOLD UNKNOWN ERROR_RATED
+#
+# Prints a line for each group of findings that THRESHOLD does not check.
+rafter_uncounted() {
+  if [ "${2:-0}" -gt 0 ]; then
+    echo "Findings with an unknown or missing severity: $2. They are in the total but in no severity count, and severity-threshold does not check them. Review them in the full report."
+  fi
+  if [ "$1" = "critical" ] && [ "${3:-0}" -gt 0 ]; then
+    echo "Findings rated 'error': $3. Rafter uses that rating for its most serious findings and this action counts it as high, so severity-threshold: critical does not check them. To fail on them, set severity-threshold: high."
+  fi
+}
+
 # rafter_threshold_fails THRESHOLD CRITICAL HIGH MEDIUM LOW
 #
 # Returns 0 when the findings exceed THRESHOLD (the build should fail) and 1

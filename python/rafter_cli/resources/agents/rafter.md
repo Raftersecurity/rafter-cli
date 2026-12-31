@@ -26,6 +26,8 @@ Rafter ships three CLI tiers **and** four in-repo skills. They are NOT interchan
 
 If `RAFTER_API_KEY` is unset, run `rafter secrets` and **say so explicitly in your verdict** — "secrets-only pass; full code analysis was skipped (no API key)." Do not claim the code was "scanned" without that qualification. Never silently downgrade.
 
+Exit `7` means the user has limited remote scans: do not retry or change the limit; read the last result with the `rafter get` command it prints, and pass `--override-limit "<who and why>"` only when the user has allowed that one scan.
+
 ### Rafter skills (the judgment layer the scanner can't reach)
 
 The CLI finds patterns. Skills ask the questions patterns miss — design choices, code-review walkthroughs, third-party-asset vetting. Skills ship next to this sub-agent at `.claude/skills/<name>/`. **`Read` the SKILL.md first; pull a sub-doc from `docs/` only if the skill points you at one.** The CLI is necessary but rarely sufficient — for any non-trivial security question, plan to use both.
