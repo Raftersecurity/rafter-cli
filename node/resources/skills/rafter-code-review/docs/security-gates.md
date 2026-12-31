@@ -12,6 +12,8 @@ Grep for the functions that decide, not the ones that act:
 - Config that feeds them: allowlists, trusted domains or proxies, roles, scopes, ACL rules, TLS and auth settings.
 - Callers that skip them: handlers registered without the middleware their siblings use.
 
+- Surfaces that get fewer eyes than the login path: server-to-server and federation endpoints, key, token and certificate APIs, alternate storage, registry or transport backends, admin and internal handlers. List the packages that touch identity, crypto, paths or limits before you read any body, and make sure each one gets at least one gate on your list.
+
 For each gate, write down its contract in one sentence ("only same-origin redirect targets", "only active users with a valid password") before reading the body.
 
 ## 2. Ask of every gate: name an input the contract rejects and this code accepts
@@ -47,6 +49,9 @@ Work through these failure shapes. Each one has fooled real reviewers.
 
 **Limits.**
 - Size, count, depth or time limits missing, disabled (`-1`, `0` meaning unlimited), or checked after the expensive work.
+
+**A check that looks deliberate.**
+- A comment, option name, compat flag or TODO explains why the check is loose. That explains it; it does not make it safe. If the code accepts what its name, docs or sibling reject, report it with your confidence instead of dismissing it as a design choice.
 
 ## 3. Report
 
