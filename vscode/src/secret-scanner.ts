@@ -28,6 +28,7 @@ export const SECRET_PATTERNS: SecretPattern[] = [
   { name: "Slack Token", regex: "xox[bporas]-[0-9]{10,13}-[0-9]{10,13}-[a-zA-Z0-9]{24,34}", severity: "critical" },
   { name: "Slack Webhook", regex: "https://hooks\\.slack\\.com/services/T[A-Z0-9]{8,}/B[A-Z0-9]{8,}/[a-zA-Z0-9]{24}", severity: "high" },
   { name: "Google API Key", regex: "AIza[0-9A-Za-z\\-_]{35}", severity: "high" },
+  { name: "Google Auth Key", regex: "(?<![A-Za-z0-9_])AQ\\.Ab8RN6[A-Za-z0-9_-]{44}(?![A-Za-z0-9_-])", severity: "critical" },
   { name: "Stripe Secret Key", regex: "sk_live_[0-9a-zA-Z]{24,}", severity: "critical" },
   { name: "Stripe Publishable Key", regex: "pk_live_[0-9a-zA-Z]{24,}", severity: "medium" },
   { name: "Heroku API Key", regex: "(?:heroku.*[=:]\\s*)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", severity: "high" },

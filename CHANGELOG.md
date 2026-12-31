@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- Google auth keys (`AQ.Ab8RN6…`, the only kind AI Studio has issued since May 28, 2026) are detected by the built-in patterns, in Node, Python and the VS Code extension. An auth key with no key-like name beside it, as in a chat message or a trace, scanned clean.
+
 ## [0.14.0] - 2026-12-31
 
 ### Upgrading
