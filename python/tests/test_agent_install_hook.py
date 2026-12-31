@@ -97,6 +97,7 @@ class TestInstallGlobalHook:
 
         with patch("subprocess.run") as mock_run:
             mock_run.return_value.returncode = 0
+            mock_run.return_value.stdout = ""
 
             result = runner.invoke(agent_app, ["install-hook", "--global"])
             assert result.exit_code == 0

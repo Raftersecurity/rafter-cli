@@ -106,12 +106,22 @@ class ScanConfig:
     # a gate the machine owner enabled globally. YAML key:
     # ``scan.plus_requires_approval``.
     plus_requires_approval: bool = False
+    # Limits on remote scans (core/scan_limits.py), all off by default. A project
+    # ``.rafter.yml`` can tighten them, never loosen them.
+    cooldown: str | bool | None = None
+    monthly_cap: int | str | bool | None = None
+    require_approval: bool = False
     # Absolute directory the policy's ``ignore`` globs are relative to — the
     # directory holding the ``.rafter.yml`` they came from (sable-lu0j). A
     # runtime field set by ``load_with_policy``, never read from YAML. Ignore
     # globs anchor to this so a rule cannot match files outside the policy's
     # own tree.
     ignore_base_dir: str | None = None
+    # The policy file ``ignore`` came from. Runtime field, like ``ignore_base_dir``.
+    ignore_file: str | None = None
+    # The policy file ``exclude_paths`` came from; None when it is the global
+    # config. Runtime field.
+    exclude_paths_file: str | None = None
 
 
 @dataclass

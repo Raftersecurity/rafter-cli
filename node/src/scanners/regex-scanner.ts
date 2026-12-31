@@ -1,3 +1,4 @@
+import type { TimeBudget } from "../utils/time-budget.js";
 import { spawnSync } from "child_process";
 import fs from "fs";
 import path from "path";
@@ -14,6 +15,8 @@ export interface ScanResult {
    * "could not open". The scan command surfaces these separately.
    */
   readError?: string;
+  /** `file` names a commit or tag message, so path rules do not apply to it. */
+  notAFile?: boolean;
 }
 
 /** A human-readable reason for a file read failure. */
@@ -146,8 +149,8 @@ export class RegexScanner {
   /**
    * Scan a single line at a known file line number (git diff + side).
    */
-  scanLine(text: string, lineNumber: number): PatternMatch[] {
-    return this.engine.scanWithPosition(text).map((m) => ({
+  scanLine(text: string, lineNumber: number, budget?: TimeBudget): PatternMatch[] {
+    return this.engine.scanWithPosition(text, budget).map((m) => ({
       ...m,
       line: lineNumber,
     }));

@@ -6,8 +6,11 @@ import os
 import site
 import subprocess
 import sys
+import time
 
 import pytest
+
+from rafter_cli.scanners.gate_scanner import JAVA_METHOD
 
 _USER_BASE = site.getuserbase()
 
@@ -169,3 +172,13 @@ def test_hostile_tree_maps_in_seconds(tmp_path):
     data = json.loads(out)
     assert data["stats"]["files_scanned"] == 3
     assert sorted(g["file"] for g in data["gates"]) == ["body.js", "gen.go", "quote.js"]
+
+
+def test_java_method_pattern_is_linear_on_a_long_whitespace_run():
+    """Mirrors the Node test of the same name."""
+    assert JAVA_METHOD.match("    public static <T> List<T> checkAuth(String user) {").group(5) == "checkAuth"
+    line = " " * 120_000 + "("
+    start = time.perf_counter()
+    assert JAVA_METHOD.match(line) is None
+    elapsed = time.perf_counter() - start
+    assert elapsed < 3, f"took {elapsed:.1f}s"

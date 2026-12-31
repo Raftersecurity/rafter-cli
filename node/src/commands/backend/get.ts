@@ -31,7 +31,7 @@ export function createGetCommand(): Command {
           );
           if (data?.status !== "failed") warnIfPartial(data);
           const exitCode = data?.status === "failed"
-            ? reportFailedScan(data, opts.format)
+            ? reportFailedScan(scan_id, data, opts.format)
             : writePayload(data, opts.format, opts.quiet);
           process.exit(exitCode);
         } catch (e: any) {

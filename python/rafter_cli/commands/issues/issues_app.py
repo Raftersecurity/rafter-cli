@@ -17,7 +17,7 @@ import typer
 from rich.markup import escape
 
 from ...utils.api import api_url, api_get, EXIT_GENERAL_ERROR, resolve_key
-from ...utils.formatter import fmt, print_stderr
+from ...utils.formatter import fmt, print_stderr, print_formatted
 from ...utils.git import detect_repo
 from .dedup import find_duplicates
 from .github_client import create_issue, list_open_issues
@@ -218,7 +218,7 @@ def from_text(
             labels=parsed["labels"],
         )
     except Exception as e:
-        print(fmt.error(f"Failed to create issue: {e}"), file=sys.stderr)
+        print_formatted(fmt.error(f"Failed to create issue: {e}"), file=sys.stderr)
         raise typer.Exit(code=EXIT_GENERAL_ERROR)
 
     if not quiet:
@@ -292,7 +292,7 @@ def _drafts_from_backend(scan_id: str, api_key: str | None) -> list[IssueDraft]:
 
 
 def _drafts_from_local(file_path: str) -> list[IssueDraft]:
-    raw = Path(file_path).read_text()
+    raw = Path(file_path).read_text(encoding="utf-8-sig", errors="replace")
     parsed = json.loads(raw)
     # New shape: {"_note", "scan_mode", "triage_applied", "results": [...]}
     # Legacy shape (pre-0.7.8): bare list. Accept both for forward-compat reading.
@@ -323,9 +323,9 @@ def _read_input(text: str | None, file: str | None) -> str:
     if text:
         return text
     if file:
-        return Path(file).read_text()
+        return Path(file).read_text(encoding="utf-8-sig", errors="replace")
     if not sys.stdin.isatty():
-        return sys.stdin.read()
+        return sys.stdin.buffer.read().decode("utf-8-sig", "replace")
     return ""
 
 

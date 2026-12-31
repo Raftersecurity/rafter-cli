@@ -304,7 +304,9 @@ const JS_EXPORTS = /^[ \t\n\r\f\v]*(module\.)?exports\.([A-Za-z_$][\w$]*)[ \t\n\
 const JS_PROTO = /^[ \t\n\r\f\v]*[\w$.]+\.prototype\.([A-Za-z_$][\w$]*)[ \t\n\r\f\v]*=[ \t\n\r\f\v]*(async[ \t\n\r\f\v]+)?function\b/;
 const JS_METHOD = /^[ \t\n\r\f\v]+((public|private|protected|static|async|override|readonly)[ \t\n\r\f\v]+)*([A-Za-z_$][\w$]*)[ \t\n\r\f\v]*(<[^>]*>)?[ \t\n\r\f\v]*\([^\n]*\)[ \t\n\r\f\v]*(:[^{;=]+)?\{[ \t\n\r\f\v]*$/;
 const JS_CLASS = /^[ \t\n\r\f\v]*(export[ \t\n\r\f\v]+)?(default[ \t\n\r\f\v]+)?(abstract[ \t\n\r\f\v]+)?class[ \t\n\r\f\v]+([A-Za-z_$][\w$]*)/;
-const JAVA_METHOD = /^[ \t\n\r\f\v]*(@\w+[ \t\n\r\f\v]+)*((public|private|protected|static|final|synchronized|abstract|default|native)[ \t\n\r\f\v]+)*(<[^>]+>[ \t\n\r\f\v]+)?[\w$.<>\[\],? ]*?[\w$>\]][ \t\n\r\f\v]+([a-z_$][\w$]*)[ \t\n\r\f\v]*\(/;
+// The lookaheads keep a failed match from retrying the same text with a
+// shorter whitespace run or one modifier fewer, which made long lines quadratic.
+export const JAVA_METHOD = /^[ \t\n\r\f\v]*(?![ \t\n\r\f\v])(@\w+[ \t\n\r\f\v]+(?![ \t\n\r\f\v]))*((public|private|protected|static|final|synchronized|abstract|default|native)[ \t\n\r\f\v]+(?![ \t\n\r\f\v]))*(?!(?:public|private|protected|static|final|synchronized|abstract|default|native)[ \t\n\r\f\v])(<[^>]+>[ \t\n\r\f\v]+(?![ \t\n\r\f\v]))?[\w$.<>\[\],? ]*?[\w$>\]][ \t\n\r\f\v]+([a-z_$][\w$]*)[ \t\n\r\f\v]*\(/;
 const JAVA_CLASS = /^[ \t\n\r\f\v]*((public|private|protected|static|final|abstract)[ \t\n\r\f\v]+)*(class|interface|enum|record)[ \t\n\r\f\v]+([A-Za-z_$][\w$]*)/;
 const RB_DEF = /^[ \t\n\r\f\v]*def[ \t\n\r\f\v]+(self\.)?([A-Za-z_]\w*[?!]?)/;
 const RB_CLASS = /^[ \t\n\r\f\v]*class[ \t\n\r\f\v]+([A-Z]\w*)/;

@@ -178,7 +178,7 @@ class SkillScanner:
             result = subprocess.run(
                 argv,
                 capture_output=True,
-                text=True,
+                text=True, encoding="utf-8", errors="replace",
                 timeout=120,
             )
         except subprocess.TimeoutExpired:
@@ -301,7 +301,7 @@ class SkillScannerInstaller:
             result = subprocess.run(
                 argv,
                 capture_output=True,
-                text=True,
+                text=True, encoding="utf-8", errors="replace",
                 timeout=900,  # heavy transitive tree; allow generous build time
             )
         except subprocess.TimeoutExpired:
@@ -356,7 +356,7 @@ class SkillScannerInstaller:
                 on_progress(f"Removing skill-scanner via {via}…")
             try:
                 result = subprocess.run(
-                    argv, capture_output=True, text=True, timeout=120
+                    argv, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120
                 )
                 attempts.append(f"{via}:{result.returncode}")
             except (subprocess.TimeoutExpired, OSError, FileNotFoundError) as exc:

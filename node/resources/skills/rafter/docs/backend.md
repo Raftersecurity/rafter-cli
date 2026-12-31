@@ -24,7 +24,7 @@ echo "RAFTER_API_KEY=..." >> .env
 
 Private GitHub repos need `RAFTER_GITHUB_TOKEN` (or `--github-token`) so the backend can clone the ref.
 
-Check quota with `rafter usage` before firing a batch of scans.
+Check quota with `rafter usage` before firing a batch of scans. Exit `7` means the user has limited remote scans: do not retry or change the limit; read the last result with the `rafter get` command it prints, and pass `--override-limit "<who and why>"` only when the user has allowed that one scan.
 
 If the key is missing, `rafter run` exits with a clear error — **do not** prompt the user mid-flow; recommend `rafter secrets` and move on.
 
@@ -59,19 +59,21 @@ Recommended flow:
 
 ## Output Contract
 
-Every remote scan returns:
+A completed scan with `--format json`:
 
 ```jsonc
 {
-  "scanId": "scan_...",
-  "status": "completed" | "running" | "failed",
-  "mode": "fast" | "plus",
-  "findings": [
-    { "ruleId": "...", "severity": "critical|high|medium|low|info",
-      "file": "...", "line": 42, "confidence": "high|medium|low",
-      "title": "...", "description": "...", "recommendation": "..." }
-  ],
-  "summary": { "critical": 0, "high": 2, "medium": 5, "low": 3 }
+  "status": "completed",
+  "partial": false,                 // true: some scanners did not finish
+  "scan_mode": "fast" | "plus",
+  "scan_id": "...",
+  "scanned_commit": "...",
+  "summary": { "errors": 0, "warnings": 2, "notes": 5 },
+  "vulnerabilities": [
+    { "rule_id": "...", "severity": "error|warning|note",
+      "file_path": "...", "line_start": 42, "line_end": null,
+      "title": "...", "description": "..." }
+  ]
 }
 ```
 
@@ -79,10 +81,10 @@ See `shared-docs/CLI_SPEC.md` for the full schema. See `docs/finding-triage.md` 
 
 ## Async / Non-Blocking Scans
 
-`rafter run --skip-interactive` returns the `scan_id` immediately. Poll later:
+`rafter run --skip-interactive` prints the scan ID on stdout and returns immediately. Fetch the result later:
 
 ```bash
-SCAN=$(rafter run --skip-interactive --format json | jq -r .scanId)
+SCAN=$(rafter run --skip-interactive --format json | jq -r .scan_id)
 # ... do other work ...
 rafter get "$SCAN" --format json
 ```

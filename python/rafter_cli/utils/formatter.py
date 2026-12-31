@@ -1,9 +1,11 @@
 """Output formatter with agent/human modes."""
 from __future__ import annotations
 
+import re
 import sys
 
 from rich.console import Console
+from rich.text import Text
 
 _agent_mode: bool = False
 _stderr_console = Console(stderr=True)
@@ -18,12 +20,21 @@ def is_agent_mode() -> bool:
     return _agent_mode
 
 
-def print_stderr(msg: str) -> None:
+def print_stderr(msg: str, soft_wrap: bool = False) -> None:
     """Print a message to stderr, rendering Rich markup when not in agent mode."""
     if _agent_mode:
         print(msg, file=sys.stderr)
     else:
-        _stderr_console.print(msg)
+        # Rich wraps at 80 columns when stderr is no terminal, unless told not to.
+        _stderr_console.print(msg, **({"soft_wrap": True} if soft_wrap else {}))
+
+
+def print_formatted(message: str, *, file=None) -> None:
+    """Print one ``fmt`` line in its color. What it says is never read as
+    markup, so a file name keeps its [brackets], and it is not wrapped."""
+    console = Console(file=file or sys.stdout, soft_wrap=True, highlight=False, emoji=False)
+    styled = re.fullmatch(r"\[(red|yellow|green|cyan)\](.*)\[/\1\]", message, re.DOTALL)
+    console.print(Text(styled[2], style=styled[1]) if styled else Text(message))
 
 
 class fmt:

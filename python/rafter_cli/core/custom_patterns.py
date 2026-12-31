@@ -12,6 +12,7 @@ from typing import Optional
 
 from .config_schema import get_rafter_dir
 from ..core.pattern_engine import Pattern
+from ..utils.rule_text import read_rule_text
 
 
 # ---------------------------------------------------------------------------
@@ -42,7 +43,7 @@ def load_custom_patterns() -> list[Pattern]:
 def _load_txt(path: Path) -> list[Pattern]:
     try:
         patterns: list[Pattern] = []
-        for raw in path.read_text().splitlines():
+        for raw in read_rule_text(path).splitlines():
             line = raw.strip()
             if not line or line.startswith("#"):
                 continue
@@ -61,7 +62,7 @@ _VALID_SEVERITIES = {"low", "medium", "high", "critical"}
 
 def _load_json(path: Path) -> list[Pattern]:
     try:
-        data = json.loads(path.read_text())
+        data = json.loads(read_rule_text(path))
         if not isinstance(data, list):
             return []
         patterns: list[Pattern] = []
@@ -137,7 +138,7 @@ def load_suppressions(project_root: str | Path | None = None) -> list[Suppressio
     base_dir = str(root.resolve())
     suppressions: list[Suppression] = []
     try:
-        for raw in ignore_file.read_text().splitlines():
+        for raw in read_rule_text(ignore_file).splitlines():
             line = raw.strip()
             if not line or line.startswith("#"):
                 continue

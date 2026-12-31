@@ -10,6 +10,7 @@ import requests
 import typer
 from rich.markup import escape
 
+from ..core.scan_limits import ScanRequest, any_limit_report, mark_scan_failed, repo_target
 from ..utils.api import (
     api_url,
     api_get,
@@ -27,7 +28,8 @@ from ..utils.api import (
     write_payload,
 )
 from ..utils.formatter import fmt as output_fmt, is_agent_mode, print_stderr
-from ..utils.git import _run, branch_from_env, detect_repo, remote_branch_sha
+from ..utils.git import _run, branch_from_env, detect_repo, infer_remote, parse_remote, remote_branch_sha
+from .limit_gate import OVERRIDE_LIMIT_HELP, check_override_reason, pass_scan_limits
 
 
 def _plus_approval_gate_enabled() -> bool:
@@ -58,11 +60,12 @@ def _plus_approval_gate_enabled() -> bool:
     return global_flag or policy_flag
 
 
-def _confirm_plus_scan(mode: str, yes: bool) -> None:
+def _confirm_plus_scan(mode: str, yes: bool) -> "bool | None":
     """Gate a paid Plus scan behind explicit confirmation when the switch is on.
 
     Returns normally if the scan may proceed; raises ``typer.Exit`` otherwise.
     No-op for non-plus modes and when the gate is disabled (the default).
+    True when a person said yes at the prompt.
     """
     import os as _os
 
@@ -80,7 +83,7 @@ def _confirm_plus_scan(mode: str, yes: bool) -> None:
             "  Plus is a PAID scan tier and will consume your credits. Proceed? [y/N] "
         ).strip().lower()
         if answer in ("y", "yes"):
-            return
+            return True
         print("Plus scan cancelled.", file=sys.stderr)
         raise typer.Exit(code=EXIT_CONFIRMATION_REQUIRED)
 
@@ -480,7 +483,7 @@ def _handle_scan_status_interactive(
                 _warn_if_partial(data)
                 return write_payload(data, fmt, quiet)
             elif status == "failed":
-                _report_failed_scan(data, fmt)
+                _report_failed_scan(scan_id, data, fmt)
         if not quiet:
             print(f"Scan status: {status}", file=sys.stderr)
     elif status == "completed":
@@ -489,7 +492,7 @@ def _handle_scan_status_interactive(
         _warn_if_partial(data)
         return write_payload(data, fmt, quiet)
     elif status == "failed":
-        _report_failed_scan(data, fmt)
+        _report_failed_scan(scan_id, data, fmt)
 
     # SARIF carries no status field. Anything else that is not "completed" is not
     # a result, and exiting 0 on it would pass a build that was never scanned.
@@ -519,17 +522,29 @@ def _warn_if_partial(data: dict) -> None:
     )
 
 
-def _report_failed_scan(data: dict, fmt: str) -> None:
+def _report_failed_scan(scan_id: str, data: dict, fmt: str) -> None:
     """A failed scan: say why on stderr, as the API explains it, and in JSON
     mode hand the payload to stdout so an agent can read error_code/retryable."""
     code = f" ({data['error_code']})" if isinstance(data.get("error_code"), str) else ""
     reason = f": {data['error']}" if isinstance(data.get("error"), str) and data["error"] else ""
+    mark_scan_failed(scan_id)
     print(f"Scan failed{code}{reason}", file=sys.stderr)
     if data.get("retryable") is True:
         print("This failure is retryable: start a new scan with `rafter run`.", file=sys.stderr)
     if fmt == "json":
         write_payload(data, fmt)
     raise typer.Exit(code=EXIT_GENERAL_ERROR)
+
+
+def _origin_commit(repo: str, branch: str, provider: "str | None") -> "str | None":
+    """The commit at the tip of ``branch``, when ``repo`` is this checkout's origin."""
+    try:
+        url = _run(["git", "remote", "get-url", "origin"])
+        if repo_target(parse_remote(url), infer_remote(url)[0]) != repo_target(repo, provider):
+            return None
+        return remote_branch_sha(branch) or None
+    except Exception:
+        return None
 
 
 def _do_remote_scan(
@@ -544,13 +559,15 @@ def _do_remote_scan(
     provider: "str | None" = None,
     repo_url: "str | None" = None,
     yes: bool = False,
+    override_limit: "str | None" = None,
 ) -> None:
     """Shared implementation for remote backend scan — used by both `rafter run` and `rafter scan`."""
     import os as _os
 
     # sable-9ddf — gate paid Plus scans before doing any work (key resolution,
     # repo detection, or the billable API call).
-    _confirm_plus_scan(mode, yes)
+    check_override_reason(override_limit)
+    approved = _confirm_plus_scan(mode, yes) is True
 
     key = resolve_key(api_key)
     gh_token = github_token or _os.environ.get("RAFTER_GITHUB_TOKEN")
@@ -563,6 +580,7 @@ def _do_remote_scan(
     if not (repo and branch) and not quiet:
         print(f"Repo auto-detected: {repo_slug} @ {branch_name} (note: scanning remote)", file=sys.stderr)
 
+    commit = None
     # The backend clones the remote, so an auto-detected branch that was never
     # pushed can only fail there. Say so now instead of queueing that scan.
     # A repo_url is inferred only when the slug came from the origin remote.
@@ -574,6 +592,7 @@ def _do_remote_scan(
                 "the remote repository: push the branch first, or pass --branch to scan one that exists."
             )
             raise typer.Exit(code=EXIT_GENERAL_ERROR)
+        commit = remote_sha or None
         if remote_sha and not quiet:
             try:
                 head = _run(["git", "rev-parse", "HEAD"])
@@ -603,6 +622,22 @@ def _do_remote_scan(
         body["provider"] = resolved_provider
         body["repo_url"] = resolved_repo_url
 
+    claim = pass_scan_limits(
+        ScanRequest(
+            kind="code",
+            target=repo_target(repo_slug, resolved_provider),
+            name=repo_slug,
+            command=f"rafter run --repo {repo_slug} --branch {branch_name} --mode {mode}",
+            branch=branch_name,
+            commit=lambda: commit or _origin_commit(repo_slug, branch_name, resolved_provider),
+            mode=mode,
+        ),
+        key,
+        override_limit=override_limit,
+        approved=approved,
+        fmt=fmt,
+    )
+
     try:
         resp = api_post(
             api_url("static/scan"),
@@ -611,8 +646,16 @@ def _do_remote_scan(
             timeout=API_TIMEOUT,
         )
     except requests.RequestException as e:
+        if claim:
+            claim.request_failed(e)
         _print_error(f"Could not reach the Rafter API: {_truncate(str(e))}")
         raise typer.Exit(code=EXIT_GENERAL_ERROR)
+
+    scan_id = (_json_object(resp) or {}).get("scan_id") if 200 <= resp.status_code < 300 else None
+    if not isinstance(scan_id, str) or not scan_id:
+        scan_id = None
+    if claim:
+        claim.started(scan_id) if scan_id else claim.request_failed()
 
     forbidden_code = handle_403(resp)
     if forbidden_code >= 0:
@@ -620,18 +663,19 @@ def _do_remote_scan(
     elif resp.status_code == 429:
         _print_error("Quota exhausted")
         raise typer.Exit(code=EXIT_QUOTA_EXHAUSTED)
-    elif resp.status_code != 200:
+    elif not 200 <= resp.status_code < 300:
         _print_error(_describe_http_error(resp.status_code, resp.text))
         raise typer.Exit(code=EXIT_GENERAL_ERROR)
 
-    scan_id = (_json_object(resp) or {}).get("scan_id")
-    if not isinstance(scan_id, str) or not scan_id:
+    if not scan_id:
         _print_error(f"No scan was started: {NOT_AN_API_RESPONSE}.")
         raise typer.Exit(code=EXIT_GENERAL_ERROR)
     if not quiet:
         print(f"Scan ID: {scan_id}", file=sys.stderr)
 
+    # Without waiting, the ID is the result: `rafter get <id>` needs it, also under --quiet.
     if skip_interactive:
+        print(json.dumps({"scan_id": scan_id}) if fmt == "json" else scan_id)
         return
 
     _handle_scan_status_interactive(scan_id, headers, fmt, quiet)
@@ -652,10 +696,11 @@ def register_backend_commands(app: typer.Typer) -> None:
         repo_url: str = typer.Option(None, "--repo-url", help="full https clone URL for non-github remotes (default: auto-detected)"),
         skip_interactive: bool = typer.Option(False, "--skip-interactive", help="do not wait for scan to complete"),
         yes: bool = typer.Option(False, "--yes", "-y", help="confirm a paid Plus scan without prompting (when scan.plus_requires_approval is on)"),
+        override_limit: str = typer.Option(None, "--override-limit", metavar="REASON", help=OVERRIDE_LIMIT_HELP),
         quiet: bool = typer.Option(False, "--quiet", help="suppress status messages"),
     ):
         """Trigger a security scan."""
-        _do_remote_scan(repo, branch, api_key, fmt, skip_interactive, quiet, mode, github_token=github_token, provider=provider, repo_url=repo_url, yes=yes)
+        _do_remote_scan(repo, branch, api_key, fmt, skip_interactive, quiet, mode, github_token=github_token, provider=provider, repo_url=repo_url, yes=yes, override_limit=override_limit)
 
     @app.command()
     def get(
@@ -686,7 +731,7 @@ def register_backend_commands(app: typer.Typer) -> None:
                 raise typer.Exit(code=EXIT_GENERAL_ERROR)
             data = resp.json()
             if data.get("status") == "failed":
-                _report_failed_scan(data, fmt)
+                _report_failed_scan(scan_id, data, fmt)
             _warn_if_partial(data)
             return write_payload(data, fmt, quiet)
 
@@ -705,4 +750,8 @@ def register_backend_commands(app: typer.Typer) -> None:
         if resp.status_code != 200:
             _print_error(_describe_http_error(resp.status_code, resp.text))
             raise typer.Exit(code=EXIT_GENERAL_ERROR)
-        print(json.dumps(resp.json(), indent=2))
+        report = resp.json()
+        limits = any_limit_report()
+        if limits and isinstance(report, dict):
+            report = {**report, "scan_limits": limits}
+        print(json.dumps(report, indent=2))

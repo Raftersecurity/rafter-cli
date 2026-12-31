@@ -2,13 +2,15 @@ import { Command } from "commander";
 import { RegexScanner, ScanResult } from "../../scanners/regex-scanner.js";
 import { scanAddedDiffLines } from "../../scanners/git-diff-scan.js";
 import { gitRepoRoot, scanGitHistory } from "../../scanners/git-history-scan.js";
-import { parseUnifiedDiffAddedLines, gitDiffMaxBuffer } from "../../utils/git-diff.js";
+import { CutOffRange, NewRefRange, parseRange, scanGitRange } from "../../scanners/git-range-scan.js";
+import { parseUnifiedDiffAddedLines, gitDiffMaxBuffer, DIFF_PREFIXES } from "../../utils/git-diff.js";
 import { BetterleaksScanner } from "../../scanners/betterleaks.js";
 import { unionScanResults } from "../../scanners/union.js";
 import { BinaryManager, BETTERLEAKS_VERSION } from "../../utils/binary-manager.js";
 import { askYesNo } from "../../utils/prompt.js";
 import { ConfigManager } from "../../core/config-manager.js";
 import { AuditLogger } from "../../core/audit-logger.js";
+import { ruleFileState } from "../../core/rule-files.js";
 import {
   Suppression,
   SuppressedFinding,
@@ -25,6 +27,7 @@ import { fmt } from "../../utils/formatter.js";
 import { createRequire } from "module";
 import { minimatch } from "minimatch";
 import { countScan } from "../../core/usage-counters.js";
+import { stripBom } from "../../utils/config-file.js";
 
 const _require = createRequire(import.meta.url);
 const { version: CLI_VERSION } = _require("../../../package.json");
@@ -37,6 +40,7 @@ interface ScanOpts {
   staged?: boolean;
   diff?: string;
   range?: string;
+  rangeExclude?: string[];
   baseline?: boolean;
   watch?: boolean;
   history?: boolean;
@@ -60,10 +64,10 @@ interface BaselineEntry {
 }
 
 function loadBaselineEntries(): BaselineEntry[] {
-  const baselinePath = path.join(os.homedir(), ".rafter", "baseline.json");
+  const baselinePath = baselineFile();
   if (!fs.existsSync(baselinePath)) return [];
   try {
-    const data = JSON.parse(fs.readFileSync(baselinePath, "utf-8"));
+    const data = JSON.parse(stripBom(fs.readFileSync(baselinePath, "utf-8")));
     return (data.entries as BaselineEntry[]) || [];
   } catch {
     return [];
@@ -114,11 +118,15 @@ function pathMatchesExcludePattern(relPath: string, pattern: string): boolean {
  * paths are converted to scan-root-relative before matching, so users
  * write `components/common/Mermaid.tsx` in their `.rafter.yml`, not the
  * absolute path on the CI runner.
+ *
+ * What it hides is added to `hidden`, so an empty result never looks clean
+ * without saying why (sable-z5vd).
  */
 export function applyExcludePaths(
   results: ScanResult[],
   excludePaths: string[] | undefined,
   scanRoot: string,
+  hidden?: SuppressedFinding[],
 ): ScanResult[] {
   if (!excludePaths || excludePaths.length === 0) return results;
   const root = path.resolve(scanRoot).replace(/\\/g, "/");
@@ -130,23 +138,42 @@ export function applyExcludePaths(
     } else if (abs.startsWith(root + "/")) {
       rel = abs.slice(root.length + 1);
     }
-    return !excludePaths.some((pat) => pathMatchesExcludePattern(rel, pat));
+    if (!excludePaths.some((pat) => pathMatchesExcludePattern(rel, pat))) return true;
+    for (const m of r.matches) {
+      hidden?.push({
+        file: r.file, line: m.line ?? null, column: m.column ?? null, rule: m.pattern.name,
+        severity: m.pattern.severity, reason: null, source: EXCLUDE_PATHS,
+      });
+    }
+    return false;
   });
 }
 
-function applyBaseline(results: ScanResult[], entries: BaselineEntry[]): ScanResult[] {
+function baselineFile(): string {
+  return path.join(os.homedir(), ".rafter", "baseline.json");
+}
+
+function applyBaseline(results: ScanResult[], entries: BaselineEntry[], hidden?: SuppressedFinding[]): ScanResult[] {
   if (entries.length === 0) return results;
   return results
     .map((r) => ({
       ...r,
       matches: r.matches.filter(
-        (m) =>
-          !entries.some(
+        (m) => {
+          const known = entries.some(
             (e) =>
               e.file === r.file &&
               e.pattern === m.pattern.name &&
               (e.line == null || e.line === (m.line ?? null)),
-          ),
+          );
+          if (known) {
+            hidden?.push({
+              file: r.file, line: m.line ?? null, column: m.column ?? null, rule: m.pattern.name,
+              severity: m.pattern.severity, reason: null, source: BASELINE,
+            });
+          }
+          return !known;
+        },
       ),
     }))
     // Keep a read-error entry even with no matches (sable-ilbx), so an
@@ -164,7 +191,9 @@ export function createScanCommand(): Command {
     .option("--out <file>", "Write the --json/--format output to this file instead of stdout (status lines still go to stderr)")
     .option("--staged", "Scan only git staged files")
     .option("--diff <ref>", "Scan files changed since a git ref")
-    .option("--range <range>", "Scan only files changed in a git commit range, e.g. main..HEAD")
+    .option("--range <range>", "Scan what the commits of a git range add, and their messages, e.g. main..HEAD")
+    .option("--range-exclude <rev>", "With --range: leave out commits reachable from a revision or refs/ prefix (repeatable)",
+      (value: string, previous: string[] = []) => [...previous, value])
     .option("--engine <engine>", "Scan engine: betterleaks or patterns", "auto")
     .option("--baseline", "Filter findings present in the saved baseline")
     .option("--watch", "Watch for file changes and re-scan on change")
@@ -220,14 +249,18 @@ export function createScanCommand(): Command {
 
       const baselineEntries = opts.baseline ? loadBaselineEntries() : [];
 
+      if (opts.rangeExclude && !opts.range) {
+        console.error("Error: --range-exclude needs --range");
+        process.exit(2);
+      }
+
       // Handle --diff flag
       if (opts.diff) {
         await scanDiffFiles(opts.diff, opts, scanCfg, baselineEntries, path.resolve(scanPath), suppressions);
         return;
       }
 
-      // Handle --range flag (a commit range a..b; reuses the diff plumbing so a
-      // user can scope the scan to the changed files on a huge repo).
+      // Handle --range flag (what the commits of a range a..b carry).
       if (opts.range) {
         await scanRangeFiles(opts.range, opts, scanCfg, baselineEntries, path.resolve(scanPath), suppressions);
         return;
@@ -261,7 +294,7 @@ export function createScanCommand(): Command {
       const engine = selected.engine;
       // Threaded through the scan so a scan-time fall-back (e.g. a betterleaks
       // timeout) updates it before the output reports the engine actually used.
-      const report = buildEngineReport(requestedEngine, engine, selected.reason);
+      const report: EngineReport = { ...buildEngineReport(requestedEngine, engine, selected.reason), exclusions: exclusionsOf(scanCfg) };
 
       // Resolve and validate every path up front — same error, same exit code
       // as the single-path check above, just repeated per path.
@@ -280,6 +313,7 @@ export function createScanCommand(): Command {
           if (!opts.quiet) {
             console.error(`Scanning directory: ${p} (${engineLabel(engine)})`);
           }
+          if (!opts.history) report.walked = true;
           allResults.push(...(await scanDirectory(p, engine, scanCfg, opts.history, opts.gitignore, report)));
         } else {
           if (!opts.quiet) {
@@ -290,7 +324,7 @@ export function createScanCommand(): Command {
       }
 
       countScan(report, Date.now() - scanStart);
-      outputScanResults(applyBaseline(allResults, baselineEntries), opts, undefined, true, suppressions, report);
+      outputScanResults(applyBaseline(allResults, baselineEntries, report.exclusions?.findings), opts, undefined, true, suppressions, report);
     });
 }
 
@@ -342,6 +376,55 @@ function writeJsonOutput(text: string, outPath: string | undefined, quiet: boole
   return true;
 }
 
+const EXCLUDE_PATHS = "scan.exclude_paths";
+const BASELINE = "baseline";
+
+interface Exclusions {
+  findings: SuppressedFinding[];
+  paths: string[];
+  /** Unset when the global config sets them. */
+  pathsFile?: string;
+  ignoreFile?: string;
+}
+
+function exclusionsOf(scanCfg?: { excludePaths?: string[]; excludePathsFile?: string; ignoreFile?: string }): Exclusions {
+  return {
+    findings: [], paths: scanCfg?.excludePaths ?? [], pathsFile: scanCfg?.excludePathsFile, ignoreFile: scanCfg?.ignoreFile,
+  };
+}
+
+/** `_uncommitted_rules` for a JSON result, or nothing when every rule file is committed. */
+export function uncommittedRules(suppressed: SuppressedFinding[], suppressions: Suppression[], ignoreFile?: string) {
+  const rules = hiddenBySource(suppressed, suppressions, { findings: [], paths: [], ignoreFile })
+    .filter((h) => h.state).map(({ source, file, state }) => ({ source, file, state }));
+  return rules.length > 0 ? { _uncommitted_rules: rules } : {};
+}
+
+/** For every source that hid something: how many findings, its file, and that file's state in git. */
+function hiddenBySource(suppressed: SuppressedFinding[], suppressions: Suppression[], exclusions?: Exclusions) {
+  const counts = new Map<string, number>();
+  for (const s of suppressed) counts.set(s.source, (counts.get(s.source) ?? 0) + 1);
+  return [...counts].map(([source, count]) => {
+    if (source === BASELINE) {
+      // Never committed, so nobody else can see what it hides.
+      return { source, count, file: baselineFile(), state: "outside the repository" };
+    }
+    const ignoreDir = suppressions.find((s) => s.source === ".rafterignore")?.baseDir;
+    const file = source === EXCLUDE_PATHS ? exclusions?.pathsFile
+      : source === ".rafterignore" ? ignoreDir && path.join(ignoreDir, ".rafterignore")
+      : exclusions?.ignoreFile;
+    return { source, count, file, state: file ? ruleFileState(file) : null };
+  });
+}
+
+/** The `scan.exclude_paths` file when it is not committed and what it hides could not be counted. */
+function uncountedExclusion(report: EngineReport | undefined, hidden: Array<{ source: string }>) {
+  const file = report?.exclusions?.pathsFile;
+  if (!file || !report.walked || report.used !== "patterns" || hidden.some((h) => h.source === EXCLUDE_PATHS)) return null;
+  const state = ruleFileState(file);
+  return state && { source: EXCLUDE_PATHS, file, state };
+}
+
 /**
  * Emit SARIF 2.1.0 JSON for GitHub/GitLab security tab integration
  */
@@ -367,11 +450,15 @@ function outputSarif(
       sarifResults.push({
         ruleId,
         level: m.pattern.severity === "critical" || m.pattern.severity === "high" ? "error" : "warning",
-        message: { text: `${m.pattern.name} detected` },
+        message: {
+          text: `${m.pattern.name} detected` +
+            (r.notAFile ? ` in ${r.file}` : m.commit ? ` (added by commit ${m.commit.slice(0, 12)})` : ""),
+        },
         locations: [
           {
             physicalLocation: {
-              artifactLocation: { uri: r.file.replace(/\\/g, "/"), uriBaseId: "%SRCROOT%" },
+              // Code scanning needs a URI, so a message gets one made from its name.
+              artifactLocation: { uri: r.notAFile ? r.file.replace(/[^\w.-]+/g, "-") : r.file.replace(/\\/g, "/"), uriBaseId: "%SRCROOT%" },
               region: m.line ? { startLine: m.line, startColumn: m.column ?? 1 } : undefined,
             },
           },
@@ -454,7 +541,25 @@ function outputScanResults(
 
   // Split suppressed findings off the main result list. Both engines feed
   // through here, so policy-driven suppression applies regardless of source.
-  const { results: keptResults, suppressed } = applySuppressions(scanResults, suppressions);
+  const applied = applySuppressions(scanResults, suppressions);
+  const keptResults = applied.results;
+  const suppressed = [...applied.suppressed, ...(report?.exclusions?.findings ?? [])];
+  const hidden = hiddenBySource(suppressed, suppressions, report?.exclusions);
+  // On stderr in every format, and under --quiet too: the git hooks use it, and
+  // a rule nobody else can see is hiding something.
+  for (const h of hidden) {
+    if (!h.state) continue;
+    const where = h.source === path.basename(h.file!) ? h.source : `${h.source} in ${path.basename(h.file!)}`;
+    console.error(fmt.warning(`${where} hides ${h.count} finding(s), and the file is ${h.state}`));
+  }
+
+  // The patterns engine does not open excluded directories, so a directory scan
+  // with it alone cannot tell whether an uncommitted entry hides something.
+  const notScanned = report?.walked && report.used === "patterns" ? report.exclusions?.paths ?? [] : [];
+  const uncounted = uncountedExclusion(report, hidden);
+  if (uncounted) {
+    console.error(fmt.warning(`${EXCLUDE_PATHS} in ${path.basename(uncounted.file)} leaves out paths that were not scanned, and the file is ${uncounted.state}`));
+  }
 
   // Exit code: findings dominate (1); otherwise an unreadable file is a scan
   // that could not complete cleanly (2); a clean, complete scan is 0.
@@ -478,6 +583,7 @@ function outputScanResults(
         line: m.line ?? null,
         column: m.column ?? null,
         redacted: m.redacted || "",
+        ...(m.commit ? { commit: m.commit } : {}),
         // sable-j85 — present only for `auto`-mode (both-engine) scans, so
         // consumers can tell which engine surfaced each finding.
         ...(m.engines ? { engines: m.engines } : {}),
@@ -493,6 +599,11 @@ function outputScanResults(
       degraded_reason?: string;
       results: typeof filesOut;
       _suppressed?: SuppressedFinding[];
+      _uncommitted_rules?: Array<{ source: string; file: string; state: string }>;
+      _exclude_paths?: string[];
+      _not_scanned?: string[];
+      _history_cut_off?: string[];
+      _on_default_branch?: { commits: number; refs: string[] };
       unreadable?: Array<{ file: string; error: string }>;
     } = {
       _note:
@@ -515,6 +626,23 @@ function outputScanResults(
     if (suppressed.length > 0) {
       out._suppressed = suppressed;
     }
+    const uncommitted = hidden.filter((h) => h.state).map(({ source, file, state }) => ({ source, file: file!, state: state! }));
+    if (uncounted) uncommitted.push(uncounted);
+    if (uncommitted.length > 0) {
+      out._uncommitted_rules = uncommitted;
+    }
+    if (report?.exclusions && report.exclusions.paths.length > 0) {
+      out._exclude_paths = report.exclusions.paths;
+    }
+    if (notScanned.length > 0) {
+      out._not_scanned = notScanned;
+    }
+    if (report?.historyCutOff) {
+      out._history_cut_off = report.historyCutOff;
+    }
+    if (report?.onDefaultBranch) {
+      out._on_default_branch = report.onDefaultBranch;
+    }
     // Files that could not be read (sable-ilbx) — a reader can tell an empty
     // `results` from an incomplete scan.
     if (readErrors.length > 0) {
@@ -529,9 +657,22 @@ function outputScanResults(
   }
 
   // Text output — note suppression on stderr so stdout remains parseable.
-  if (suppressed.length > 0 && !opts.quiet) {
-    console.error(fmt.info(`(${suppressed.length} finding(s) hidden by .rafter.yml)`));
+  // Under --quiet too: a result with something hidden is not a plain all-clear.
+  for (const h of hidden) {
+    const where = h.source !== EXCLUDE_PATHS ? h.source : `${EXCLUDE_PATHS} in ${h.file ? path.basename(h.file) : "the global config"}`;
+    console.error(fmt.info(`(${h.count} finding(s) hidden by ${where})`));
   }
+  if (notScanned.length > 0) {
+    const more = notScanned.length > 5 ? ` and ${notScanned.length - 5} more` : "";
+    console.error(fmt.info(`(not scanned, because ${EXCLUDE_PATHS} lists them: ${notScanned.slice(0, 5).join(", ")}${more})`));
+  }
+  const caveats = [
+    ...(suppressed.length > 0 ? [`${suppressed.length} hidden by exclusions`] : []),
+    ...(notScanned.length > 0 ? ["excluded paths not scanned"] : []),
+    ...(report?.historyCutOff ? ["shallow clone: history cut off"] : []),
+    ...(report?.onDefaultBranch ? [`${report.onDefaultBranch.commits} commit(s) on ${report.onDefaultBranch.refs.join(", ")} left out`] : []),
+  ];
+  const caveat = caveats.length > 0 ? ` (${caveats.join(", ")})` : "";
 
   if (keptResults.length === 0) {
     if (readErrors.length > 0) {
@@ -542,7 +683,7 @@ function outputScanResults(
         console.log();
       }
     } else if (!opts.quiet) {
-      const msg = context ? `No secrets detected in ${context}` : "No secrets detected";
+      const msg = `No secrets detected${context ? ` in ${context}` : ""}${caveat}`;
       console.log(`\n${fmt.success(msg)}`);
       console.log("This covers secrets only — it is not a code security review.\n");
     }
@@ -550,7 +691,8 @@ function outputScanResults(
     return;
   }
 
-  console.log(`\n${fmt.warning(`Found secrets in ${keptResults.length} file(s):`)}\n`);
+  const places = keptResults.some((r) => r.notAFile) ? "place(s)" : "file(s)";
+  console.log(`\n${fmt.warning(`Found secrets in ${keptResults.length} ${places}:`)}\n`);
 
   let totalMatches = 0;
   for (const result of keptResults) {
@@ -558,7 +700,8 @@ function outputScanResults(
 
     for (const match of result.matches) {
       totalMatches++;
-      const location = match.line ? `Line ${match.line}` : "Unknown location";
+      const added = match.commit && !result.notAFile ? ` (added by commit ${match.commit.slice(0, 12)})` : "";
+      const location = (match.line ? `Line ${match.line}` : "Unknown location") + added;
       const sev = fmt.severity(match.pattern.severity);
 
       console.log(`  ${sev} ${match.pattern.name}`);
@@ -569,7 +712,7 @@ function outputScanResults(
     }
   }
 
-  console.log(`\n${fmt.warning(`Total: ${totalMatches} secret(s) detected in ${keptResults.length} file(s)`)}\n`);
+  console.log(`\n${fmt.warning(`Total: ${totalMatches} secret(s) detected in ${keptResults.length} ${places}`)}\n`);
 
   if (readErrors.length > 0 && !opts.quiet) {
     console.log(`${fmt.warning(`${readErrors.length} file(s) could not be read:`)}`);
@@ -592,7 +735,7 @@ function outputScanResults(
 async function scanDiffFiles(
   ref: string,
   opts: ScanOpts,
-  scanCfg?: { excludePaths?: string[]; customPatterns?: Array<{ name: string; regex: string; severity: string }>; ignore?: ScanIgnoreRule[]; autoUpdateBetterleaks?: boolean },
+  scanCfg?: { excludePaths?: string[]; excludePathsFile?: string; ignoreFile?: string; customPatterns?: Array<{ name: string; regex: string; severity: string }>; ignore?: ScanIgnoreRule[]; autoUpdateBetterleaks?: boolean },
   baselineEntries: BaselineEntry[] = [],
   scanPath?: string,
   suppressions: Suppression[] = [],
@@ -614,38 +757,92 @@ async function scanDiffFiles(
   );
 }
 
+const FETCH_ALL = "Fetch the full history (actions/checkout: fetch-depth: 0) to scan every commit.";
+
+/** Why a ref may not resolve here, when the clone is shallow. */
+function shallowHint(cwd: string | undefined): string {
+  try {
+    const answer = execFileSync("git", ["rev-parse", "--is-shallow-repository"], { cwd, encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"] });
+    return answer.trim() === "true" ? `. This is a shallow clone. ${FETCH_ALL}` : "";
+  } catch {
+    return "";
+  }
+}
+
 /**
- * Scan only the files changed in a git commit range (e.g. `main..HEAD`).
- *
- * sable-jiqb — on a repo large enough that a full betterleaks scan is slow, a
- * user can scope the scan to a range's changed files. Reuses the `--diff`
- * added-line plumbing (patterns engine; git line scope is incompatible with
- * betterleaks' whole-file `dir` scan), with the range passed to `git diff` as a
- * single revision argument.
+ * Scan what the commits of a range carry: the lines each one adds, their
+ * messages, and the message of an annotated tag at the end. Patterns engine;
+ * git line scope is incompatible with betterleaks' whole-file `dir` scan.
  */
 async function scanRangeFiles(
   range: string,
   opts: ScanOpts,
-  scanCfg?: { excludePaths?: string[]; customPatterns?: Array<{ name: string; regex: string; severity: string }>; ignore?: ScanIgnoreRule[]; autoUpdateBetterleaks?: boolean },
+  scanCfg?: { excludePaths?: string[]; excludePathsFile?: string; ignoreFile?: string; customPatterns?: Array<{ name: string; regex: string; severity: string }>; ignore?: ScanIgnoreRule[]; autoUpdateBetterleaks?: boolean },
   baselineEntries: BaselineEntry[] = [],
   scanPath?: string,
   suppressions: Suppression[] = [],
 ): Promise<void> {
   // git would parse a leading "-" as one of its own options, not a revision range.
-  if (range.startsWith("-")) {
-    console.error(`Error: invalid range "${range}" (a git range cannot start with "-")`);
+  for (const value of [range, ...(opts.rangeExclude ?? [])]) {
+    if (value.startsWith("-")) {
+      console.error(`Error: invalid range "${value}" (a git range cannot start with "-")`);
+      process.exit(2);
+    }
+  }
+  const cwd = scanPath && fs.existsSync(scanPath) && fs.statSync(scanPath).isDirectory() ? scanPath : undefined;
+  const report: EngineReport = { ...diffModeReport(opts), exclusions: exclusionsOf(scanCfg) };
+  const context = `commits in ${range}`;
+  let found;
+  let repoRoot: string;
+  try {
+    const revParse = (arg: string) => execFileSync("git", ["rev-parse", arg], {
+      encoding: "utf-8", cwd, stdio: ["pipe", "pipe", "ignore"],
+    }).trim();
+    // A bare repository has commits to scan but no top level.
+    repoRoot = revParse("--is-bare-repository") === "true" ? cwd ?? process.cwd() : revParse("--show-toplevel");
+    found = await scanGitRange(repoRoot, cwd, parseRange(cwd, range, opts.rangeExclude), scanCfg?.customPatterns);
+  } catch (error: any) {
+    if (error instanceof NewRefRange) {
+      console.error(
+        "Error: the start of the range is all zeros, which is what a new branch or tag has before it. " +
+        "Use --range origin/<default>..HEAD, with your default branch for <default>.",
+      );
+    } else if (error instanceof CutOffRange) {
+      console.error(`Error: shallow clone: ${error.message}. ${FETCH_ALL}`);
+    } else if (error.status === 128 || error.status === 129) {
+      console.error("Error: Not in a git repository or invalid ref" + shallowHint(cwd));
+    } else {
+      console.error(`Error: secret scan could not run (${error?.message ?? error}); no scan was performed`);
+    }
     process.exit(2);
   }
-  await runGitAddedLineScan(
-    ["--diff-filter=ACMRT", range],
-    opts,
-    scanCfg,
-    baselineEntries,
-    scanPath,
-    suppressions,
-    `files changed in ${range}`,
-    `No files changed in ${range}`,
-  );
+
+  const left = found.onDefault;
+  if (left) {
+    report.onDefaultBranch = left;
+    if (!opts.quiet) console.error(`${left.commits} commit(s) already on ${left.refs.join(", ")} left out`);
+  }
+  if (!opts.quiet) {
+    console.error(found.commits === 0 && found.addedLines === 0
+      ? fmt.success(`No commits in ${range}`)
+      : `Scanning ${found.addedLines} added line(s) and ${found.commits} commit message(s) (${context})...`);
+  }
+  if (found.cutOff) {
+    // Under --quiet too: without this a result here reads as exact.
+    const { notScanned, comparedEnds } = found.cutOff;
+    report.historyCutOff = notScanned;
+    console.error(fmt.warning(
+      `Shallow clone: history is cut off, so this scan of ${range} is not exact. ` +
+      (notScanned.length
+        ? `The changes of ${notScanned.length} commit(s) were not scanned one by one` +
+          `${comparedEnds ? ", only what differs between the two ends" : ""}. `
+        : "") +
+      `Commits older than the range may count as part of it. ${FETCH_ALL}`,
+    ));
+  }
+  const files = applyExcludePaths(found.files, scanCfg?.excludePaths, repoRoot, report.exclusions?.findings);
+  const results = applyBaseline([...files, ...found.messages], baselineEntries, report.exclusions?.findings);
+  outputScanResults(results, opts, context, true, suppressions, report);
 }
 
 /**
@@ -653,7 +850,7 @@ async function scanRangeFiles(
  */
 async function scanStagedFiles(
   opts: ScanOpts,
-  scanCfg?: { excludePaths?: string[]; customPatterns?: Array<{ name: string; regex: string; severity: string }>; ignore?: ScanIgnoreRule[]; autoUpdateBetterleaks?: boolean },
+  scanCfg?: { excludePaths?: string[]; excludePathsFile?: string; ignoreFile?: string; customPatterns?: Array<{ name: string; regex: string; severity: string }>; ignore?: ScanIgnoreRule[]; autoUpdateBetterleaks?: boolean },
   baselineEntries: BaselineEntry[] = [],
   scanPath?: string,
   suppressions: Suppression[] = [],
@@ -680,7 +877,7 @@ async function scanStagedFiles(
 async function runGitAddedLineScan(
   diffArgs: string[],
   opts: ScanOpts,
-  scanCfg: { excludePaths?: string[]; customPatterns?: Array<{ name: string; regex: string; severity: string }>; ignore?: ScanIgnoreRule[]; autoUpdateBetterleaks?: boolean } | undefined,
+  scanCfg: { excludePaths?: string[]; excludePathsFile?: string; ignoreFile?: string; customPatterns?: Array<{ name: string; regex: string; severity: string }>; ignore?: ScanIgnoreRule[]; autoUpdateBetterleaks?: boolean } | undefined,
   baselineEntries: BaselineEntry[],
   scanPath: string | undefined,
   suppressions: Suppression[],
@@ -689,9 +886,9 @@ async function runGitAddedLineScan(
   errorOpts?: { notRepoMessage?: string },
 ): Promise<void> {
   const cwd = scanPath && fs.existsSync(scanPath) && fs.statSync(scanPath).isDirectory() ? scanPath : undefined;
-  const diffReport = diffModeReport(opts);
+  const diffReport: EngineReport = { ...diffModeReport(opts), exclusions: exclusionsOf(scanCfg) };
   try {
-    const gitArgs = ["-c", "core.fsmonitor=false", "diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", ...diffArgs];
+    const gitArgs = ["-c", "core.fsmonitor=false", "-c", "core.quotePath=false", "diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--text", ...DIFF_PREFIXES, ...diffArgs];
     const patch = execFileSync("git", gitArgs, {
       encoding: "utf-8",
       cwd,
@@ -724,11 +921,13 @@ async function runGitAddedLineScan(
       return;
     }
 
-    const repoRoot = execFileSync("git", ["rev-parse", "--show-toplevel"], {
+    const revParse = (arg: string) => execFileSync("git", ["rev-parse", arg], {
       encoding: "utf-8",
       cwd,
       stdio: ["pipe", "pipe", "ignore"],
     }).trim();
+    // A bare repository has commits to scan but no top level.
+    const repoRoot = revParse("--is-bare-repository") === "true" ? cwd ?? process.cwd() : revParse("--show-toplevel");
 
     const fileCount = new Set(addedLines.map((l) => l.file)).size;
     if (!opts.quiet) {
@@ -738,8 +937,8 @@ async function runGitAddedLineScan(
     }
 
     const allResults = scanAddedDiffLines(addedLines, repoRoot, scanCfg?.customPatterns);
-    const filtered = applyExcludePaths(allResults, scanCfg?.excludePaths, repoRoot);
-    outputScanResults(applyBaseline(filtered, baselineEntries), opts, contextLabel, true, suppressions, diffReport);
+    const filtered = applyExcludePaths(allResults, scanCfg?.excludePaths, repoRoot, diffReport.exclusions?.findings);
+    outputScanResults(applyBaseline(filtered, baselineEntries, diffReport.exclusions?.findings), opts, contextLabel, true, suppressions, diffReport);
   } catch (error: any) {
     // 128 is git's own "fatal: not a repository / bad ref". 129 is git's
     // usage-error code, which is what `git diff --cached`/`--diff-filter`
@@ -783,6 +982,10 @@ export function engineLabel(engine: ResolvedEngine): string {
  * say so, leaving json/MCP/CI consumers unaware the stronger engine never ran.
  */
 export interface EngineReport {
+  /** What `scan.exclude_paths` holds and hid, and the files the rules came from. */
+  exclusions?: Exclusions;
+  /** A directory was walked; with the patterns engine alone, excluded paths were not opened. */
+  walked?: boolean;
   /** The `--engine` value as requested: "auto" | "betterleaks" | "patterns". */
   requested: string;
   /** The engine whose findings are in this result. */
@@ -791,6 +994,10 @@ export interface EngineReport {
   degraded: boolean;
   /** Why it degraded (unavailable, stale, timed out, crashed). */
   reason?: string;
+  /** A shallow clone: the commits of the range whose changes were not scanned. */
+  historyCutOff?: string[];
+  /** Commits of the range left out as already on a remote's default branch. */
+  onDefaultBranch?: { commits: number; refs: string[] };
 }
 
 /**
@@ -966,7 +1173,7 @@ export function autoUpdateEnabled(
 export async function scanFile(
   filePath: string,
   engine: ResolvedEngine,
-  scanCfg?: { excludePaths?: string[]; customPatterns?: Array<{ name: string; regex: string; severity: string }>; autoUpdateBetterleaks?: boolean },
+  scanCfg?: { excludePaths?: string[]; excludePathsFile?: string; ignoreFile?: string; customPatterns?: Array<{ name: string; regex: string; severity: string }>; autoUpdateBetterleaks?: boolean },
   report?: EngineReport,
 ): Promise<ScanResult[]> {
   const runPatterns = (): ScanResult[] => {
@@ -1021,7 +1228,7 @@ function errorText(e: unknown): string {
 export async function scanDirectory(
   dirPath: string,
   engine: ResolvedEngine,
-  scanCfg?: { excludePaths?: string[]; customPatterns?: Array<{ name: string; regex: string; severity: string }>; autoUpdateBetterleaks?: boolean },
+  scanCfg?: { excludePaths?: string[]; excludePathsFile?: string; ignoreFile?: string; customPatterns?: Array<{ name: string; regex: string; severity: string }>; autoUpdateBetterleaks?: boolean },
   history?: boolean,
   respectGitignore?: boolean,
   report?: EngineReport,
@@ -1099,7 +1306,7 @@ export async function scanDirectory(
   // The post-filter applies the same path-aware semantics to BOTH engines
   // (exact path, directory-prefix, dir-name-anywhere, glob via minimatch),
   // catching whatever leaks through the walker-level optimization.
-  return applyExcludePaths(results, scanCfg?.excludePaths, dirPath);
+  return applyExcludePaths(results, scanCfg?.excludePaths, dirPath, report?.exclusions?.findings);
 }
 
 /**
@@ -1108,7 +1315,7 @@ export async function scanDirectory(
 async function watchAndScan(
   watchPath: string,
   opts: ScanOpts,
-  scanCfg?: { excludePaths?: string[]; customPatterns?: Array<{ name: string; regex: string; severity: string }>; ignore?: ScanIgnoreRule[]; autoUpdateBetterleaks?: boolean },
+  scanCfg?: { excludePaths?: string[]; excludePathsFile?: string; ignoreFile?: string; customPatterns?: Array<{ name: string; regex: string; severity: string }>; ignore?: ScanIgnoreRule[]; autoUpdateBetterleaks?: boolean },
   suppressions: Suppression[] = [],
 ): Promise<void> {
   const { watch } = await import("chokidar");

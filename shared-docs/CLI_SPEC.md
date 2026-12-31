@@ -31,6 +31,7 @@ The CLI follows UNIX principles:
 | 3 | Quota exhausted (HTTP 429 **on scan submit**, or 403 scan-mode limit) |
 | 4 | Insufficient scope / forbidden (HTTP 403) |
 | 5 | Paid Plus scan refused — approval required (`scan.plus_requires_approval` on) and no `--yes`/`RAFTER_CONFIRM=1`/interactive confirmation |
+| 7 | Scan not started: a [limit on remote scans](#limits-on-remote-scans) is reached |
 
 ### Local Secret Scan (`rafter secrets`)
 
@@ -49,6 +50,7 @@ The CLI follows UNIX principles:
 | 2 | Not found (HTTP 404) — site not found, or not owned by this account (deliberately not distinguished) |
 | 3 | Quota / rate limited (HTTP 429) |
 | 4 | Insufficient scope / forbidden (HTTP 403) — the Sites API returns 403 for both wrong API-key scope and plan/site limits; the only signal is the free-text `error` message |
+| 7 | Site scan not started (`create`, `scan`): a [limit on remote scans](#limits-on-remote-scans) is reached |
 
 ### Docs (`rafter docs list`, `rafter docs show`)
 
@@ -87,8 +89,9 @@ Trigger a new security scan for a repository.
 - `--github-token TEXT` — GitHub PAT for private repos (or `RAFTER_GITHUB_TOKEN` env var)
 - `--provider [gitlab|gitea|bitbucket]` — git provider for non-GitHub remotes. Default: auto-detected from the git remote host. GitHub requires nothing — leave unset. Overrides the inferred provider when set.
 - `--repo-url TEXT` — full HTTPS clone URL for non-GitHub remotes (e.g. `https://gitlab.com/owner/repo`). Default: auto-detected and normalized from the git remote. Overrides the inferred URL when set.
-- `--skip-interactive` — fire-and-forget mode (don't poll for completion)
-- `-y, --yes` — confirm a paid Plus scan without an interactive prompt. Only consulted when the Plus-approval gate is on (`scan.plus_requires_approval`); `RAFTER_CONFIRM=1` is an equivalent env-var form. Ignored for `--mode fast`.
+- `--skip-interactive` — don't wait for the scan. Stdout is the scan ID on one line, or `{"scan_id": "<id>"}` with `--format json`, also with `--quiet`; pass it to `rafter get`
+- `-y, --yes` — confirm a paid Plus scan without an interactive prompt. Only consulted when the Plus-approval gate is on (`scan.plus_requires_approval`); `RAFTER_CONFIRM=1` is an equivalent env-var form. Ignored for `--mode fast`. It does not pass a [limit on remote scans](#limits-on-remote-scans).
+- `--override-limit REASON` — start this scan although a [limit on remote scans](#limits-on-remote-scans) is reached. Only with a person's permission: the text says who allowed it and why. An empty text exits `2`
 - `--quiet` — suppress status messages on stderr
 - `-h, --help`
 
@@ -96,6 +99,46 @@ Trigger a new security scan for a repository.
 - With a TTY: rafter prompts `[y/N]` before submitting.
 - Without a TTY (agent/CI): rafter refuses with exit code `5` unless `--yes` or `RAFTER_CONFIRM=1` is present.
 - Precedence is **additive (OR)**: a project `.rafter.yml` can turn the gate *on*, but cannot turn *off* a gate the machine owner enabled in global config. `fast` scans are never gated.
+
+#### Limits on remote scans
+
+Three settings under `scan`, in the user's config (`rafter agent config set scan.cooldown 24h`) and in `.rafter.yml`. All are off by default, and then no command behaves differently and nothing is recorded.
+
+| Setting | Value | Effect |
+|---------|-------|--------|
+| `cooldown` | `30m`, `24h`, `7d` (up to `365d`), or `off` | The least time between two scans of one repository, whatever the branch or mode |
+| `monthly_cap` | a whole number, or `off` | At most this many scans a month. `0` allows none without an override |
+| `require_approval` | `true` or `false` | Every scan needs a person's yes |
+
+- **Where they apply:** `rafter run`, `rafter scan`, `rafter scan remote`, `rafter sites create`, `rafter sites scan`, and the MCP tools `sites_create` and `sites_scan`. (The MCP server has no tool that starts a code scan.) Local scans are never limited. For a site, the cooldown counts per site. A site is known by its URL and by its project id once rafter has seen both together.
+- **Precedence:** the stricter value of the two files counts. A project can tighten the user's limits, never loosen them. An invalid value gets a warning and is ignored. In `.rafter.yml`, `yes`, `on`, `no` and `off` are taken in any case, a number is plain decimal digits, and of a key given twice the last counts.
+- **The cap's number:** for code scans, the scans your Rafter account used in its current billing period, Fast and Plus together, as `rafter usage` shows them, with the account's own reset date. When the API does not say, and for site scans, which that number leaves out, it is the number of scans started on this machine in the calendar month (UTC). The message and the JSON say which.
+- **The record:** `~/.rafter/remote-scans.json`, shared by both CLIs, written only when a limit is set. A scan is entered under a lock before its request goes out, so scans started at the same time cannot pass a limit together. A request the server refuses is taken out again; one that got no answer (the connection broke, the process was stopped) counts for 10 minutes only, because it may never have started. A scan that rafter saw fail starts no cooldown and is not counted. When the record cannot be read or written, rafter says so on stderr and holds nothing back because of it. An entry from the future (the clock was wrong) counts from the moment it is noticed.
+- **When a limit stops a scan:** no scan is requested, and the command exits `7`. stderr names the limit, the time the next scan is allowed, and the last scan of that repository with the `rafter get` command for its result. If that scan covered the commit at the tip of the branch, this comes first. rafter knows the commit only when it can ask this checkout's `origin`. With `--format json` (the default for `rafter sites`) stdout holds the same as an object:
+
+```json
+{
+  "error": "scan_limit_reached",
+  "limits": ["cooldown"],
+  "message": "This commit (4b825dc) was already scanned, 2026-12-30 17:05 UTC. Read its result with: ...",
+  "target": "org/repo",
+  "branch": "main",
+  "commit": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+  "same_commit_scanned": true,
+  "last_scan": {"id": "abc", "started_at": "2026-12-30T17:05:11.120Z", "branch": "main", "commit": "4b825dc642cb6eb9a060e54bf8d69288fbee4904", "get": "rafter get abc"},
+  "next_allowed_at": "2026-12-31T17:05:11.120Z",
+  "cooldown": "24h",
+  "monthly_cap": {"limit": 16, "used": 9, "counted": "account", "resets_at": "2027-01-17T05:03:53.652Z"},
+  "require_approval": false
+}
+```
+
+  `limits` holds every limit that is reached: `cooldown`, `monthly_cap`, `require_approval`. `last_scan`, `monthly_cap`, `branch`, `commit` and `next_allowed_at` can be `null`; `counted` is `account` or `this_machine`. The MCP tools return this object as a normal answer.
+- **Passing a limit:** at a terminal, rafter asks `Start this scan anyway? [y/N]`. Elsewhere, `--override-limit "<who allowed it and why>"` (`override_limit` in the MCP tools) passes every limit for one scan. Either way rafter prints a warning and writes a `policy_override` entry with the reason to the audit log (`rafter agent audit --event policy_override`). The entry comes first, also when `agent.audit.logAllActions` is `false`; when it cannot be written, the scan does not start (exit `7`). `--yes` and `RAFTER_CONFIRM=1` confirm a paid Plus scan only; a yes at the Plus prompt also counts for `require_approval`.
+- **For agents:** with the rafter hook installed, an agent's `rafter agent config set` on these settings, and its writes to `~/.rafter/`, are blocked, as they are for the hook's own settings. A command with `--override-limit`, and `override_limit` in the MCP site tools, needs approval under the default command policy: Claude Code asks the user before the scan starts, also in its bypass permissions mode, and denies the command in a `-p` run, where nobody can answer (seen with Claude Code 2.1.358). Where the hook cannot ask, the command is denied and a person runs it at a terminal. Without the hook, or with `command_policy.mode` `deny-list` or `allow-all`, rafter has only the agent's word that a person allowed the scan. Agents whose hooks do not see MCP calls are not asked about those.
+- **GitHub Action:** it reads `monthly_cap` and `require_approval` from `.rafter.yml` when the job has checked the repository out, and takes the count from the account. It reads one key per line under `scan:`, or all of them in braces on one line, and warns about a limit in another form. A runner keeps no record, so `cooldown` is not checked there, nor is it for `rafter run` in CI jobs that start with an empty home folder.
+
+These limits guide agents that follow the rules. They are not a lock: a process with a shell and the API key can edit the files or call the API directly.
 
 #### Scan request body (provider fields)
 
@@ -174,13 +217,15 @@ After either budget is exhausted the command exits `1`. If the failures reached 
 - It has no "first poll" distinction: by the time it polls, the trigger step has already returned a `scan_id`, so **every** 404 there is treated as read-after-write lag. A scan id the backend accepted but never persisted therefore fails after the 5-failure budget rather than immediately.
 - Its poll loop is additionally bounded by a wall-clock deadline derived from `timeout-minutes`. Before v0.11 that input was a poll *count*, so a slow API could overrun it; it is now a real deadline.
 - Its `status` output is `completed`, `failed`, `timeout`, `unreadable` (the scan may have finished but its report could not be read), `rate-limited` (the API throttled us until the retry budget ran out), or `unreachable` (the API could not be contacted).
-- Its results step validates the payload **before** counting. A body with no `vulnerabilities` array — not JSON, a `200` carrying an error object, or a parseable payload missing the key — is `status=unreadable`, the job fails, and **no count outputs are written**: a consumer reading `findings-count` sees an empty string, never a fabricated `0`. A report the action cannot read is not a clean scan. An empty array is a clean scan and counts as `0`.
+- Its results step validates the payload **before** counting. A body with no `vulnerabilities` array — empty, not JSON, more than one JSON document, a `200` carrying an error object, or a parseable payload missing the key — is `status=unreadable`, the job fails, and **no count outputs are written**: a consumer reading `findings-count` sees an empty string, never a fabricated `0`. A report the action cannot read is not a clean scan. An empty array is a clean scan and counts as `0`. A report whose own `status` is `failed` is `status=failed` and also fails the job. Any other `status` text than `completed` is not a finished result: `status=unreadable`, the job fails, and the message names it. A report with no `status` is counted.
+- It counts `error` as high, `warning` as medium and `note` as low. A finding with any other or no severity is in `findings-count` only. The job log has a `::warning::`, and the PR comment a line, for findings the threshold does not check: those with an unknown severity, and with `severity-threshold: critical` those rated `error`. Neither changes the job's result.
+- Server text in the log and in step outputs is one line, without control characters, and `##[` in it becomes `# #[`. In annotations, `%` is written `%25`, which the runner shows as `%`.
 - It reads `Retry-After` from the final response's header block only. `curl -D` dumps every block it received, so an informational `103 Early Hints` block carrying the header would otherwise be read as the 429's own — and a bare 429 would be retried. The two runtimes get this from their HTTP client.
 - It validates `Retry-After` as digits and caps its **length** as well as its value: `[ 1e23 -gt 60 ]` is a shell error that evaluates false, so an uncapped 23-digit header would reach `sleep` intact and hang the job until the runner times out.
 
 ### rafter usage [OPTIONS]
 
-Check API quota and usage statistics.
+Check API quota and usage statistics. When a [limit on remote scans](#limits-on-remote-scans) is set, the JSON also has `scan_limits`: `cooldown`, `monthly_cap`, `require_approval` and `overrides_this_month`, the number of scans that passed a limit on this machine this month.
 
 - `-k, --api-key TEXT` — API key. Resolution order: this flag → `RAFTER_API_KEY` env → `backend.apiKey` in global config (see `rafter agent config`)
 - `-h, --help`
@@ -326,6 +371,8 @@ Initialize local security system. Creates config and detects available developme
 - `--force` — replace installed skill, rule and sub-agent files even when they were modified locally; the old file is saved as `<file>.bak`
 - `--dry-run` — print every path the run would write, with the predicted outcome for each skill, rule and sub-agent file (see below), without writing anything
 
+Exit codes: `0` done; `1` a config file was left as it was, so what it would hold is not installed (the last line names the files; every other step ran), or `--risk-level` is invalid.
+
 #### Installed files and local edits
 
 Skill files (`SKILL.md` and `docs/`), per-skill rule files (Cursor, Windsurf, Continue.dev) and sub-agent files are whole files rafter owns.
@@ -338,7 +385,7 @@ Each run reports one line per file with its outcome, except that unchanged files
 | `unchanged` | The file already holds the current content (counted, not listed) |
 | `updated` | The file held content rafter wrote (per the install manifest) or shipped in a published release; replaced |
 | `kept` | The file was modified locally or is not rafter's; left as is, new version written to `<file>.rafter-new` (stderr under `--quiet`) |
-| `replaced` | As `kept`, but `--force` was given; old file saved as `<file>.bak` (stderr under `--quiet`) |
+| `replaced` | As `kept`, but `--force` was given; old file saved as `<file>.bak` (stderr under `--quiet`). A `<file>.bak` already there is first copied to `~/.rafter/backups/` |
 | `reconciled` | A kept file whose `<file>.rafter-new` the user removed (keeping their version) or moved over it after merging; recorded, and reported once |
 
 When any file is kept, the run ends with one line naming how many and how to reconcile them: merge the local changes into `<file>.rafter-new`, move it over `<file>`, then run `rafter agent update` (`--local` for a project install), or delete `<file>.rafter-new` to keep the local version as is.
@@ -367,7 +414,23 @@ The top-level `cliVersion` is the CLI that last installed or updated the whole i
 
 Keys are paths relative to the root, with forward slashes; Node and Python read and write the same file.
 A missing or unreadable manifest is treated as empty (with one warning), so ownership falls back to `resources/shipped-hashes.json`, the sha256 of every bundled resource in every published release.
-Marker-block files (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `RAFTER.md`) and merged JSON/YAML configs are edited in place and keep user content as before; they are not listed in the manifest.
+Marker-block files (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `RAFTER.md`) and merged JSON/YAML configs keep the user's content; they are not listed in the manifest.
+
+### Changing files that are not rafter's
+
+This covers the files above, git hooks, CI workflows, `policy export --output` and `.rafter.yml` (`suppress_finding`).
+
+**Left alone.** A file is not changed, and is named in a `Left <file> unchanged: <why>` message, when it cannot be read or parsed, or is a config that is not UTF-8 (instruction files keep their bytes as they are); when a part rafter would change has an unexpected type (`hooks` or `mcp` that is not an object, an event that is not a list, `mcpServers` that is not an object, `null` for any of them in JSON) or an instruction file holds one rafter marker without the other; when it holds a number that reading and writing it back would change (a result that is not finite, such as `1e400`; in the Node CLI also an integer a double cannot hold exactly); when it is read-only (it is not removed either); when no copy of it can be kept or it cannot be written; or when it is a symlink that leads out of the project it sits in. An absent part is filled in, as is a YAML key with nothing under it. `agent init` goes on with its other steps, then ends with `Not installed, because these files were left as they are: <files>` and exits **1**. `agent enable`, `agent disable`, `agent install-hook`, `ci init` and `policy export` exit 1 too.
+
+**Aider.** `.aider.conf.yml` is parsed as it is before anything in it changes. The `mcp-server-command: rafter mcp serve` line an older install added is taken out only as a top-level line, never from inside a string, and only when every other value stays the same; otherwise the file is left.
+
+**Written whole.** New content goes to a temporary file in the same directory and is renamed over the file, so an interrupted or failed write leaves the old one. The file keeps its mode; a symlink stays and its target is written. YAML is edited by its lines, never dumped anew, so comments, anchors and order stay: rafter adds or removes its own lines, parses the result and writes it only when it holds the original data plus or minus rafter's entry. Otherwise (a flow-style `read:` or `mcp_servers:`, tabs, an anchor on that key) the file is left and the lines to add or remove are printed. `.rafter.yml`, which rafter also creates, is written anew by `suppress_finding` only when it holds no comment and no anchor.
+
+**Copied first.** Before a file's content changes, or it is deleted, the old content is copied to `~/.rafter/backups/<flattened path>-<hash>/<UTC time>-<random>` (directories mode 700, files mode 600). `original-path` in that directory holds the path the copies came from. The last 10 per file are kept, always including the one just made, whatever the clock says. The run prints `Changed <file>; the previous copy is <copy>` to stderr, except under `--quiet`. Files rafter installed and you did not edit are not copied.
+
+**Going back.** There is no restore command. Find the directory for the file (`grep -r . ~/.rafter/backups/*/original-path`), then copy the version you want over it: `cp ~/.rafter/backups/<dir>/<time>-<random> <file>`.
+
+Not covered: two programs changing one file at the same moment. Each write is whole, and the last one wins; the copy taken before it is of the content rafter found.
 
 ### rafter agent list [OPTIONS]
 
@@ -421,9 +484,9 @@ Persists `agent.components.<id>.enabled = true` in `~/.rafter/config.json`.
 
 ### rafter agent disable COMPONENTS... [OPTIONS]
 
-Uninstall one or more components without affecting other components on the same platform. For MCP files, removes the `rafter` server entry while preserving unrelated entries. For hooks, removes only rafter's hook commands. For instruction files, strips the `<!-- rafter:start -->` / `<!-- rafter:end -->` block and leaves surrounding content intact.
+Uninstall one or more components without affecting other components on the same platform. For MCP files, removes the `rafter` server entry while preserving unrelated entries. For hooks, removes only rafter's hook commands (`rafter hook …`, or the Node CLI's `dist/index.js hook …`, as the whole command): other commands in the same group stay, with its matcher, and a group goes only when that empties it. A command of yours that wraps, chains or only names rafter's hook stays too. `agent init` replaces its own hooks the same way. An `.aider.conf.yml` that cannot be parsed is named and left, with exit 1. For instruction files, strips the `<!-- rafter:start -->` / `<!-- rafter:end -->` block and leaves surrounding content intact.
 
-Exit code: 0 on success (missing/not-installed components are reported, not errored).
+Exit codes: `0` on success (missing/not-installed components are reported, not errored); `1` for an unknown component ID, a failed removal, or a config file that cannot record the component as disabled.
 
 Persists `agent.components.<id>.enabled = false` in `~/.rafter/config.json`.
 
@@ -509,14 +572,38 @@ The `secrets` spelling is preferred because it makes the scope explicit; `scan l
 - `--format <format>` — output format: `text`, `json`, or `sarif` (default: `text`)
 - `--out <file>` — write the `--json`/`--format json`/`--format sarif` payload to this file instead of stdout; the status line (`Scanning file/directory: ...`, `Results written to <file>`) still goes to stderr. For an agent in a sandbox without shell redirects. No effect with the default `text` format.
 - `--staged` — scan **added/modified lines only** in the git staged diff (`git diff -U0 --cached`); patterns engine only; reports `file:line` from the post-change side
-- `--diff <ref>` — scan **added/modified lines only** in the unified diff since `<ref>` (`git diff -U0 <ref>`); patterns engine only; pre-existing secrets in touched files are not re-flagged unless their line appears as `+` in the diff
-- `--range <a>..<b>` — scan **added/modified lines only** in a git commit range (`git diff -U0 <a>..<b>`); patterns engine only, same scope semantics as `--diff`. Lets a user scope the scan to a range's changed files instead of the whole tree on a large repo. A range that git would read as an option (leading `-`) exits `2`.
+- `--diff <ref>` — scan **added/modified lines only** in the unified diff since `<ref>` (`git diff -U0 <ref>`); patterns engine only; pre-existing secrets in touched files are not re-flagged unless their line appears as `+` in the diff. This is a net diff of the two ends, the working tree being one, so it answers "what did I change". A secret added and removed again in between is not in it: to check commits before they are pushed or merged, use `--range`.
+- `--range <a>..<b>` — scan the **lines each commit in the range adds** (the commits reachable from `<b>` and not from `<a>`), patterns engine only. A secret added in one commit and removed in a later one is found, also on a side branch merged inside the range. A merge commit counts for the lines no parent has, such as a conflict resolution. See **Commit ranges** below. Also scans the message of each commit, and of an annotated tag given as `<b>`. A range that git would read as an option (leading `-`), or cannot resolve, exits `2`.
+- `--range-exclude <rev>` — with `--range`, leave out the commits reachable from `<rev>`: a commit, or a ref prefix such as `refs/remotes/origin`. Repeatable. Without `--range` it exits `2`.
 - `--engine <engine>` — `betterleaks`, `patterns`, or `auto` (default). In `auto` mode rafter runs **both** engines when betterleaks is available and unions the findings (deduplicated conservatively by file + line + column + matched text — when the two engines extract a secret slightly differently it is reported once per engine rather than risk collapsing two distinct findings), so a secret one engine misses (e.g. betterleaks 1.1.x does not flag AWS access keys) is still caught by the other. Each finding then carries an `engines` array attributing which engine(s) surfaced it. `auto` degrades to patterns-only when betterleaks is absent or a stale binary can't be refreshed. `--engine betterleaks` / `--engine patterns` stay single-engine and omit the `engines` field. The `--diff` / `--range` / `--staged` modes always scan with the patterns engine (a line scope is incompatible with betterleaks' whole-file `dir` scan); an explicit `--engine betterleaks` in those modes is reported as a degradation (see the engine fields below).
 - `--baseline` — filter findings present in the saved baseline (see `rafter agent baseline`)
 - `--watch` — watch path for file changes and re-scan on each change; Ctrl+C exits
 - `--history` — scan every line ever added on any ref (`git log -p -U0 --full-history --all`) instead of the working tree, so secrets in deleted files and rewritten lines are found. Uncommitted changes are not scanned. Each engine reads the history: betterleaks via `betterleaks git`, the patterns engine by streaming the log. `auto` unions the two as in a directory scan, and without betterleaks the patterns engine alone covers history. Findings are reported at `<repo root>/<path>` with the line number in the commit that added them, even when the file no longer exists. Outside a git repository, or if `git log` fails, the scan exits `2`.
 - `--gitignore` / `--no-gitignore` — when scanning a directory, honor `.gitignore` rules (default: on). Implemented via `git check-ignore --stdin --no-index -z` against the scan root's git work tree; honors nested `.gitignore`, negations, `.git/info/exclude`, and the configured global excludes file. Silently falls back to no-op when the scan target is outside any git work tree. Applies to both engines: the patterns engine filters its walk that way, and betterleaks walks the scan root once under a generated `-c` config. That config extends the one betterleaks would otherwise choose (`BETTERLEAKS_CONFIG` / `GITLEAKS_CONFIG`, then `BETTERLEAKS_CONFIG_TOML` / `GITLEAKS_CONFIG_TOML`, then the target's own `.betterleaks.toml` / `.gitleaks.toml`, else the default rules) and adds a global path allowlist for what `git ls-files --others --ignored --exclude-standard --directory` reports, plus submodules, nested repositories and `.git`. betterleaks is never handed a list of file paths: 1.1.x rebuilds its detector for every path argument, and with an extending config it applied rules to only the first two. A betterleaks failure or timeout still falls back to patterns, with the cause in the warning and recorded in the engine fields below.
 - `--auto-update` / `--no-auto-update` — auto-update a **stale rafter-managed betterleaks binary** before scanning (default: on). A leftover binary from an older rafter (a gitleaks-8.x install from before the rename, or an older betterleaks) runs `version` fine but emits a JSON shape the current parser rejects, which would otherwise silently yield **zero findings** on the default engine. When the managed binary's version doesn't match the pinned one, rafter downloads the pinned version (prompting first in an interactive TTY). `--no-auto-update` (or `scan.auto_update_betterleaks: false`) skips the update and falls back to the **patterns** engine for that scan, printing a one-line CTA (`rafter agent update-betterleaks`) — never a silent zero. Only the rafter-managed binary at `~/.rafter/bin/betterleaks` is auto-updated; a binary on `PATH` is left untouched (a non-array parse there warns with the same CTA).
+
+**Commit ranges.** `a...b` selects the same commits as `a..b`. `<a>` may be the empty tree, to take a first commit. A single revision (`--range HEAD~3`) stands for its commits up to `HEAD` plus the changes not yet committed. Each finding is reported at `<repo root>/<path>`, with `commit` naming the first commit that added it and `line` counted in that commit's version of the file, even when the file no longer exists. Text output says `Line N (added by commit <sha>)`. Removing the secret in a later commit does not clear the finding: rewrite the commits that carry it, and rotate the key. `--baseline` entries with a line number match the line in the adding commit.
+
+A secret in a commit message is reported with `file` set to `commit <12-digit sha> message`, one in a tag message with `tag <name> message`; `line` counts within the message. `scan.exclude_paths` does not apply to messages. `ignore` rules, `.rafterignore` and `--baseline` see that name as the file. In SARIF, which needs a URI, the name is written with dashes (`commit-<sha>-message`).
+
+**Default branches.** With `a..b` or `a...b`, commits that a remote's default branch already has are left out, so that merging it into a branch or rebasing onto it does not report its history. The default branch of a remote is `<remote>/HEAD` where set, else `<remote>/main` and `<remote>/master`; no other remote branch counts. Where `<a>` names a branch of a remote (`upstream/main..HEAD`), only that remote's default branch counts, since what a fork's main has is still new to upstream. With a commit id as `<a>`, in a clone with several remotes, every remote's default branch counts. One that already has `<b>` is not left out, so a push to it is still scanned. Merge commits of the range stay in, with what they add by themselves. stderr says `N commit(s) already on origin/main left out`, the clean text result repeats it, and JSON has `_on_default_branch` (`{commits, refs}`). `<b>` itself is never left out. Whenever commits are left out, what differs between `<a>` and `<b>` (from their merge base for `a...b`) is scanned too, so a secret still present at `<b>` is reported whatever branch it came from; only one added and removed again in the commits left out is not seen. Where the ref is missing, as in a single-branch checkout, nothing is left out; name what to leave out with `--range-exclude`. With `--range-exclude`, this rule is off: only what you name is left out. The pre-push hook always passes it, so for the hook only what the pushed-to remote has counts. A hook installed by rafter 0.13.1 or older does not, until `install-hook --push` is run again: with it, a secret added and removed on one remote's default branch is not reported on a push to another remote. A release range such as `v0.9..v1.1`, both tags on the default branch, still reports a secret added and removed between them.
+
+A start of all zeros, which GitHub gives for a new branch or tag, exits `2`: use `origin/<default>..HEAD`.
+
+**Shallow clones.** CI checkouts are often shallow (`actions/checkout` fetches one commit by default), so fetch the full history (`fetch-depth: 0`). Without it:
+
+- A ref the clone does not have exits `2`, and the error says the clone is shallow.
+- git shows a commit whose parents it does not have as adding every file. The changes of such a commit are not scanned; what differs between `<a>` and `<b>` is scanned instead (from their merge base for `a...b`, which exits `2` when the clone has none). A secret added and removed again in it is not seen.
+- git can count commits older than the range as part of it. When the range then holds a first commit of the history, the changes of none of its commits are scanned one by one, only what differs between the ends; otherwise a finding may be old.
+
+In the last two cases, and for any finding in a shallow clone, a warning goes to stderr, with `--quiet` too: `Shallow clone: history is cut off, so this scan of <range> is not exact. ...`. A clean text result then ends in `(shallow clone: history cut off)`, and JSON carries `_history_cut_off`, the commits whose changes were not scanned. The exit code is not changed.
+
+**Hidden findings.** Findings hidden by `ignore` rules, `.rafterignore`, `scan.exclude_paths` or `--baseline` do not change the exit code, but the output says so:
+
+- Text, on stderr and with `--quiet` too: `(N finding(s) hidden by <source>)` for each source. A clean result then ends in `No secrets detected (N hidden by exclusions)`, and so does the last line of the git hooks.
+- JSON: every hidden finding is in `_suppressed`, with `source` `.rafter.yml`, `.rafterignore`, `scan.exclude_paths` or `baseline`. `_exclude_paths` lists the active entries.
+- When the file a hiding rule comes from is `not committed`, `new in this commit`, `changed in this commit` or `changed since the last commit`, a warning goes to stderr in every format and with `--quiet` too, and JSON lists the file in `_uncommitted_rules` as `{source, file, state}`. The baseline file always counts here, as `outside the repository`.
+- A directory scan with only the patterns engine does not open the paths in `scan.exclude_paths`, so it cannot count there. It says so instead, with `--quiet` too: `(not scanned, because scan.exclude_paths lists them: ...)`, `No secrets detected (excluded paths not scanned)`, and `_not_scanned` in JSON.
 
 Exit codes: 0 = clean, 1 = secrets found, 2 = runtime error — a bad path or ref, not a git repository, or a file that could not be read (a clean result over a file the scan could not open is reported as exit 2, not 0). `--staged`/`--diff`/`--range` report exit 2 with a one-line "Not in a git repository" explanation when run outside a git work tree, rather than git's own raw usage error.
 
@@ -1023,6 +1110,20 @@ Install git pre-commit hook for automatic secret scanning.
 - `--push` — install pre-push hook instead of pre-commit
 - `--quiet` — suppress informational and success output while installing the Git hook; errors remain visible on stderr and retain a nonzero exit code. Works with local, `--global`, and `--push` installation.
 
+The hook runs the `rafter` on `PATH`. If there is none, or it cannot start, the hook starts the rafter that installed it from paths stored in the hook: Node plus the CLI's `index.js`, or Python plus the console script. git runs hooks from editors, GUIs and cron, where `PATH` is often short. A stored file runs only if you or root own it, and the link to it if it is one, and nobody else can change it (not checked on Windows). The hook chooses the rafter before it scans; once a scan has started, only a clean result lets git continue.
+
+| Outcome | Hook |
+|---------|------|
+| No secret found | passes |
+| Secret found | blocks |
+| The scan did not finish (an exit code above 1, or rafter was killed), or git cannot list the staged files or the commits | blocks, and says that this does not mean a secret was found |
+| rafter is on `PATH`, but neither it nor the stored one can start | blocks, and says that nothing was scanned |
+| No rafter on `PATH`, and the stored one is gone, cannot start or is not safe to run | warns that nothing was scanned and why, and passes |
+
+The pre-push hook scans what each pushed ref sends, whatever is checked out: the lines added by each commit the remote does not have. That covers branches that are not checked out, tags, several refs in one push, a detached HEAD, and the root commit of a new branch. A ref that brings the remote nothing new is not scanned (a new annotated tag brings its message), and neither is a deletion. On a push to a URL, the commits of the remotes with that URL count as known; with no such remote, the whole history is scanned. It runs `rafter secrets --range`, so a secret added and removed again within the pushed commits blocks the push, as does one in a commit message or in the message of a pushed annotated tag; with `--range-exclude`, commits the remote has by another branch are not scanned again. A hook installed by an older rafter with this CLI, or this hook with an older CLI, does scan those, and blocks on a secret in a remote branch merged into the pushed one until `install-hook --push` is run again with the newer CLI.
+
+Running `install-hook` again, with or without `--global`, updates a hook that rafter wrote and nobody edited; an edited one is kept. With `--global`, an existing global git config is copied to `~/.rafter/backups/` before `core.hooksPath` is set. When the stored paths change, the previous hook is saved beside it. From a linked worktree the hook goes into the main repository's hooks directory, where git looks. When `core.hooksPath` points somewhere else (husky does this), a warning on stderr names the file to edit instead.
+
 ### rafter agent config SUBCOMMAND
 
 Manage agent configuration (dot-notation paths).
@@ -1031,7 +1132,7 @@ Manage agent configuration (dot-notation paths).
 - `rafter agent config get <key>` — read value
 - `rafter agent config set <key> <value>` — write value
 
-Keys may be spelled in camelCase or snake_case, and `scan.<key>` (the `.rafter.yml` form) means `agent.scan.<key>`. `set` exits 2 and writes nothing when no such key exists or the value has the wrong type; `get` exits 1 for a key that is not set.
+Keys may be spelled in camelCase or snake_case, and `scan.<key>` (the `.rafter.yml` form) means `agent.scan.<key>`. `set` exits 2 and writes nothing when no such key exists or the value has the wrong type, when the config file is not valid UTF-8 or JSON, or when a section on the way to the key (`agent`, say) holds something that is not an object or `null` (`agent init` then exits 1 and names the file); otherwise it changes that value and leaves the rest of the file as it is. When the file holds both spellings of a key, an unusable one gives way to the other, and of two usable ones the camelCase value counts, except for a key that can loosen a protection: it loosens only as far as every copy allows (the stricter mode, the joined block and approval lists, the shared part of `allowedPatterns` and `excludePaths`), and a section without the key counts as asking for its default. A config file with nothing in it counts as missing. `get` exits 1 for a key that is not set.
 
 Config keys: `agent.riskLevel`, `agent.skills.autoUpdate`, `agent.skills.installOnInit`, `agent.skills.backupBeforeUpdate`, `agent.commandPolicy.mode`, `agent.commandPolicy.blockedPatterns`, `agent.commandPolicy.requireApproval`, `agent.outputFiltering.redactSecrets`, `agent.audit.logAllActions`, `agent.audit.retentionDays`, `agent.audit.logLevel`, `agent.notifications.webhook`, `agent.notifications.minRiskLevel`, `backend.apiKey` (Python: `backend.api_key`).
 
@@ -1232,6 +1333,8 @@ PreToolUse hook handler. Reads tool call JSON from stdin, evaluates risk, and wr
 
 - `--format <format>` — output format: `claude` (default, also works for Codex/Continue), `cursor`, `gemini`, `windsurf`
 
+**The hook stops mistakes, not an attacker.** It rates a command by its text. A command that builds its real text at run time, for example by joining stored strings and running them through `eval`, a shell or a file it writes, can rate low; a sandbox, not this hook, is what contains a hostile agent.
+
 **The hook only ever denies; otherwise it defers.** When rafter has no objection to a call, the hook returns the platform's no-decision answer, so the platform's own permission settings (allow/ask/deny rules, permission mode, prompts) decide the call as they would without rafter. It never approves a call: in Claude Code and Codex a PreToolUse `allow` skips the permission prompt, so an approving hook would make an agent more permissive with rafter installed than without it.
 
 | Format | Deny | No objection |
@@ -1266,7 +1369,28 @@ The write checks read the target from `file_path` (or `filepath`, or `notebook_p
 
 On a `git commit` / `git push` (and on `Write`/`Edit`), the hook scans for secrets through the **same `.rafter.yml` policy as `rafter secrets`** — custom patterns, `scan.exclude_paths`, and `ignore` rules all apply — so the hook and the CLI agree on what is a finding (sable-55u). The hook is patterns-only (it never invokes betterleaks), so a betterleaks version mismatch cannot affect its decision. When it blocks, the deny `reason` names each offending `file:line — Pattern` rather than a bare count.
 
-What it scans: a `git commit` or `git push` anywhere in the command gets the staged diff scanned. A `git push` also gets every line added by a commit that no remote-tracking ref has yet, since that is what a push sends. The commits come from HEAD, from each refspec source the push names (`feat`, `+feat:main`), from every branch for `--all` or `--mirror`, and from every tag for `--tags`. A word that does not resolve to a commit, such as the remote name, is ignored. A secret on a local branch the push does not name does not block it. A secret added and then deleted in a later unpushed commit still blocks, because the push carries both commits. With no remote, every commit counts as unpushed. A repository with no commits has nothing to push. If either scan cannot run, or its diff exceeds `RAFTER_GIT_DIFF_MAX_BUFFER`, the command is denied rather than allowed unscanned.
+**What the agent hook is for.** It stops an agent that commits a key by accident. An agent that tries to hide a key can always win against a check that reads command text; the git hook (`rafter agent install-hook`) is the real gate.
+
+**Commit messages.** When a command could commit, the hook also scans the text of the whole command, so a secret in `-m`, `--message` or a heredoc is denied, and reads the file a literal `git commit -F <file>` names, if it exists by then. A secret elsewhere in such a command is denied too: run that part in a command of its own. A message typed in an editor, taken from a commit (`-C`), or built by the shell (`-m "$(cat f)"`) is not read before the commit; the push scan and the pre-push hook read it.
+
+What it scans: a `git commit` or `git push` anywhere in the command gets the staged diff scanned. The hook runs before the command, so a command that could commit also gets the working tree scanned:
+
+- A plain command: the files it stages or commits, no others. Plain means only `git add`, `git commit`, `git status`, `git diff` and `git log` with common options, joined by `&&`, `;` or line ends, with every name written out. It may start with `cd <directory> &&`, where the directory is absolute or starts with `./` or `../`. A message may be a quoted string or `"$(cat <<'EOF'` … `EOF` `)"`.
+- Any other command that could commit, such as one with `python3 x.py &&` in front, a pipe, a wildcard, a variable, an alias, `xargs`, `eval`, `git merge` or `git submodule foreach`: every change to a tracked file, and the untracked files the command could add. Those are none when nothing in it adds files, the named paths when every `git add` in it is written out, and otherwise all of them. Ignored files count only with `git add -f`.
+
+When the command may commit in a directory only the shell can work out, the hook asks, or refuses where it cannot ask.
+
+**When the hook stops a harmless commit.** Of about 100,000 real agent commands, about 1% were stopped this way: 0.6% because the working tree held too much new data to scan in time, 0.5% because of a directory only the shell knew. What to do: stage and commit in one plain command of its own, `git add <files> && git commit -m <message>`, with file and directory names written out. If large untracked data is the cause, add it to `.gitignore`.
+
+Only the git pre-commit hook sees these:
+
+- Content the same command writes first (`echo … > f && git add f && git commit`), which is not on disk yet. A secret spelled out in the command is still denied, by the scan of its text.
+- What a script or make target in the command adds or commits itself. That includes `git add` followed by your own commit script (`git add -A && ./commit.sh`): the hook sees no `git commit` there, so it scans nothing. If you commit through a script, install the git hook.
+- What comes from a patch or another commit: `git apply --cached`, `git stash pop`, `git merge`, `git cherry-pick -n`, `git checkout <commit> -- <path>`, `git restore --source`.
+
+Paths are read as they are on disk, whatever `core.quotePath`, `diff.noprefix` or `diff.mnemonicPrefix` say, so `exclude_paths` and ignore rules match names with accents, quotes or tabs. Files git calls binary are scanned too, by their readable parts. The same goes for `rafter secrets --staged`, `--diff`, `--range` and `--history`, and for the git hooks. `--range`, `--history` and the unpushed scan also read what a merge commit added by itself (lines no parent has; a binary file a merge wrote is read whole).
+
+The scan does not change the index. The git scans have 4 seconds, counted from the start of the hook, because the hooks installed for Cursor and Gemini are stopped after 5. When the time runs out, what was found so far still denies; with nothing found, the answer is `ask` in Claude Code and `deny` elsewhere, with the reason "not fully scanned for secrets". The limit holds for everything else the hook does too, such as rating a very long command; the reason is then "not fully checked". `RAFTER_HOOK_SCAN_BUDGET_MS` changes the limit. On Windows, the Python CLI checks every call in a second process to keep it, which takes a little longer. A `git push` also gets every line added by a commit that no remote-tracking ref has yet, and those commits' messages and the message of each annotated tag the push names, since that is what a push sends. `--tags` adds every annotated tag, and `--follow-tags` those on the commits being pushed (`push.followTags` in the git config is not read). The commits come from HEAD, from each refspec source the push names (`feat`, `+feat:main`), from every branch for `--all` or `--mirror`, and from every tag for `--tags`. A word that does not resolve to a commit, such as the remote name, is ignored. A secret on a local branch the push does not name does not block it. A secret added and then deleted in a later unpushed commit still blocks, because the push carries both commits. With no remote, every commit counts as unpushed. A repository with no commits has nothing to push. If either scan cannot run, or its diff exceeds `RAFTER_GIT_DIFF_MAX_BUFFER`, the command is denied rather than allowed unscanned.
 
 **Errors fail closed.** Input that is not a JSON object gets the no-decision answer (there is nothing to evaluate). Any unexpected exception while evaluating a call, for any tool, returns `deny` with the reason `rafter hook error: <type>: <message>; denying to be safe`, also printed to stderr. Conditions the loaders handle (a malformed `.rafter.yml` warns and falls back to defaults) are not errors. A failed audit-log write never changes a decision.
 
@@ -1306,6 +1430,10 @@ Start MCP server over stdio transport. Exposes 11 tools and 3 resources.
 | `sites_list` | List Rafter Sites registered for monitoring, paginated | none (optional: `limit`, `offset`, `include_archived`) |
 | `sites_get` | Get a Rafter Site's status, latest scan run, and findings summary | `id` (string) |
 
+**Arguments.** Every tool reads its arguments before it runs, with the same rules in Node and Python. It accepts the forms that clients send: `"5"`, `5.0` and `" 5 "` for an integer, `"True"`, `"yes"` and `1` for a boolean, a JSON text such as `"[\"dns\"]"` for a list, and a number for a text. An optional argument that is null, empty or the text `"null"` counts as left out (except `rules`), a call with `"arguments": null` is a call without arguments, and an argument the tool does not have is ignored. A required argument that is missing, null or empty (an empty `command` is allowed) and a value with no clear meaning get a tool error (`isError: true`) that names the argument: `Invalid arguments for "scan_secrets": "path" must be a string`. A handler that fails gets a tool error too, for example `Path not found: <path>`. Node wraps the text as `{"error": "..."}`. Python sends it as plain text, and an error from inside a tool starts with `Error executing tool <name>: `.
+
+**End of input.** When stdin closes, the server first answers every request it has read, then exits `0`. The Python server waits up to 180 seconds for the next answer; when none comes, it answers what is left with a JSON-RPC error (`-32603`), says so on stderr and exits `1`. A tool that never lets other Python code run, such as a search with a very slow pattern, can hold it longer. It runs one tool at a time: a call after a cancelled one waits up to 60 seconds for that one to end, and gets a tool error when it does not.
+
 **`scan_secrets` inputs:**
 - `path` (required) — file or directory path to scan
 - `engine` (optional) — `auto` (default), `betterleaks`, or `patterns`. As with the CLI, `auto` runs **both** engines and unions the findings (each match carries an `engines` attribution array); single-engine modes omit `engines`.
@@ -1327,7 +1455,7 @@ The block is absent when nothing was suppressed.
 **`read_audit_log` inputs:**
 - `limit` (optional, number) — max entries to return (default: 20)
 - `event_type` (optional, string) — filter by event type (e.g. `command_intercepted`, `secret_detected`)
-- `since` (optional, ISO 8601 string) — only return entries after this timestamp
+- `since` (optional, ISO 8601 string) — only return entries after this timestamp; an RFC 2822 date and milliseconds since 1970 work too. A time without a zone is UTC
 
 **`get_config` inputs:**
 - `key` (optional, string) — dot-path config key (e.g. `agent.commandPolicy`); omit for full config
@@ -1338,7 +1466,7 @@ The block is absent when nothing was suppressed.
 
 **`suppress_finding` inputs:**
 - `path` (required, string) — file path or glob to suppress findings in (e.g. `test/fixtures/**`)
-- `rules` (optional, string[]) — specific rule/pattern names to suppress (e.g. `["AWS Access Key"]`); omit to suppress all rules for the path
+- `rules` (optional, string[]) — specific rule/pattern names to suppress (e.g. `["AWS Access Key"]`); omit to suppress all rules for the path; an empty list is an error
 - `reason` (optional, string) — why this is a false positive; persisted with the rule and surfaced in `_suppressed` output. **Required to suppress a must-fix or secret-scanner finding on the hosted scanner**: a rule without one keeps hiding ordinary findings but is held at the floor for protected ones — always give one.
 
 **`suppress_finding` output schema:** `{ ok, file, action, entry, suppression_count }` where `action` is `"created"` (new `.rafter.yml` written), `"appended"` (rule added to an existing file), or `"updated"` (an existing rule with the same path+rules scope had its reason refreshed). `entry` is the persisted ignore rule `{ paths, rules?, reason? }`. The tool resolves the existing policy file via the loader's precedence; if none exists it creates a canonical `.rafter.yml` at the git root. It never appends a duplicate rule for the same path+rules scope.
@@ -1675,6 +1803,11 @@ scan:
   # `RAFTER_CONFIRM=1` is present, and prompts when a TTY is attached. Additive
   # (OR) with the global config: a project file can turn this ON but never OFF.
   plus_requires_approval: false
+  # Default: off. Limits on remote scans; the stricter of this file and the
+  # user's config counts. See "Limits on remote scans".
+  cooldown: 24h
+  monthly_cap: 16
+  require_approval: false
 ignore:
   - paths: ["tests/fixtures/**", "*.example.env"]
     rules: ["AWS Access Key", "Generic API Key"]
@@ -1704,7 +1837,16 @@ Precedence: policy file overrides `~/.rafter/config.json`. Arrays replace, not a
 - Duplicate `id`s are skipped with a warning (first one wins).
 - `tags` must be a list of strings if present.
 - `cache.ttl_seconds` must be a positive number and is only valid for `url` entries.
-- Unknown keys per-entry are ignored with a warning.
+
+**Unknown keys** — at the top level, in a section, or in an entry of `ignore`, `custom_patterns` or `docs` — are not read by the CLI, which says so on stderr. Results, stdout and exit codes do not change:
+
+```
+Warning: Unknown policy key "scan.exclude_path" — the rafter CLI ignores it. Did you mean "scan.exclude_paths"?
+Warning: Unknown policy key "scan.ignore" — the rafter CLI ignores it. Did you mean the top-level key "ignore"?
+Warning: Unknown policy key "ignore[0].severity" — the rafter CLI ignores it.
+```
+
+The suggestion appears when a known key of that section is spelled almost the same, or when another section has a key with that name. At most 20 unknown keys are listed per file. Each policy warning prints once for as long as the file does not change, and control characters in it are written as `\uXXXX`. The agent hooks (`rafter hook`) leave unknown keys out. `description` in a `custom_patterns` entry is accepted as a note.
 
 **URL caching:** URL-backed docs are cached at `~/.rafter/docs-cache/` keyed by `sha256(url)[:32]`. Default TTL is 86400 seconds. On network failure, a stale cached copy is served and a warning is printed. `docs list` never fetches; `docs show` fetches on miss/expired or when `--refresh` is set.
 

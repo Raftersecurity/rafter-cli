@@ -26,7 +26,7 @@ When to reach for it:
 - Pre-deploy / post-dependency-update gating.
 - Any request for SAST, SCA, or "security audit" of a repo.
 
-Key options: `--repo org/repo`, `--branch <name>`, `--mode fast|plus`, `--format json|md`, `--api-key <key>`, `--github-token <pat>` (private repos), `--skip-interactive`, `--quiet`.
+Key options: `--repo org/repo`, `--branch <name>`, `--mode fast|plus`, `--format json|md`, `--api-key <key>`, `--github-token <pat>` (private repos), `--skip-interactive`, `--quiet`. Exit `7` means the user has limited remote scans: do not retry or change the limit; read the last result with the `rafter get` command it prints, and pass `--override-limit "<who and why>"` only when the user has allowed that one scan.
 
 Example: `rafter run --repo myorg/api --branch feature/auth --mode plus --format json`
 

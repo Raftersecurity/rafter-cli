@@ -25,6 +25,8 @@ class PatternMatch:
     # scan runs more than one engine (``auto`` mode → ``both``). Single-engine
     # scans leave it None — the engine is already implied by ``--engine``.
     engines: list[str] | None = None
+    # The commit that added it, in a scan of a commit range.
+    commit: str | None = None
     # Every engine's rule name for a finding the union merged. ``pattern.name``
     # shows only the betterleaks one, so suppression checks all of these.
     rule_names: list[str] | None = None
@@ -82,11 +84,16 @@ class PatternEngine:
                 ))
         return matches
 
-    def scan_with_position(self, text: str) -> list[PatternMatch]:
-        """Scan text with line/column information."""
+    def scan_with_position(self, text: str, budget=None) -> list[PatternMatch]:
+        """Scan text with line/column information. A ``budget`` is checked before
+        every pattern, because one minified line can hold megabytes."""
         matches: list[PatternMatch] = []
         for line_num, line in enumerate(text.split("\n"), start=1):
+            if budget:
+                budget.check()
             for pattern, compiled in self._compiled:
+                if budget and len(line) > 10_000:
+                    budget.check()
                 for m in compiled.finditer(line):
                     if self._is_false_positive(pattern, m.group(0)):
                         continue

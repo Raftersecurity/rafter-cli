@@ -27,6 +27,10 @@
 import fs from "fs";
 import os from "os";
 import path from "path";
+import { beforeEach } from "vitest";
+import { resetWarnings } from "../src/core/warn-once.js";
+
+beforeEach(resetWarnings);
 
 const LIVE_OPT_IN = process.env.RAFTER_TEST_LIVE_API === "1";
 

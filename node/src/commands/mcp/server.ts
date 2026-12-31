@@ -18,9 +18,11 @@ import { ConfigManager, redactConfigSecrets, isSecretConfigKey, maskSecretValue 
 import { listDocs, resolveDocSelector, fetchDoc } from "../../core/docs-loader.js";
 import { writeSuppression } from "../../core/suppression-writer.js";
 import { applySuppressions } from "../../core/custom-patterns.js";
-import { collectSuppressions } from "../agent/scan.js";
+import { collectSuppressions, uncommittedRules } from "../agent/scan.js";
 import { apiUrl, apiClient} from "../../utils/api.js";
+import { claimScan, EMPTY_OVERRIDE, isStop, ScanClaim, siteTarget } from "../../core/scan-limits.js";
 import { describeSitesError, resolveMcpApiKey } from "../sites/errors.js";
+import { checkArguments, InvalidArguments, parseTimestamp, type ToolSchema } from "./arguments.js";
 import { createRequire } from "module";
 
 const _require = createRequire(import.meta.url);
@@ -53,6 +55,20 @@ function formatScanResults(results: Array<{ file: string; matches: any[] }>): Sc
 
 function textResult(data: unknown) {
   return { content: [{ type: "text" as const, text: JSON.stringify(data) }] };
+}
+
+/** Ask the scan limits. A stop is a normal answer: the agent is meant to read it. */
+async function claimSiteScan(tool: string, site: string, key: string, args: Record<string, unknown> | undefined) {
+  const override = args?.override_limit;
+  if (override != null && (typeof override !== "string" || !override.trim())) {
+    return errorResult(EMPTY_OVERRIDE.replace("--override-limit", "override_limit"));
+  }
+  const result = await claimScan(
+    { kind: "site", target: siteTarget(site), name: site, command: `mcp ${tool} ${site}` },
+    key,
+    { override: override as string | undefined ?? undefined, how: `call ${tool} again with override_limit set to who allowed it and why.` },
+  );
+  return isStop(result) ? textResult(result.json) : result;
 }
 
 function errorResult(message: string) {
@@ -169,6 +185,7 @@ export function createServer(): Server {
           type: "object" as const,
           properties: {
             url: { type: "string", description: "URL of the site to monitor" },
+            override_limit: { type: "string", description: "Start the scan although a scan limit set by the user is reached. Only when a person has allowed this one scan: say who allowed it and why" },
           },
           required: ["url"],
         },
@@ -186,6 +203,7 @@ export function createServer(): Server {
               items: { type: "string", enum: ["flight", "security", "dns"] },
               description: "Subset of scan sections to run. Omit to run all.",
             },
+            override_limit: { type: "string", description: "Start the scan although a scan limit set by the user is reached. Only when a person has allowed this one scan: say who allowed it and why" },
           },
         },
       },
@@ -217,27 +235,24 @@ export function createServer(): Server {
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools }));
 
   server.setRequestHandler(CallToolRequestSchema, async (request) => {
-    const { name, arguments: args } = request.params;
-
-    // sable-ykuh — validate required inputSchema fields up front, so a missing
-    // argument comes back as a clean tool error instead of reaching the handler
-    // and crashing it with a raw TypeError (surfaced to the client as a -32603
-    // internal error). Mirrors the Python server, where FastMCP rejects the
-    // call against the tool signature before the handler runs.
+    const { name } = request.params;
     const tool = tools.find((t) => t.name === name);
     if (!tool) return errorResult(`Unknown tool: ${name}`);
-    const required = ((tool.inputSchema as { required?: readonly string[] }).required) ?? [];
-    for (const field of required) {
-      const value = args?.[field];
-      if (value === undefined || value === null) {
-        return errorResult(`Invalid arguments for "${name}": missing required field "${field}"`);
-      }
+    // An exception that leaves this handler reaches the client as a -32603
+    // internal error, so every failure is answered as a tool error.
+    try {
+      return await callTool(name, checkArguments(name, tool.inputSchema as unknown as ToolSchema, request.params.arguments));
+    } catch (err) {
+      return errorResult(err instanceof Error ? err.message : String(err));
     }
+  });
 
+  const callTool = async (name: string, args: Record<string, unknown>) => {
     switch (name) {
       case "scan_secrets": {
         const scanPath = args?.path as string;
         const engine = (args?.engine as string) || "auto";
+        if (!fs.existsSync(scanPath)) return errorResult(`Path not found: ${scanPath}`);
 
         const runPatterns = (): ScanResult[] => {
           const scanner = new RegexScanner();
@@ -277,6 +292,7 @@ export function createServer(): Server {
             out.content.push(textResult({
               suppressed_count: applied.suppressed.length,
               _suppressed: applied.suppressed,
+              ...(uncommittedRules(applied.suppressed, suppressions, policyCfg?.ignoreFile)),
             }).content[0]);
           }
           // Say what could not be read (metadata only, no secret text), so a
@@ -334,11 +350,13 @@ export function createServer(): Server {
       }
 
       case "read_audit_log": {
+        const since = args?.since ? parseTimestamp(args.since as string) : undefined;
+        if (since === null) throw new InvalidArguments(name, '"since" must be a time, such as 2026-01-31T12:00:00Z');
         const logger = new AuditLogger();
         const entries = logger.read({
           limit: (args?.limit as number) ?? 20,
           eventType: args?.event_type as any,
-          since: args?.since ? new Date(args.since as string) : undefined,
+          since,
         });
         return textResult(entries);
       }
@@ -352,7 +370,8 @@ export function createServer(): Server {
         const value = leaf && isSecretConfigKey(leaf) && typeof raw === "string"
           ? maskSecretValue(raw)
           : redactConfigSecrets(raw);
-        return textResult(value);
+        // An unset key is null: undefined has no JSON text, and a content block needs one.
+        return textResult(value ?? null);
       }
 
       case "list_docs": {
@@ -420,10 +439,14 @@ export function createServer(): Server {
         if (!url) return errorResult("url is required");
         const key = resolveMcpApiKey();
         if (!key) return errorResult("No API key configured. Set RAFTER_API_KEY or run 'rafter agent config set backend.apiKey <key>'.");
+        const claim = await claimSiteScan("sites_create", url, key, args);
+        if (claim && !(claim instanceof ScanClaim)) return claim;
         try {
           const { data } = await apiClient.post(apiUrl("static/sites"), { url }, { headers: { "x-api-key": key } });
+          claim?.siteAnswered(data);
           return textResult(data);
         } catch (e: any) {
+          claim?.requestFailed(e);
           return errorResult(describeSitesError(e).message);
         }
       }
@@ -437,10 +460,14 @@ export function createServer(): Server {
         if (!key) return errorResult("No API key configured. Set RAFTER_API_KEY or run 'rafter agent config set backend.apiKey <key>'.");
         const body: Record<string, unknown> = projectId ? { projectId } : { url };
         if (Array.isArray(args?.sections)) body.sections = (args!.sections as unknown[]).map((s) => String(s));
+        const claim = await claimSiteScan("sites_scan", (projectId || url)!, key, args);
+        if (claim && !(claim instanceof ScanClaim)) return claim;
         try {
           const { data } = await apiClient.post(apiUrl("static/sites/scan"), body, { headers: { "x-api-key": key } });
+          claim?.siteAnswered(data);
           return textResult(data);
         } catch (e: any) {
+          claim?.requestFailed(e);
           return errorResult(describeSitesError(e).message);
         }
       }
@@ -476,7 +503,7 @@ export function createServer(): Server {
       default:
         return errorResult(`Unknown tool: ${name}`);
     }
-  });
+  };
 
   // ── Resources ───────────────────────────────────────────────────────
 
@@ -548,6 +575,19 @@ export function createServer(): Server {
         throw new Error(`Unknown resource: ${uri}`);
     }
   });
+
+  // The SDK's schema refuses "arguments": null before any handler runs. It
+  // means a call without arguments, as in the Python server.
+  const connect = server.connect.bind(server);
+  server.connect = async (transport) => {
+    await connect(transport);
+    const receive = transport.onmessage;
+    transport.onmessage = (message, extra) => {
+      const params = (message as { params?: { arguments?: unknown } }).params;
+      if (params?.arguments === null) delete params.arguments;
+      receive?.(message, extra);
+    };
+  };
 
   return server;
 }

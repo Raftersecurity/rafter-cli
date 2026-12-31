@@ -207,6 +207,7 @@ rafter secrets .              # scan directory
 rafter secrets ./config.js    # scan specific file
 rafter secrets --staged       # scan git staged files only
 rafter secrets --diff HEAD~1  # scan files changed since a git ref
+rafter secrets --range main..HEAD  # scan what each commit in a range adds
 rafter secrets --history      # scan every commit on every ref (both engines)
 rafter secrets --json         # structured output
 rafter secrets --quiet        # silent unless secrets found (CI-friendly)
@@ -283,6 +284,8 @@ The agent hook (PreToolUse) cannot prompt, so it denies an approval-required com
 
 For git commands (`git commit`, `git push`), Rafter scans staged files for secrets before execution and blocks if any are found. On `git push` it also scans the commits that are not yet on a remote.
 
+When an agent's command could commit but the hook cannot fully read it, the hook scans every change the command could commit. In about 1% of real agent commands that ends in a refusal or a question: too much new data to scan in time, or a directory only the shell knows. To pass, stage and commit in one plain command of its own: `git add <files> && git commit -m <message>`. The agent hook stops an agent that commits a key by accident; the git hook is the real gate. The agent hook does not see a commit made inside a script (`git add -A && ./commit.sh`), for example, so install the git hook too: `rafter agent install-hook`.
+
 ### Skills — Install, Audit, Manage
 
 **Treat third-party agent skill ecosystems as hostile by default.** There have been reports of malware distributed through AI agent skill marketplaces, using social-engineering instructions to run obfuscated shell commands.
@@ -333,7 +336,7 @@ rafter agent audit --verify                  # verify hash chain (exit 1 if tamp
 
 Event types: `command_intercepted`, `secret_detected`, `content_sanitized`, `policy_override`. `scan_executed` and `config_changed` are reserved for future use (defined in the type union but not yet emitted).
 
-Point the log at a repo-local path by setting `agent.audit.logPath` in `.rafter.yml` (e.g. `.rafter/audit.jsonl`) so every contributor can verify their own chain independently. Retention pruning rewrites the log atomically and re-seals the chain, preserving a sidecar manifest (`audit.jsonl.retention.log`) that records the hashes of pruned entries — verify still passes after legitimate cleanup, and fails on forgery.
+Point the log somewhere else by setting `agent.audit.logPath` in `~/.rafter/config.json`; a project `.rafter.yml` cannot set it. Retention pruning rewrites the log atomically and re-seals the chain, preserving a sidecar manifest (`audit.jsonl.retention.log`) that records the hashes of pruned entries — verify still passes after legitimate cleanup, and fails on forgery.
 
 ### Usage Counters
 
@@ -383,6 +386,18 @@ scan:
 
 Custom patterns are merged with built-in patterns at scan time. They appear in JSON output, audit logs, and pre-commit hooks — no difference from built-in rules.
 
+### Limit how often agents scan
+
+Remote scans use your plan's quota. Three settings, all off by default, limit them on this machine:
+
+```sh
+rafter agent config set scan.cooldown 24h          # one scan per repository in 24 hours
+rafter agent config set scan.monthly_cap 16        # at most 16 scans a month
+rafter agent config set scan.require_approval true # every scan needs your yes
+```
+
+The same keys work under `scan:` in `.rafter.yml`; the stricter value counts. A scan that a limit stops is not started, and the agent is shown the last result instead. If you allow one scan anyway, the agent passes `--override-limit "<who allowed it and why>"`, which prints a warning and goes into the audit log. This is a guard rail, not a lock. Details: [Limits on remote scans](shared-docs/CLI_SPEC.md#limits-on-remote-scans).
+
 ### Policy File (`.rafter.yml`)
 
 Drop a `.rafter.yml` in your project root to define per-repo security policies. The CLI walks from cwd to git root looking for it.
@@ -405,7 +420,7 @@ audit:
   log_level: info
 ```
 
-Policy file values override `~/.rafter/config.json`. Arrays replace (not append).
+Policy file values override `~/.rafter/config.json`. Arrays replace (not append). The CLI warns on stderr about a key it does not know.
 
 ### CI/CD Setup
 
@@ -547,18 +562,24 @@ Exit codes are part of Rafter's output contract — CI pipelines and orchestrato
 | 2 | Scan not found | Check scan ID |
 | 3 | Quota exhausted | Back off / alert |
 | 4 | Insufficient scope / forbidden | Check API key permissions |
+| 5 | Paid Plus scan not confirmed | Ask the user |
+| 7 | Scan not started: a scan limit is reached | Read the last result, or ask the user |
 
 ## File Locations
 
 ```
 ~/.rafter/
 ├── config.json        # Configuration
+├── backups/           # Copies of your files from before rafter changed them
 ├── audit.jsonl        # Security event log (JSON lines)
+├── remote-scans.json  # Remote scans started here, only when a scan limit is set
 ├── bin/betterleaks    # Betterleaks binary
 ├── patterns/          # Custom patterns (reserved)
 ├── usage/             # Local usage counters, 7 days (rafter counters show)
 └── git-hooks/         # Global pre-commit hook (if --global)
 ```
+
+Before rafter changes or deletes a file of yours (an agent's config or instruction file, a git hook, `.rafter.yml`), it copies it to `~/.rafter/backups/`, keeping the last 10 per file. To go back, find the directory whose `original-path` names your file (`grep -r . ~/.rafter/backups/*/original-path`) and copy the version you want over it. A file rafter cannot read or does not understand is left as it is. See [shared-docs/CLI_SPEC.md](shared-docs/CLI_SPEC.md).
 
 ## Development
 

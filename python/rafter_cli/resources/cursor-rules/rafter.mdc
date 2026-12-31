@@ -9,6 +9,7 @@ Pointer rule. Full guidance is installed as a Cursor sub-agent at `.cursor/agent
 
 - Run `rafter run` for the default tier — remote SAST + SCA + secrets. Needs `RAFTER_API_KEY`.
 - Run `rafter run --mode plus` for agentic deep-dive on suspicious patterns.
+- Exit `7` means the user has limited remote scans: do not retry or change the limit; read the last result with the `rafter get` command it prints, and pass `--override-limit "<who and why>"` only when the user has allowed that one scan.
 - Run `rafter secrets <path>` for offline secrets-only (NOT a code security scan).
 - Run `rafter agent exec --dry-run -- <cmd>` to classify a shell command's risk before running it.
 

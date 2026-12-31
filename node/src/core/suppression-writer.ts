@@ -3,6 +3,8 @@ import path from "path";
 import { execSync } from "child_process";
 import yaml from "js-yaml";
 import { findPolicyFile } from "./policy-loader.js";
+import { writeUserFile } from "../utils/user-file.js";
+import { editYaml } from "../utils/yaml-edit.js";
 
 export interface SuppressionInput {
   /** File path or glob to suppress findings in. Required, non-empty. */
@@ -50,6 +52,28 @@ function ruleKey(paths: string[], rules?: string[]): string {
   return JSON.stringify({ paths: norm(paths), rules: norm(rules) });
 }
 
+/** Strict: rewriting a file that was misread would damage its rules. */
+function readPolicyForRewrite(file: string): Record<string, any> | null {
+  let content: string;
+  try {
+    content = new TextDecoder("utf-8", { fatal: true }).decode(fs.readFileSync(file));
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "ERR_ENCODING_INVALID_ENCODED_DATA") throw e;
+    throw new Error(`Left ${file} unchanged: it is not UTF-8. Save it as UTF-8 and try again.`);
+  }
+  let parsed: unknown;
+  try {
+    parsed = yaml.load(content);
+  } catch (e) {
+    throw new Error(`Left ${file} unchanged: it is not valid YAML (${String((e as Error).message).replace(/\s+/g, " ")}).`);
+  }
+  if (parsed === null || parsed === undefined) return null;
+  if (typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error(`Left ${file} unchanged: its YAML is not a mapping of keys to values.`);
+  }
+  return parsed as Record<string, any>;
+}
+
 /**
  * Persist a finding suppression into the project's `.rafter.yml` `ignore`
  * list. Resolves the policy file via the same precedence the loader uses;
@@ -75,9 +99,11 @@ export function writeSuppression(input: SuppressionInput): SuppressionResult {
   let raw: Record<string, any> = {};
 
   if (target && fs.existsSync(target)) {
-    const content = fs.readFileSync(target, "utf-8");
-    const parsed = yaml.load(content);
-    raw = parsed && typeof parsed === "object" ? (parsed as Record<string, any>) : {};
+    const parsed = readPolicyForRewrite(target);
+    raw = parsed ?? {};
+    if (raw.ignore !== undefined && raw.ignore !== null && !Array.isArray(raw.ignore)) {
+      throw new Error(`Left ${target} unchanged: "ignore" is not a list.`);
+    }
     action = "appended";
   } else {
     const root = getGitRoot(baseDir) || baseDir;
@@ -85,7 +111,8 @@ export function writeSuppression(input: SuppressionInput): SuppressionResult {
     action = "created";
   }
 
-  const ignoreList: any[] = Array.isArray(raw.ignore) ? raw.ignore : [];
+  // A copy: the edit is checked against the file as it was.
+  const ignoreList: any[] = structuredClone(Array.isArray(raw.ignore) ? raw.ignore : []);
 
   const newEntry: { paths: string[]; rules?: string[]; reason?: string } = { paths };
   if (rules && rules.length > 0) newEntry.rules = rules;
@@ -110,7 +137,12 @@ export function writeSuppression(input: SuppressionInput): SuppressionResult {
   const dumped = yaml.dump(raw, { lineWidth: 100, noRefs: true, sortKeys: false });
   const dir = path.dirname(target);
   if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(target, dumped, "utf-8");
+  const before = fs.existsSync(target) ? fs.readFileSync(target, "utf-8") : "";
+  const text = editYaml(before, raw, { mayDump: true });
+  if (text === null) {
+    throw new Error(`Left ${target} unchanged: it has comments or anchors and the entry cannot be added by its lines. Add it by hand: ${JSON.stringify(newEntry)}`);
+  }
+  writeUserFile(target, text);
 
   return {
     file: target,
